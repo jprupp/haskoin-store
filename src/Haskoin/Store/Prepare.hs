@@ -401,6 +401,14 @@ markRebuild folder why = writeMarker (rebuildMarker folder) folder (why <> "\n")
 markBootstrap :: FilePath -> IO ()
 markBootstrap folder = writeMarker (bootstrapMarker folder) folder "A database was being made and did not end"
 
+-- | Remove the marker once the database is whole and on the drive, and sync
+-- the folder: a marker that came back after a power loss would have the
+-- next start delete a good database ('clearMarked').
+unmarkBootstrap :: FilePath -> IO ()
+unmarkBootstrap folder = do
+  removeFile (bootstrapMarker folder)
+  syncedPath folder
+
 -- | Write a file with this text, and sync it and the folder that holds it.
 writeMarker :: FilePath -> FilePath -> Text -> IO ()
 writeMarker marker folder text = do
@@ -435,9 +443,7 @@ creatingDatabase folder open action = do
   creating <- absentOrEmpty (folder </> "db")
   when creating (markBootstrap folder)
   open $ \r -> do
-    when creating $ do
-      removeFile (bootstrapMarker folder)
-      syncedPath folder
+    when creating (unmarkBootstrap folder)
     action r
 
 -- | The store stops to be built again at its next start: it wrote the
@@ -701,7 +707,7 @@ prepare cfg = do
           throwIO . PrepareFailed . T.unwords $
             ["The bootstrap stopped:", why, "The next start deletes what it wrote and starts it again."]
         Right done -> do
-          removeFile (bootstrapMarker cfg.folder)
+          unmarkBootstrap cfg.folder
           logInfo cfg.logger . T.unwords $
             [ "The bootstrap ended at block",
               T.pack (show done.height) <> ",",
