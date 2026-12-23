@@ -21,6 +21,7 @@ handlers =
     "Blocks",
     "Events",
     "Exposure",
+    "Finish",
     "Mempool",
     "Paging",
     "Pieces",

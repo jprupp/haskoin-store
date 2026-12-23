@@ -213,6 +213,7 @@ library
       Haskoin.Store.Web.Congestion
       Haskoin.Store.Web.Events
       Haskoin.Store.Web.Exposure
+      Haskoin.Store.Web.Finish
       Haskoin.Store.Web.Health
       Haskoin.Store.Web.Listen
       Haskoin.Store.Web.Mempool
@@ -539,6 +540,7 @@ test-suite spec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
       Haskoin.Store.Web.ExposureSpec
+      Haskoin.Store.Web.FinishSpec
       Haskoin.Store.Web.HealthSpec
       Haskoin.Store.Web.PagingSpec
       Haskoin.Store.Web.PiecesSpec

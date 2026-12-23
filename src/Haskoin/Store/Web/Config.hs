@@ -63,7 +63,7 @@ data WebConfig (n :: Net) = WebConfig
     priceHistoryURL :: !String,
     -- | disable the Blockchain.info compatible endpoints
     noBlockchainInfo :: !Bool,
-    -- | log every request, at the level of information ('Haskoin.Store.Web.logIt')
+    -- | log every request, at the level of information ("Haskoin.Store.Web.Finish")
     accessLog :: !Bool,
     -- | the JSON-RPC of the node that the store follows, with its
     -- credentials, to publish transactions through (@sendNode@). The store

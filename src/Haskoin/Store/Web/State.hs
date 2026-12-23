@@ -32,7 +32,6 @@ module Haskoin.Store.Web.State
     createMetrics,
     withGaugeIncrease,
     withMetrics,
-    Dated (..),
     errStatus,
     encoders,
     rawBlock,
@@ -581,9 +580,6 @@ withMetrics st df go =
     stop m t1 = do
       t2 <- time
       addTiming (df m) (t2 - t1)
-
--- | The @Date@ header of a second, and that second, in seconds since 1970.
-data Dated = Dated !Int64 !C.ByteString
 
 -- | HTTP status of an error.
 errStatus :: Except -> Status

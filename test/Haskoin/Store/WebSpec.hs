@@ -6,7 +6,7 @@ import Control.Concurrent (forkIO, myThreadId, threadCapability)
 import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
+import Control.Exception (ErrorCall (..), bracket, finally, toException, try)
 import Control.Monad (forM_, void, when)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson qualified as A
@@ -24,9 +24,6 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Data.Time.Clock.System (SystemTime (..))
-import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import GHC.Conc (BlockReason (..))
 import Haskoin
@@ -88,17 +85,12 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Backoff (blockedWithin, sleepForever)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
   ( AfterMove (..),
     afterMove,
     ageDeadline,
     ailments,
     answeredAgain,
-    dateNowAt,
-    logIt,
-    logItWith,
-    newDatedAt,
     onChangeWith,
     ownedConnections,
     protectAsked,
@@ -132,7 +124,7 @@ import Network.HTTP.Client
     responseBody,
     responseStatus,
   )
-import Network.HTTP.Types (renderSimpleQuery, status200, status404, status500, status503, statusCode)
+import Network.HTTP.Types (renderSimpleQuery, status200, statusCode)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -148,13 +140,10 @@ import Network.Socket
   )
 import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
-import Network.Wai.Internal (ResponseReceived (..))
-import System.Log.FastLogger (fromLogStr)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
-import Text.Read (readMaybe)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
@@ -183,36 +172,6 @@ segwitTxHex =
   \01e8030000000000000151\
   \010101\
   \00000000"
-
--- | What the log has after a request that is answered with a status, after
--- a number of milliseconds, by a server that warns of requests of a second.
--- The milliseconds are those of a clock that the test moves: nothing waits.
-logged :: Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
-logged = loggedSending (const (return ()))
-
--- | 'logged', with what sending the response does, given how to move the
--- clock by so many milliseconds: take time, or fail as when the client
--- leaves.
-loggedSending :: ((Int -> IO ()) -> IO ()) -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
-loggedSending send access path status wait = do
-  now <- newIORef (1_000_000_000 :: Word64)
-  let move ms = modifyIORef' now (+ fromIntegral ms * 1_000_000)
-  said <- newIORef []
-  let keep line = modifyIORef' said (decodeUtf8 (fromLogStr line) :)
-      logger = Logger {level = LevelDebug, source = "", priorities = False, push = keep}
-      answer = case status of
-        200 -> status200
-        404 -> status404
-        503 -> status503
-        _ -> status500
-      app _ respond = move wait >> respond (responseLBS answer [] "")
-      sending _ = send move >> return ResponseReceived
-  _ <- try @ErrorCall (logItWith (readIORef now) logger access 1 app defaultRequest {pathInfo = path} sending)
-  reverse <$> readIORef said
-
--- | The level of each line of a log, as the line names it at its start.
-levels :: [T.Text] -> [T.Text]
-levels = map (T.takeWhile (`notElem` ['#', ']']) . T.drop 1)
 
 -- | A report of the checks of a store that passes, as the store reads
 -- it: its node passes its checks, and the store follows it.
@@ -645,24 +604,6 @@ spec = do
         putMVar gapEnds ()
         -- and nothing while it stays
         waitsWith [BlockedOnSTM] t (readTVarIO sent) `shouldReturn` Just [2, 0]
-  describe "the Date header" $
-    -- no thread makes it: the first response of each second does
-    it "is the date of the response's second, made again in the next second" $ do
-      let header =
-            C.pack
-              . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
-              . posixSecondsToUTCTime
-              . fromIntegral
-          start = 1_766_311_200 :: Int64
-      ref <- newDatedAt (MkSystemTime start 250_000_000)
-      dateNowAt ref (MkSystemTime start 500_000_000) `shouldReturn` header start
-      -- the last nanosecond of the second, and the first of the next
-      dateNowAt ref (MkSystemTime start 999_999_999) `shouldReturn` header start
-      dateNowAt ref (MkSystemTime (start + 1) 0) `shouldReturn` header (start + 1)
-      dateNowAt ref (MkSystemTime (start + 1) 500_000_000) `shouldReturn` header (start + 1)
-      -- a second that comes later, past those between
-      dateNowAt ref (MkSystemTime (start + 61) 200_000_000) `shouldReturn` header (start + 61)
-      header (start + 1) `shouldNotBe` header start
   -- What took the place of @shortBalNetwork@: the short balances of
   -- @\/blockchain\/balance@ write an address with 'binfoAddressText', in the
   -- form that 'binfoAddrForm' gives for the parameter @cashaddr@.
@@ -726,42 +667,6 @@ spec = do
       case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of
         Left e -> expectationFailure (show e)
         Right t -> bareBooleans (BL.toStrict (toYaml t)) `shouldBe` []
-  describe "log of requests" $ do
-    it "has an error only for an error of the server" $ do
-      levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["address", "x"] 404 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["health"] 503 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["block", "best"] 500 0 `shouldReturn` ["Error"]
-    it "warns of a request that took long, and not of the stream of events" $ do
-      slow <- logged False ["xpub", "x"] 200 1100
-      levels slow `shouldBe` ["Debug", "Warn"]
-      last slow `shouldSatisfy` T.isInfixOf "Slow request, "
-      slowSeconds (last slow) `shouldBe` Just 1.1
-      -- the bound itself is slow, and just under it is not
-      levels <$> logged False ["xpub", "x"] 200 1000 `shouldReturn` ["Debug", "Warn"]
-      levels <$> logged False ["xpub", "x"] 200 999 `shouldReturn` ["Debug"]
-      levels <$> logged False ["events"] 200 1100 `shouldReturn` ["Debug"]
-    it "counts the time of sending the response" $ do
-      slow <- loggedSending ($ 1100) False ["block", "x", "raw"] 200 0
-      levels slow `shouldBe` ["Debug", "Warn"]
-      slowSeconds (last slow) `shouldBe` Just 1.1
-    it "logs a response cut short, and passes the failure on" $ do
-      let leave move = move 1100 >> throwIO (ErrorCall "client left")
-      cut <- loggedSending leave False ["block", "x", "raw"] 200 0
-      levels cut `shouldBe` ["Debug", "Warn"]
-      last cut `shouldSatisfy` T.isInfixOf "200 OK, cut short"
-      let quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
-          app _ respond = respond (responseLBS status200 [] "")
-          sending _ = throwIO (ErrorCall "client left")
-      logIt quiet False 1 app defaultRequest sending `shouldThrow` (== ErrorCall "client left")
-    it "has every request as information when the access log is on" $ do
-      lines' <- logged True ["block", "best"] 200 0
-      levels lines' `shouldBe` ["Info"]
-      -- the address of the client, the request, the status and the time
-      last lines' `shouldSatisfy` T.isInfixOf "0.0.0.0:0 GET"
-      last lines' `shouldSatisfy` T.isInfixOf ": 200 OK, "
-      last lines' `shouldSatisfy` T.isSuffixOf " ms\n"
-      levels <$> logged True ["block", "best"] 500 0 `shouldReturn` ["Error"]
   describe "ailments" $ do
     it "says what fails of a health check, in the order of the checks" $ do
       ailments (reportHealth well) `shouldBe` ""
@@ -1038,12 +943,6 @@ get' manager port path = do
   req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
   r <- httpLbs req manager
   return (statusCode (responseStatus r), responseBody r)
-
--- | The seconds of a "Slow request" line of the log.
-slowSeconds :: T.Text -> Maybe Double
-slowSeconds t = case T.breakOn "Slow request, " t of
-  (_, r) | not (T.null r) -> readMaybe (T.unpack (T.takeWhile (/= ' ') (T.drop 14 r)))
-  _ -> Nothing
 
 -- | The answer of a look, once a thread waits for one of these reasons, or
 -- has ended: 'Nothing' if it never does, in ten seconds.

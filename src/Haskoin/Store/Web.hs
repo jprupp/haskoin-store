@@ -1,4 +1,3 @@
-{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
@@ -129,11 +128,6 @@ module Haskoin.Store.Web
     rawBlock,
     rawHex,
 
-    -- * The Date header
-    Dated,
-    newDatedAt,
-    dateNowAt,
-
     -- * Reports
     onChangeWith,
 
@@ -143,8 +137,6 @@ module Haskoin.Store.Web
     rerunOnWith,
 
     -- * Logging
-    logIt,
-    logItWith,
     ailments,
   )
 where
@@ -168,9 +160,9 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
-import Control.Exception (Exception, SomeException, catch, evaluate, fromException, mask_, throwIO, try)
+import Control.Exception (Exception, SomeException, catch, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
-import Control.Monad (forM, forM_, forever, unless, when)
+import Control.Monad (forM, forM_, forever, when)
 import Data.Aeson qualified as A
 import Data.Aeson.Types (parseMaybe)
 import Data.Bifunctor (bimap)
@@ -188,12 +180,8 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Time.Clock.System (SystemTime (..), getSystemTime, systemToUTCTime)
-import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Block qualified as H
 import Haskoin.Network (KnownNetwork, Net)
 import Haskoin.Store.Api.Addresses qualified as Api
@@ -220,7 +208,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
+import Haskoin.Store.Exception (bracket, bracket_, finally, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
@@ -239,9 +227,7 @@ import Haskoin.Store.Fleet.PoolView (PoolView (..))
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log
-  ( LogLevel (..),
-    Logger (..),
-    logDebug,
+  ( Logger (..),
     logError,
     logInfo,
     logWarn,
@@ -270,6 +256,7 @@ import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
 import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
 import Haskoin.Store.Web.Events
+import Haskoin.Store.Web.Finish (finishing, fmtReq, newFinishing)
 import Haskoin.Store.Web.Health
 import Haskoin.Store.Web.Mempool
 import Haskoin.Store.Web.Publish qualified as Publish
@@ -284,23 +271,12 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
-    methodGet,
-    methodHead,
-    status429,
-    status503,
-    statusIsClientError,
-    statusIsServerError,
   )
-import Network.Socket (SockAddr (SockAddrUnix), Socket)
+import Network.Socket (Socket)
 import Network.Wai
   ( Application,
-    Middleware,
     Request (..),
     ResponseReceived,
-    mapResponseHeaders,
-    responseBuilder,
-    responseStatus,
-    responseToStream,
   )
 import Network.Wai.Handler.Warp
   ( defaultSettings,
@@ -324,13 +300,10 @@ import Network.WebSockets.Connection.PingPong
     defaultPingPongOptions,
     withPingPong,
   )
-import Numeric (showFFloat)
 import System.Metrics.StatsD
 -- Nothing of it is used: the import is what keeps its version bound (package.yaml)
 import System.TimeManager ()
 import System.Timeout (timeout)
-import Warpy.Compression qualified as Compression
-import Warpy.Cors qualified as Cors
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error qualified as Warpy
 import Warpy.OpenApi qualified as OpenApi
@@ -362,9 +335,9 @@ runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
 
 -- | Run the web server with a function of Warp that serves an application
 -- with the settings given. The application is made by warpy-server of the
--- endpoint values of haskoin-client (@webRoutes@), behind the middleware for
--- logs, the date, compression, the header that lets any origin make
--- requests, and the counts of answers. The settings are Warp's defaults,
+-- endpoint values of haskoin-client (@webRoutes@), with the logs, the counts
+-- of answers, the compression and the headers of every answer around it
+-- ("Haskoin.Store.Web.Finish"). The settings are Warp's defaults,
 -- with connections that end with the server (@ownedConnections@) and the
 -- timeout of a silent connection of the configuration (@idleTimeout@):
 -- build on them, and do not start from 'defaultSettings'.
@@ -697,7 +670,7 @@ withWebApplication config serve = do
   -- how many new best blocks the store published, for the health check to
   -- run at each
   newBlock <- newTVarIO (0 :: Int)
-  date <- newDated
+  around <- newFinishing config.logger config.accessLog slowRequest metrics
   -- every loop runs under 'supervised', which logs a failure and starts the
   -- loop again
   let supervise = supervised config.logger
@@ -707,21 +680,11 @@ withWebApplication config serve = do
         withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
           withAsync (feedEvents config feeds) $ \a3 ->
             link a3 >> do
-              let logged = logIt config.logger config.accessLog slowRequest
-                  -- a WebSocket goes to its route at once, before the log
-                  -- and the rest
-                  app req
+              -- a WebSocket goes to its route at once, without the log and
+              -- the rest
+              let app req
                     | isWebSocketsReq req = warpyApp req
-                    | otherwise =
-                        ( logged
-                            . dated date
-                            . Cors.anyOrigin
-                            . headed
-                            . compressed
-                            . counted metrics
-                        )
-                          warpyApp
-                          req
+                    | otherwise = finishing around warpyApp req
               ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
   where
     priceUpdater pricing ticker' =
@@ -790,77 +753,6 @@ withWebApplication config serve = do
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
         _ -> return ()
-    -- answers are compressed with zstd for a client that says it reads
-    -- it, and with gzip for one that reads only that: JSON shrinks several
-    -- times over, and zstd takes a quarter of the time of gzip on a long
-    -- answer. The middleware also puts @Vary: Accept-Encoding@ on every
-    -- answer whose form depends on what the client reads, so that a cache
-    -- between the client and the server does not give a compressed answer
-    -- to a client that cannot read it; nothing else here touches @Vary@.
-    -- The events are left alone: a stream that stays open for hours, of
-    -- small events, which would hold a compressor (1.4 MB with zstd) for
-    -- each client and save little.
-    compressed =
-      either (error . T.unpack) id $
-        Compression.compressing
-          Compression.defaultCompression {Compression.exempt = \req -> pathInfo req == ["events"]}
-
--- | Give every response the @Date@ header from the store's own clock
--- (@dateNow@), so that Warp does not add its own.
---
--- Warp keeps the date in a value that it makes again once a second and
--- does not compute until a response needs it: the first response of the
--- second computes it, and the others wait for it. When that thread is
--- stopped in the middle, at the end of its time slice on a busy core,
--- every response waits until it runs again. This date is made whole by the
--- first response of each second, which then keeps it for the others
--- (@dateNow@): no response waits for another thread. A thread of its own
--- that made it would wake an idle store twice a second for no response.
-dated :: IORef Dated -> Middleware
-dated ref app req respond =
-  app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
-
--- | Answer a @HEAD@ as the @GET@ of the same address, with its status and
--- headers and an empty body. A body in pieces is dropped unread, so what
--- it would have fetched is not fetched.
-headed :: Middleware
-headed app req respond
-  | req.requestMethod == methodHead =
-      app req {requestMethod = methodGet} $ \res ->
-        let (status, headers, _) = responseToStream res
-         in respond (responseBuilder status headers mempty)
-  | otherwise = app req respond
-
--- | The @Date@ header of now, to keep for @dateNow@.
-newDated :: IO (IORef Dated)
-newDated = getSystemTime >>= newDatedAt
-
--- | @newDated@ at a time given: what a test tells it.
-newDatedAt :: SystemTime -> IO (IORef Dated)
-newDatedAt t = evaluate (datedAt t) >>= newIORef
-
--- | The time now as the @Date@ header of HTTP has it: the header kept, if
--- it is of this second, or made whole and kept. Two responses at the start
--- of a second may each make it; both make the same.
-dateNow :: IORef Dated -> IO C.ByteString
-dateNow ref = getSystemTime >>= dateNowAt ref
-
--- | @dateNow@ at a time given: what a test tells it.
-dateNowAt :: IORef Dated -> SystemTime -> IO C.ByteString
-dateNowAt ref now = do
-  Dated kept header <- readIORef ref
-  if systemSeconds now == kept
-    then return header
-    else do
-      d@(Dated _ made) <- evaluate (datedAt now)
-      writeIORef ref d
-      return made
-
--- | The @Date@ header of a time, computed whole.
-datedAt :: SystemTime -> Dated
-datedAt t = Dated (systemSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" utc)
-  where
-    utc = systemToUTCTime t
 
 -- | Report how full the server is to StatsD, in all and the slots and turns
 -- that each long route holds, when it changes, and at most once in each period
@@ -1167,83 +1059,6 @@ ageDeadline b = case b.maxAge of
   where
     us limit = (toInteger limit - toInteger b.age + 1) * 1000000
 
--- | Middleware that logs every request with its response status. Only an
--- error of the server is logged as one: a request that the server could
--- not answer although nothing was wrong with it (500).
---
--- A request that the client got wrong (400, 404) is the client's error,
--- and a public server gets them all day. A 503 is the server saying that
--- it is not ready, which its health check and its fleet already report.
--- Both are logged for debugging, as successes are; logged as errors they
--- hid the ones that are.
---
--- A request that took a number of seconds or more to answer gets a
--- warning, with how long it took: @slowRequest@ in a store, less in a
--- test of it. That is the one thing
--- about a single request that says something of the server: a query that
--- reads far more than it should, or a database that has become slow. The
--- time runs until the last byte of the response is handed to the
--- connection. A long answer is sent while it is read
--- ("Haskoin.Store.Web.Pieces"), so the time that its status took to make
--- says little: the reads that matter come after it. The price is that a
--- client on a slow line, or a proxy that reads slowly, can make a request
--- slow too. A response cut short, by the client leaving or by a failure,
--- is logged with what it took until then. The stream of events, whose
--- response never ends, is left out.
---
--- With the access log on, every request is logged as information instead
--- of for debugging, with the address of the client and the time it took.
--- It is off by default: a public server has a proxy in front that keeps
--- such a log, and knows the address of the client, where the server sees
--- that of the proxy unless the proxy passes it on in @X-Forwarded-For@.
--- It is for a server that is run without one. A client on a Unix socket
--- ("Haskoin.Store.Web.Listen") has no address and shows as @unix@.
-logIt :: Logger -> Bool -> Word32 -> Middleware
-logIt = logItWith getMonotonicTimeNSec
-
--- | 'logIt' with the clock it reads, in nanoseconds: a test moves it
--- instead of waiting.
-logItWith :: IO Word64 -> Logger -> Bool -> Word32 -> Middleware
-logItWith clock logger access slow app req respond = do
-  start <- clock
-  app req $ \res -> do
-    sent <- respond res `onException` report start res True
-    report start res False
-    return sent
-  where
-    report start res cut = do
-      took <- subtract start <$> clock
-      let s = responseStatus res
-          msg = fmtReq req <> ": " <> fmtStatus s <> if cut then ", cut short" else ""
-          seconds = T.pack (showFFloat (Just 1) (fromIntegral took / 1e9 :: Double) "")
-          millis = T.pack (showFFloat (Just 1) (fromIntegral took / 1e6 :: Double) "")
-          client = case lookup "X-Forwarded-For" (requestHeaders req) of
-            Just given -> T.strip (T.takeWhile (/= ',') (T.decodeUtf8Lenient given))
-            Nothing -> case remoteHost req of
-              -- a client on a Unix socket has no address
-              SockAddrUnix _ -> "unix"
-              a -> T.pack (show a)
-      if
-        | statusIsServerError s && s /= status503 -> logError logger msg
-        | access -> logInfo logger (client <> " " <> msg <> ", " <> millis <> " ms")
-        | logger.level <= LevelDebug -> logDebug logger msg
-        | otherwise -> return ()
-      when (took >= fromIntegral slow * 1_000_000_000 && pathInfo req /= ["events"]) $
-        logWarn logger ("Slow request, " <> seconds <> " seconds: " <> msg)
-
--- | Describe a request for logs.
-fmtReq :: Request -> Text
-fmtReq req =
-  let m = requestMethod req
-      v = httpVersion req
-      p = rawPathInfo req
-      q = rawQueryString req
-   in T.decodeUtf8 (m <> " " <> p <> q <> " " <> T.encodeUtf8 (T.pack (show v)))
-
--- | Describe a response status for logs.
-fmtStatus :: Status -> Text
-fmtStatus s = T.pack (show (statusCode s)) <> " " <> T.decodeUtf8Lenient (statusMessage s)
-
 -- | What a request to a route may cost the server, roughly. A 'Light' or
 -- 'Short' route is answered at once; only so many 'Long' ones run at once
 -- ("Haskoin.Store.Web.Admission"), and the next ones wait their turn.
@@ -1520,20 +1335,6 @@ unlessHuge most turn = \case
           | otherwise -> (return (Just xs) :) <$> small n more
           where
             n = before + length xs
-
--- | Count the errors that the routes of warpy answer: a 429 is refused,
--- another 4xx a client error, a 5xx a server error. The 503 of @\/health@ is an answer, not an error.
-counted :: Maybe WebMetrics -> Middleware
-counted Nothing app req respond = app req respond
-counted (Just m) app req respond = app req $ \res -> do
-  let s = responseStatus res
-  unless (pathInfo req == ["health"] && s == status503) $
-    if
-      | s == status429 -> incrementCounter m.refused 1
-      | statusIsClientError s -> incrementCounter m.clientErrors 1
-      | statusIsServerError s -> incrementCounter m.serverErrors 1
-      | otherwise -> return ()
-  respond res
 
 -- | Run the handler of a route of warpy: an error of the store thrown on to
 -- be answered, any other logged with the request and answered as a
