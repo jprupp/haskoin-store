@@ -71,6 +71,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (isJust)
 import Data.Set qualified as S
+import Data.Vector.Unboxed qualified as U
 import Data.Word (Word32, Word64)
 import Haskoin
   ( Address,
@@ -204,15 +205,22 @@ blockStep inp pb node = do
       firstOuts = scanl (+) 0 outCounts
       outputCount = sum outCounts
       numbers = [txNumber (inp.first + fromIntegral i) | i <- [0 .. count - 1]]
+      -- by position in the block, for the outputs that the block spends itself
+      outCountV = U.fromList outCounts
+      firstOutV = U.fromList firstOuts
+      numberV = U.fromList numbers
       ours = M.fromList [(p.txid, i) | (i, p) <- zip [0 :: Int ..] txs]
       local o = do
         i <- M.lookup o.hash ours
-        if fromIntegral o.index < outCounts !! i
+        outs <- outCountV U.!? i
+        firstOut <- firstOutV U.!? i
+        number <- numberV U.!? i
+        if fromIntegral o.index < outs
           then
             Just
               Source
-                { number = numbers !! i,
-                  output = inp.firstOutput + fromIntegral (firstOuts !! i) + fromIntegral o.index
+                { number,
+                  output = inp.firstOutput + fromIntegral firstOut + fromIntegral o.index
                 }
           else Nothing
       locate o = maybe (inp.source o) Just (local o)
