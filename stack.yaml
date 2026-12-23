@@ -30,7 +30,7 @@ extra-deps:
   - git: https://github.com/jprupp/haskoin-core
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
   - git: https://github.com/jprupp/haskoin-client
-    commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
+    commit: 3dce98037165719d16cc3948995b97deb161cdd3
   - git: https://github.com/jprupp/bytewise
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
