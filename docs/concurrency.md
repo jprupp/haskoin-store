@@ -408,7 +408,8 @@ to ask takes a new one.
 
 ## The web server
 
-The web server answers each request in a thread of its own. What those threads share:
+The web server answers each request in a thread of its own, which other threads help with a long list. What those
+threads share:
 
 | Protocol | Machine | Rule |
 | --- | --- | --- |
@@ -417,6 +418,7 @@ The web server answers each request in a thread of its own. What those threads s
 | The health check that the web server runs by itself (`healthCheckLoop`) | `rerunOn` | runs again when what it reads changes (1) |
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer (2) |
 | Background loops | `supervised` | a loop that fails is logged and started again |
+| The threads at work on lists (`Fan`) | `shared` of `Haskoin.Store.Cores` | a request counts itself and the helpers that it takes in one `atomicModifyIORef'`, and gives them back however it ends (3) |
 
 1. Before each check, `rerunOn` reads, in one STM transaction, what health depends on, except the clock: the
    count of best blocks published, the node's state, its best block, and whether the mirror says the mempool is in
@@ -427,6 +429,37 @@ The web server answers each request in a thread of its own. What those threads s
    transaction (`gatherHealth`).
 2. The reader of the fleet's events writes it, at the time Redis gave the event. `/health` reads it for `age`
    of its check `mempool`.
+3. A request that reads a list shares it with the cores that no other list is using.
+
+### Lists read on several cores
+
+A request for a list of transactions by their ids, for their raw bytes, or for the balances of a list of addresses
+reads its items in the node's files or in the folder, one after another. With one client the other cores would
+idle meanwhile. With a client for each core, more threads would only make the requests wait for each other. So a
+list is read with helpers only when there are cores for them (`shared` in `Haskoin.Store.Cores`):
+
+- **Who helps is decided once, in one step.** One count for the database (`Fan`) says how many threads work on lists.
+  A request adds itself and takes as many helpers as the count leaves under the number of cores, and no more than it
+  has chunks of work. With none left, or a short list, it reads the list by itself as one chunk, which costs two
+  changes of the count or nothing.
+- **Small chunks come from one queue.** The request's own thread and its helpers each take the next chunk when they
+  are done with the last. A helper that starts late takes fewer, and nothing waits for it to start. Each chunk is
+  found, read, decoded and encoded by the thread that took it, and the results are put together in the order of the
+  list.
+- **The request's thread yields once** after it made its helpers: a new thread is on the core of the thread that
+  made it, and an idle core gets it only when the scheduler runs. A helper yields after each chunk, so that a request
+  that waits for its core gets it.
+- **No helper outlives its call.** Each is made with `withAsync`, so an end of the request (a client that left, an
+  exception) ends the helpers first, and the call returns only after the last of them. The call is inside
+  `withChain`, so the view of the database is open for as long as a helper reads it.
+- **An error is the one that a single thread would have met.** When a chunk fails no other is begun, and the request
+  gets the error of the first chunk that failed, in the order of the list.
+
+The count is of threads that work on lists, and not of busy cores: requests of other kinds are not in it. What keeps
+those from waiting is that a helper has a few items at a time.
+
+The import does not use it. It splits its work over all cores with a thread bound to each (`onAllCores`,
+[block-import.md](block-import.md)).
 
 ## What still waits on a clock
 
