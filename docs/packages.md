@@ -203,7 +203,8 @@ sudo apt update && sudo apt upgrade      # Fedora: sudo dnf upgrade
 
 Each running pod restarts once, on the new image. The old image is removed. A new store that cannot read the old
 database builds it again from the node (`REPLACE_OLD_DATABASE=true`, as in the installer's pod): the
-node keeps its chain, and `/health` says not ready until it is done.
+node keeps its chain, and `/health` says not ready until it is done. 4.0.0 is such a release for a pod of 3.x: the
+upgrade to it deletes the database without asking and builds the new one, hours on Bitcoin.
 
 To go back, install the earlier version of all our packages at once:
 
@@ -214,6 +215,33 @@ sudo apt install haskoin-store-container=2.2.0-1 haskoin-store-btc=2.2.0-1 ...
 
 (Fedora: `sudo dnf downgrade ...` with the same list.) Each package needs the others at one version, so name them
 all.
+
+**From 4.0.0 to an earlier version, delete the store's database first**, for each network. The older store does not
+know that database and does not refuse it: it would build its own beside it
+([installing.md](installing.md#going-back-to-a-version-before-400)). Before the command above:
+
+```sh
+sudo systemctl stop haskoin-store-btc-pod
+sudo podman volume rm haskoin-store-btc
+```
+
+and after it, `sudo systemctl start haskoin-store-btc-pod`.
+
+### Staying on a version
+
+To keep the version that you have, 3.x for example, while the rest of the system is upgraded, hold every package of
+ours that is installed, of all networks:
+
+```sh
+sudo apt-mark hold haskoin-store-container haskoin-store-btc haskoin-store-valkey-btc haskoin-store-bitcoind-btc
+```
+
+```sh
+# Fedora
+sudo dnf versionlock add haskoin-store-container haskoin-store-btc haskoin-store-valkey-btc haskoin-store-bitcoind-btc
+```
+
+`sudo apt-mark unhold ...` or `sudo dnf versionlock delete ...`, with the same list, lets them upgrade again.
 
 ## Another Valkey, another node
 

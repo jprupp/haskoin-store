@@ -47,9 +47,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   NixOS), and start 4.0.0. Either way it builds
   the new database from the node's files, hours on Bitcoin
   ([docs/bootstrap.md](docs/bootstrap.md)), and `/health` answers 503 with a
-  check `preparation` until it is done. A pod does not move to 4.0.0 by
-  itself: the tag of its image names a series, and it follows the newest
-  release of that series only ([docs/pod.md](docs/pod.md#updates)). The node and Redis are untouched. The
+  check `preparation` until it is done. **A pod installed from the packages**
+  (Debian, Ubuntu, Fedora) gets 4.0.0 with the next `apt upgrade` or
+  `dnf upgrade`, deletes the old database without asking and builds the new
+  one then; to stay on 3.x, hold its packages back first
+  ([docs/packages.md](docs/packages.md#staying-on-a-version)). A pod of
+  Podman's files does not move to 4.0.0 by itself: the tag of its image names
+  a series, whose newest release it follows, and a new series needs the
+  installer again ([docs/pod.md](docs/pod.md#updates)). **Before going back to
+  3.0.0 or earlier**, stop the store and delete the database (the `db` folder,
+  or the pod's volume of the store): those versions do not know the new folder,
+  do not refuse it, and would build a RocksDB database inside it
+  ([docs/installing.md](docs/installing.md#going-back-to-a-version-before-400)).
+  The node and Redis are untouched. The
   design estimates the database at about 220 GB on Bitcoin, where RocksDB
   took 500 to 700 GB: an estimate, to be confirmed by a build. A
   reorganisation deeper than 100 blocks, which Bitcoin does not see, makes
