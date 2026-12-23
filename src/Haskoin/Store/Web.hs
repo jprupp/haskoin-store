@@ -167,7 +167,7 @@ import Control.Concurrent.STM
   )
 import Control.Exception (Exception, SomeException, catch, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
-import Control.Monad (forM, forM_, forever, when)
+import Control.Monad (forM, forM_, forever, unless, when)
 import Data.Aeson qualified as A
 import Data.Aeson.Types (parseMaybe)
 import Data.Bifunctor (bimap)
