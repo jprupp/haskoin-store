@@ -144,15 +144,16 @@ spec = sequential $ aroundAll withWorld $ do
       forM_ w.blocks $ \b -> do
         Q.getBlockHead w.db (headerHash b.header) `shouldReturn` Just (headIn w b)
         (.count) (headIn w b) `shouldBe` length b.txs
-    it "are not read for a block asked for without them, but that of its coinbase" $ \w -> do
-      let q = pooledRead w.db w.pool
-          -- the pages of the ids of a block, which fail but for one id
-          first size h = [if size == 1 then page else fail "read many ids" | page <- take 1 (q.getBlockTxIds size h)]
-          short = coinbaseOnly True q {getBlock = \_ -> fail "read all the ids", getBlockTxIds = first}
-      forM_ w.blocks $ \b -> do
-        found <- short.getBlock (headerHash b.header)
-        found `shouldBe` Just (withTxIds (headIn w b) (take 1 b.txs))
-        (coinbaseOnly False q).getBlock (headerHash b.header) `shouldReturn` Just b
+    it "are not read for a block asked for without them, but that of its coinbase" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        let q = pooledRead fixed w.pool
+            -- the pages of the ids of a block, which fail but for one id
+            first size h = [if size == 1 then page else fail "read many ids" | page <- take 1 (q.getBlockTxIds size h)]
+            short = coinbaseOnly True q {getBlock = \_ -> fail "read all the ids", getBlockTxIds = first}
+        forM_ w.blocks $ \b -> do
+          found <- short.getBlock (headerHash b.header)
+          found `shouldBe` Just (withTxIds (headIn w b) (take 1 b.txs))
+          (coinbaseOnly False q).getBlock (headerHash b.header) `shouldReturn` Just b
   describe "a raw block" $ do
     it "is read in slices that make the whole record" $ \w ->
       forM_ w.blocks $ \b -> do

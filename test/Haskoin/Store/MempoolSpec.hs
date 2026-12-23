@@ -702,7 +702,12 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     timeout 60000000 (wait seen)
       >>= maybe (expectationFailure "The store did not say that the pool fills again") return
     converges bed server 120
-    timeout 60000000 (atomically (filling >>= check . not))
+    -- filled once its mirror is in sync and no longer fills: the keeper
+    -- says so in Redis before it shows that health. A store that does not
+    -- keep at the moment says that it does not fill either, but is not in
+    -- sync
+    let filled = (\h -> h.synced && not h.refilling) <$> store.nodeHealth.mempool
+    timeout 60000000 (atomically (filled >>= check))
       >>= maybe (expectationFailure "The store still says that the pool fills again") return
     (code, health) <- getJSON server "/health"
     code `shouldBe` 200
