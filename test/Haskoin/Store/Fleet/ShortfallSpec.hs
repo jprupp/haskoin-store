@@ -2,10 +2,16 @@
 -- the store has no fresh view of the pool.
 module Haskoin.Store.Fleet.ShortfallSpec (spec) where
 
+import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, bracket, try)
+import Control.Monad (void)
 import Database.Redis qualified as Redis
+import Haskoin.Store.Coalesce (coalesced)
 import Haskoin.Store.Fleet.CacheSpec (Bed (..), withBed)
 import Haskoin.Store.Fleet.Member (Member (..), memberShortfall)
+import Haskoin.Store.Fleet.Pool.Decide (Shortfall)
+import Haskoin.Store.Fleet.Redis (fleetShortfall)
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Startup (redisConnectInfo)
@@ -16,14 +22,31 @@ import Test.Hspec
 
 spec :: Spec
 spec =
-  describe "whether the pool is short" . aroundAll withRedis $
-    it "is an error when Redis takes the question and never answers, and no wait without end" $ \r ->
-      withBed r $ \bed -> withMute $ \mute ->
-        -- a minute, to end a test that would hang
-        timeout 60000000 (try (memberShortfall bed.a {redis = mute})) >>= \case
-          Just (Left (_ :: IOException)) -> return ()
-          Just (Right c) -> expectationFailure ("A mute Redis answered " <> show c)
-          Nothing -> expectationFailure "The question waits for a mute Redis"
+  describe "whether the pool is short" . aroundAll withRedis $ do
+    it "is an error when Redis takes the question and never answers, and the next question is asked" $ \r ->
+      withBed r $ \bed -> withMute $ \mute -> do
+        unanswered (memberShortfall bed.a {redis = mute})
+        void (memberShortfall bed.a)
+    it "is an error for a caller that waits for the end of a question asked before its own" $ \r ->
+      withBed r $ \bed -> do
+        asked <- newEmptyMVar
+        answer <- newEmptyMVar
+        withAsync (coalesced bed.a.asking (putMVar asked () >> takeMVar answer)) $ \earlier -> do
+          takeMVar asked
+          -- the earlier question ends only after this caller has given up
+          unanswered (memberShortfall bed.a)
+          short <- fleetShortfall bed.a.redis bed.a.keys
+          putMVar answer short
+          wait earlier `shouldReturn` short
+
+-- | The question ends with an error, and does not wait without end.
+unanswered :: IO Shortfall -> Expectation
+unanswered ask =
+  -- a minute, to end a test that would hang
+  timeout 60000000 (try ask) >>= \case
+    Just (Left (_ :: IOException)) -> return ()
+    Just (Right c) -> expectationFailure ("It was answered: " <> show c)
+    Nothing -> expectationFailure "The question waits without end"
 
 -- | A connection to a socket that takes every connection, reads nothing
 -- and never answers.

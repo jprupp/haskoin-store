@@ -600,7 +600,7 @@ noteSynced m = writeTVar m.synced True
 -- @fleet@ of @\/health@. Taken from the view of the pool in memory when
 -- that is fresh ('memberFreshView'), so at most one second old; otherwise
 -- read from Redis now, in one round trip ('fleetShortfall') for all who
--- ask at the same moment, which throws if Redis does not answer it within
+-- ask at the same moment, which throws if the caller has no answer within
 -- @shortfallWait@. It is not what the member noted at its last turn: the
 -- move or the restart takes the transactions out of the shared pool and
 -- counts itself in one step, so every store, keeper or not, says that the
@@ -609,13 +609,19 @@ memberShortfall :: Member n -> IO D.Shortfall
 memberShortfall m =
   freshView m.viewing >>= \case
     Just v -> return v.shortfall
-    Nothing -> coalesced m.asking (timeout shortfallWait (fleetShortfall m.redis m.keys) >>= maybe mute return)
+    Nothing -> inTime (coalesced m.asking (inTime (fleetShortfall m.redis m.keys)))
   where
-    mute = throwIO (userError "Redis did not say in time whether the pool is short")
+    inTime ask =
+      timeout shortfallWait ask
+        >>= maybe (throwIO (userError "Redis did not say in time whether the pool is short")) return
 
 -- | How long 'memberShortfall' waits for Redis, in microseconds: two
 -- seconds. hedis bounds the connection and not the answer of a command, so
 -- @\/health@ would wait for as long as a Redis that froze.
+--
+-- It bounds the read, so that a frozen Redis does not keep the turn from
+-- the reads after it, and the whole wait of each caller: one that asks
+-- during a read waits for the end of that and then for the next.
 shortfallWait :: Int
 shortfallWait = 2000000
 

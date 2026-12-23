@@ -180,7 +180,8 @@ because the tip moved three times or the pool was emptied within *W*, gets `gone
 view again, or it would spend its three tries at once.
 
 `/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis, once for all
-the requests of the moment, and gives Redis two seconds: a Redis that does not say counts as a pool that is short.
+the requests of the moment. A request that comes during a read waits for the next one, and no request waits longer than
+two seconds for Redis in all: without an answer by then, it counts the pool as short.
 
 ## Why it is right
 
