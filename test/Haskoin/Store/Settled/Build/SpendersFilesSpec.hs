@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The files of step 3 of the first build: their names and the bits of
 -- the unspent outputs.
 module Haskoin.Store.Settled.Build.SpendersFilesSpec (spec) where

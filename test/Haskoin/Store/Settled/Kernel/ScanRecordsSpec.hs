@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The scan with records of the scanner kernel in C: against what the
 -- regtest node says of its blocks, on small blocks and undo records
 -- written out here byte by byte, and against the reference in Haskell on

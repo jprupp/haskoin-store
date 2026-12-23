@@ -1,5 +1,3 @@
-{-# LANGUAGE ImportQualifiedPost #-}
-
 -- | The index of hashes ("Haskoin.Store.NodeFiles.HashIndex") on a few
 -- made-up hashes.
 module Haskoin.Store.NodeFiles.HashIndexSpec (spec) where

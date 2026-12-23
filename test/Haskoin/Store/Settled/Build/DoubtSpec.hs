@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The undo record of a block of a doubt, on made-up blocks: by the
 -- scan, and by what the chain holds.
 module Haskoin.Store.Settled.Build.DoubtSpec (spec) where

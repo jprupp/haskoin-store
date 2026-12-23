@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The work of step 3 for each range of heights, and its memory.
 --
 -- The chain of the first cases has 5 blocks:

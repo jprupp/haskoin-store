@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Steps 2 and 3 of the first build on the regtest folder, into a
 -- temporary folder: the file of spenders, the bits of the unspent
 -- outputs and the table of blocks are read back and compared with

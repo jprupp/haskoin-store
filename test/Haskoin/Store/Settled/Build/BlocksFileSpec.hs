@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The records of the table of blocks from the map of the regtest
 -- chain and totals of step 2. "Haskoin.Store.Settled.Build.SpendersSpec"
 -- compares the file that step 3 writes with @chain.json@ and

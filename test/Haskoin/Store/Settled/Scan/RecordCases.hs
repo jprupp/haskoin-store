@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | What a scan with records of the blocks of the regtest node must give,
 -- whoever scans: the reference in Haskell and the kernel in C each run
 -- these cases, so that neither stands on the other.

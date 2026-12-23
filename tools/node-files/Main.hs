@@ -1,6 +1,3 @@
-{-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | @haskoin-node-files@: the readers of the node files of the store run
 -- over the @blocks@ folder of a real node.
 --

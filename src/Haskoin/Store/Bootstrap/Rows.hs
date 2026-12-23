@@ -38,8 +38,6 @@ module Haskoin.Store.Bootstrap.Rows
     putKeyed,
     drainKeyBuckets,
     addressRecordsOf,
-    addressRowsOf,
-    expandAddress,
   )
 where
 

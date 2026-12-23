@@ -1,9 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The readers of the block and undo files ("Haskoin.Store.NodeFiles")
 -- on bytes made here: the mask, the end of a walk (the file, reserved
 -- zeros, bytes that are no record, a record cut short), and undo data of

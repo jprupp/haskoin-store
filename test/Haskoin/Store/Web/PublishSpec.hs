@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 module Haskoin.Store.Web.PublishSpec (spec) where
 
 import Control.Exception (throwIO)

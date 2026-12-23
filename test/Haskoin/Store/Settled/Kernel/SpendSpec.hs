@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The spend kernel in C against the rules in Haskell
 -- ("Haskoin.Store.Settled.Build.SpendJoinRules"), on ranges and records that are
 -- drawn at random, and what the binding adds: the count of the slots
