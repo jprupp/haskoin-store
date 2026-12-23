@@ -8,7 +8,7 @@
 -- with the amounts of their entries, have spans of 8 numbers, so that a
 -- chain crosses many spans and a block crosses spans. The tests against
 -- real nodes are in "Haskoin.Store.StartSpec".
-module Haskoin.Store.Bootstrap.EqualSpec (spec, chainOf, ceilingChain) where
+module Haskoin.Store.Bootstrap.EqualSpec (spec, chainOf, chainPaying, ceilingChain) where
 
 import Control.Exception (bracket)
 import Control.Monad (foldM, forM)
@@ -274,43 +274,49 @@ chainOf net = do
   -- a script that has an address on every network, for the last coinbase
   pkh <- ("\x76\xa9\x14" <>) . (<> "\x88\xac") . B.pack <$> vectorOf 20 arbitrary
   scripts <- (pkh :) <$> vectorOf 5 (scriptOf net)
-  let go _ 0 = pure []
-      go (height, coins) n = do
-        -- the last coinbase, never spent, pays an address, so that the
-        -- unspent outputs of an address (addr-out) are never empty; the
-        -- others pay any script but a null data one
-        reward <- if n == 1 then pure pkh else elements (filter ((/= "\x6a") . B.take 1) scripts)
-        let coinbase =
-              Tx
-                1
-                [TxIn nullOutPoint (heightBytes height <> "\x00") finalSequence]
-                [TxOut (Satoshi 5000000000) reward]
-                []
-                (LockTime 0)
-        -- the outputs of the coinbase are spent in later blocks only
-        (txs, left) <- payments scripts coins (3 :: Int)
-        rest <- go (height + 1, left <> outputsOf coinbase) (n - 1 :: Int)
-        pure ((coinbase : txs) : rest)
-  go (1, []) count
+  chainPaying count 4 pkh scripts
+
+-- | A made-up chain of so many blocks, whose transactions have at most so
+-- many outputs, to any of some scripts, and whose last coinbase pays the
+-- script given.
+chainPaying :: Int -> Int -> ByteString -> [ByteString] -> Gen [[Tx n]]
+chainPaying count most unspent scripts = go (1, []) count
   where
+    go _ 0 = pure []
+    go (height, coins) n = do
+      -- the last coinbase, never spent, pays an address, so that the
+      -- unspent outputs of an address (addr-out) are never empty; the
+      -- others pay any script but a null data one
+      reward <- if n == 1 then pure unspent else elements (filter ((/= "\x6a") . B.take 1) scripts)
+      let coinbase =
+            Tx
+              1
+              [TxIn nullOutPoint (heightBytes height <> "\x00") finalSequence]
+              [TxOut (Satoshi 5000000000) reward]
+              []
+              (LockTime 0)
+      -- the outputs of the coinbase are spent in later blocks only
+      (txs, left) <- payments coins (3 :: Int)
+      rest <- go (height + 1, left <> outputsOf coinbase) (n - 1 :: Int)
+      pure ((coinbase : txs) : rest)
     outputsOf tx =
       [(OutPoint (txHash tx) i, o.value.get) | (i, o) <- zip [0 ..] tx.outputs, B.take 1 o.script /= "\x6a"]
-    payments _ coins 0 = pure ([], coins)
-    payments scripts coins n = do
+    payments coins 0 = pure ([], coins)
+    payments coins n = do
       let usable = filter (\(_, v) -> v > 10000) coins
       if null usable
         then pure ([], coins)
         else do
           k <- choose (1, min 3 (length usable))
           spent <- take k <$> shuffle usable
-          outs <- choose (1, 4)
+          outs <- choose (1, most)
           paid <- vectorOf outs (elements scripts)
           let paidIn = sum (map snd spent)
               each = (paidIn - 1000) `div` fromIntegral outs
               tx =
                 Tx 2 [TxIn p "" finalSequence | (p, _) <- spent] [TxOut (Satoshi each) s | s <- paid] [] (LockTime 0)
               left = filter (`notElem` spent) coins
-          (more, final) <- payments scripts (left <> outputsOf tx) (n - 1)
+          (more, final) <- payments (left <> outputsOf tx) (n - 1)
           pure (tx : more, final)
 
 -- | An output script: of every kind that has an address on the network,

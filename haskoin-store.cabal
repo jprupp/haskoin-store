@@ -434,6 +434,7 @@ test-suite spec
       Haskoin.Store.Database.GoldenChains
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
+      Haskoin.Store.Database.JoinSpec
       Haskoin.Store.Database.MendedSpec
       Haskoin.Store.Database.PlainChain
       Haskoin.Store.Database.RefPageSpec

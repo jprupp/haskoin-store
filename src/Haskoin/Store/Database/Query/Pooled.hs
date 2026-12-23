@@ -1140,7 +1140,7 @@ groupRefs r gs = do
 
 -- | The transactions of a join after so many, at most so many (none for no
 -- limit): in hand if they are no more rows than the bound given
--- ('rowsInHand'), or else through 'joinSource'.
+-- ('rowsInHand'), or else through @joinSource@.
 refsPast :: (KnownNetwork n) => DatabaseReader n -> Int -> JoinStart -> Int -> Int -> [Part n] -> [More n] -> IO [TxRef]
 refsPast r bound start skip most parts mores =
   refsInHand r bound start skip most parts mores >>= \case
@@ -1259,7 +1259,7 @@ withCoinJoin ::
 withCoinJoin r from parts = withCoinJoinPast r from 0 parts
 
 -- | How many rows of the chain the answer to one request reads in hand
--- ('coinsInHand'). An output in hand takes about 40 words: 20 of its own, 6
+-- (@coinsInHand@). An output in hand takes about 40 words: 20 of its own, 6
 -- with its origin and its place in the order, 9 of the lists that it goes
 -- through while they are put in order, and some to spare; and its row takes
 -- about 180 bytes until it is decoded. So a request holds at most 8 MB of
@@ -1283,7 +1283,7 @@ fewRows bound want members = sum (map fst open) <= most && maybe True (closed <=
     most = maybe bound (min bound . max (32 * length open)) want
 
 -- | Whether the outputs of these members, so many from the start of the
--- page, are read in hand ('fewRows'): not if the count of one is not known.
+-- page, are read in hand (@fewRows@): not if the count of one is not known.
 inHand :: Int -> Maybe Int -> [CoinPart n] -> Bool
 inHand bound want parts = maybe False (fewRows bound want) (mapM member parts)
   where

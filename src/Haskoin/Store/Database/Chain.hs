@@ -1232,7 +1232,7 @@ data Ordered a = Ordered !Word64 !a
 -- most, and of those the ones that a function keeps, made by it. The
 -- addresses are read with the help of the cores that are free, each one's
 -- outputs at once, and what they give is held whole and put in order once:
--- for lists that are not long ('Haskoin.Store.Database.Query.Pooled.coinsInHand').
+-- for lists that are not long ('Haskoin.Store.Database.Query.Pooled.coinsPast').
 unspentsTogether :: (KnownNetwork n) => Fan -> Chain n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
 unspentsTogether fan c from asked = do
   found <- shared fan Grain {least = 16, size = 4} (fmap (inOrder . concat) . mapM outputs) asked
