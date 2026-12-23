@@ -47,7 +47,6 @@ module Haskoin.Store.Database.Query
     getChainSpender,
     outputPlaces,
     chainSpendersOf,
-    withChainSpenders,
 
     -- * Addresses
     getBalance,
@@ -221,10 +220,6 @@ getChainSpender r p = withChain r (`C.getChainSpender` p)
 -- | The inputs of blocks that spend the outputs of transactions.
 chainSpendersOf :: DatabaseReader n -> [TxData n] -> IO [IntMap.IntMap Spender]
 chainSpendersOf r tds = withChain r (`C.chainSpendersOf` tds)
-
--- | Records of transactions with the spenders of their outputs added.
-withChainSpenders :: DatabaseReader n -> [(TxHash, TxData n)] -> IO [TxData n]
-withChainSpenders r tds = withChain r (`C.withChainSpenders` tds)
 
 -------------------------------------------------------------------------------
 -- Addresses

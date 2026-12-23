@@ -324,6 +324,16 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
       -- the bodies, one by one and by blocks, and the raw blocks
       bodiesRocks <- chainTxData db made.refs
       bodies <- NB.chainTxData r made.refs
+      -- the bodies with the spenders of their outputs: the record of each
+      -- transaction is read once, but that of the genesis block, whose body
+      -- is a constant
+      spentRocks <- Q.withChainSpenders db (zip (map fst made.refs) bodiesRocks)
+      (spent, spentReads) <- NR.withFixed r $ \fixed -> case fixed.db of
+        NR.Fixed held -> do
+          (view, reads') <- counted held.chain.view
+          tds <- NB.chainTxDataSpent fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}} made.refs
+          (tds,) <$> reads'
+        NR.Live _ -> fail "a live reader for one view"
       byBlocks <- forM blocks $ \(b, _, _) -> do
         let hash = headerHash b.header
         bd <- Q.getBlock db hash >>= maybe (fail "no block") return
@@ -347,6 +357,12 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
             same "tags of the newest view" set carried,
             same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
             same "bodies of the transactions" bodiesRocks bodies,
+            same "transactions with spenders" spentRocks spent,
+            same "a transaction with a spender" True (any (not . IntMap.null . (.spenders)) spent),
+            same
+              "reads of the records of transactions, one for each past the genesis block"
+              (length [() | (_, BlockRef {height}) <- made.refs, height > 0])
+              (length [() | (name, _, _) <- spentReads, name == txsName]),
             same "bodies of the blocks" (map fst byBlocks) (map snd byBlocks),
             same "raw blocks" (map fst raws) (map snd raws),
             same "raw blocks found" True (all (\(a, _) -> a /= Nothing) raws)
@@ -616,9 +632,6 @@ compareReads db chain made = do
         same "spenders" <$> mapM (Q.getChainSpender db) outpoints <*> mapM (C.getChainSpender chain) outpoints,
         same "spenders of transactions" <$> Q.chainSpendersOf db oldTds <*> C.chainSpendersOf chain newTds,
         same "spenders of transactions, the last first" <$> Q.chainSpendersOf db (reverse oldTds) <*> C.chainSpendersOf chain (reverse newTds),
-        same "transactions with spenders"
-          <$> (map (IntMap.toList . (.spenders)) <$> Q.withChainSpenders db [(txHash td.tx, td) | td <- oldTds])
-          <*> (map (IntMap.toList . (.spenders)) <$> C.withChainSpenders chain [(txHash td.tx, td) | td <- newTds]),
         same "unspent outputs" <$> mapM (Q.getUnspent db) outpoints <*> mapM (C.getUnspent chain body) outpoints
       ]
   -- addresses

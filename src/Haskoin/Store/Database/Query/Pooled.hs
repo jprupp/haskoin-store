@@ -160,7 +160,7 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
-import Haskoin.Store.Database.Bodies (chainTx, chainTxBytes, chainTxData)
+import Haskoin.Store.Database.Bodies (chainTx, chainTxBytes, chainTxDataSpent)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -524,9 +524,7 @@ known r pool hs = do
     _ -> do
       refs <- Q.getTxRefs r rest
       let confirmed = [(h, ref) | (h, Just ref) <- zip rest refs]
-      tds <- chainTxData r confirmed
-      -- with the spenders that blocks give to their outputs
-      Map.fromList . zip (map fst confirmed) <$> Q.withChainSpenders r (zip (map fst confirmed) tds)
+      Map.fromList . zip (map fst confirmed) <$> chainTxDataSpent r confirmed
   return (Map.mapWithKey (withSpenders spent) (unconfirmed <> chain))
 
 -- | Transactions whose hash, read as a number, matches a short identifier

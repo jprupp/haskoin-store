@@ -71,7 +71,7 @@ module Haskoin.Store.Database.Chain
     outputSource,
     outputPlaces,
     chainSpendersOf,
-    withChainSpenders,
+    spendersAt,
 
     -- * Addresses
     getBalance,
@@ -932,34 +932,14 @@ outputPlaces c p =
                     _ -> return (Just (made, Nothing))
         _ -> throwIO (NumberUnknown n)
 
--- | Records of transactions, with the inputs of blocks that spend their
--- outputs added to whatever spenders the records have already
--- ('chainSpendersOf').
-withChainSpenders :: Chain n -> [(TxHash, TxData n)] -> IO [TxData n]
-withChainSpenders c tds = do
-  chains <- chainSpendersOf c [td | (_, td) <- tds]
-  return
-    [ TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders chain)
-    | ((_, td), chain) <- zip tds chains
-    ]
-
 -- | The inputs of blocks that spend the outputs of each transaction, by
--- output, in the order of the transactions: the slots of its outputs in
--- @spenders@, and the ids of all the spenders in one more read.
--- Transactions given in the order of their block, one after the other, as
--- in a page of a block, share one read of the slots, since the outputs of
--- a block follow each other there. A transaction of the pool has no
--- spender in the chain.
+-- output, in the order of the transactions ('spendersAt'). Of transactions
+-- given in the order of their block, one after the other, as in a page of
+-- a block, only the first is read in @txs@: the outputs of a block follow
+-- each other. A transaction of the pool has no spender in the chain.
 chainSpendersOf :: Chain n -> [TxData n] -> IO [IntMap.IntMap Spender]
-chainSpendersOf c tds = do
-  found <- concat <$> mapM ofRun (runs tds)
-  ids <- idsOfNumbers c [fromIntegral s.tx | outs <- found, (_, s) <- outs]
-  return (spread found ids)
+chainSpendersOf c tds = concat <$> mapM placesOf (runs tds) >>= spendersAt c
   where
-    spread [] _ = []
-    spread (outs : more) ids =
-      let (these, rest) = splitAt (length outs) ids
-       in IntMap.fromList [(i, Spender {txid = h, index = s.input}) | ((i, s), h) <- zip outs these] : spread more rest
     -- the transactions from a place of a block on
     runs [] = []
     runs (td : more) =
@@ -970,14 +950,35 @@ chainSpendersOf c tds = do
           let (next, rest) = follow td.block more
            in (td : next, rest)
     follow _ more = ([], more)
-    ofRun (MemRef {}, these) = return (map (const []) these)
-    ofRun (ref, these) = do
+    placesOf (MemRef {}, these) = return (map (const (0, 0)) these)
+    placesOf (ref, these) = do
       n <- numberAt c ref
       r <- maybe (throwIO (PlaceUnknown ref)) return (recordAt c ref.height)
       (o, _) <- outputsOf c r n
       let counts = [length td.tx.outputs | td <- these]
-      slots <- c.view.slot spendersName o (sum counts)
-      mapM spendersIn (cut counts slots)
+      return (zip (scanl (\at k -> at + fromIntegral k) o counts) counts)
+
+-- | The inputs of blocks that spend the outputs of each transaction, by
+-- output, given the output number of its first output and how many it has:
+-- the slots of its outputs in @spenders@, and the ids of all the spenders
+-- together ('getTxIdsIn'). Transactions whose outputs follow each other
+-- share one read of the slots.
+spendersAt :: Chain n -> [(Word64, Int)] -> IO [IntMap.IntMap Spender]
+spendersAt c places = do
+  found <- concat <$> mapM ofRun (runs places)
+  ids <- idsOfNumbers c [fromIntegral s.tx | outs <- found, (_, s) <- outs]
+  return (spread found ids)
+  where
+    spread [] _ = []
+    spread (outs : more) ids =
+      let (these, rest) = splitAt (length outs) ids
+       in IntMap.fromList [(i, Spender {txid = h, index = s.input}) | ((i, s), h) <- zip outs these] : spread more rest
+    runs [] = []
+    runs ((o, k) : more) = let (counts, rest) = follow (o + fromIntegral k) more in (o, k : counts) : runs rest
+    follow end ((o, k) : more)
+      | o == end = let (counts, rest) = follow (o + fromIntegral k) more in (k : counts, rest)
+    follow _ more = ([], more)
+    ofRun (o, counts) = c.view.slot spendersName o (sum counts) >>= mapM spendersIn . cut counts
     cut counts slots = case counts of
       [] -> []
       k : more -> let (these, rest) = splitAt k slots in these : cut more rest
