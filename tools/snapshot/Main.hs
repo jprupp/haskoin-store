@@ -3,23 +3,28 @@
 -- @blocks@ taken from a running node, as for the measure of the bootstrap
 -- on mainnet (docs/bootstrap.md).
 --
--- > haskoin-store-snapshot BLOCKS DB BUILD COOKIE PORT PROCESSORS [MEMORY_MIB]
+-- > haskoin-store-snapshot BLOCKS DB BUILD PROCESSORS END [MEMORY_MIB]
 --
 -- The store's own bootstrap ("Haskoin.Store.Bootstrap", 'bootstrapFolder')
--- builds to 100 blocks below the node's best block, and finds the node's
--- folder by its block index. A snapshot has no index, and the node has gone
--- on since it was taken. So this program maps the files of BLOCKS itself,
--- takes the best chain of the files, and builds to 100 blocks below its
--- tip, with 'buildFolder', as the store would. It asks the node on
--- 127.0.0.1:PORT, with the cookie file COOKIE, two things only: the hash
--- of that height, which must be the block that it builds to, and the count
--- and amount of the coins after it (@gettxoutsetinfo@, which needs
--- @coinstatsindex@), which must be those of the build.
+-- asks the node for its best block and finds the node's folder by its block
+-- index. A snapshot has no index, and the node has gone on since it was
+-- taken. So this program maps the files of BLOCKS itself and builds with
+-- 'buildFolder', as the store would, to END:
+--
+-- * @HEIGHT:HASH@, a block that the node named: it must be the block of
+--   that height on the best chain of the files;
+-- * @tip-100@, 100 blocks below the tip of the best chain of the files, for
+--   a part of the files.
+--
+-- It does not talk to the node. So the count and the amount of the coins
+-- at the end are printed, and not checked: compare them with the node's
+-- @gettxoutsetinfo@ at that block.
 --
 -- DB is the folder that it builds and BUILD its temporary files. It plans
--- with PROCESSORS processors and MEMORY_MIB mebibytes, or without
--- MEMORY_MIB with the store's own rule ('folderMemory'), read as it
--- starts. Each step is printed with the seconds since the start.
+-- with PROCESSORS processors (give +RTS -N the same) and MEMORY_MIB
+-- mebibytes, or without MEMORY_MIB with the store's own rule
+-- ('folderMemory'), read as it starts. Each step is printed with the
+-- seconds since the start.
 module Main (main) where
 
 import Control.Exception (displayException, evaluate)
@@ -27,13 +32,10 @@ import Control.Monad (when)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
-import Haskoin.Bitcoind.Endpoint (Endpoint (..))
-import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, getBlockHash)
-import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex)
+import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btc)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), buildFolder, folderMemory)
-import Haskoin.Store.Bootstrap.Node (nodeCoinsOf)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, surveyFolder)
 import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
@@ -46,31 +48,42 @@ import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 
+-- | The block that the build ends at.
+data End
+  = -- | that block, at that height
+    Named !BlockHeight !BlockHash
+  | -- | 100 blocks below the tip of the best chain of the files
+    BelowTip
+
 data Options = Options
   { blocks :: FilePath,
     db :: FilePath,
     build :: FilePath,
-    cookie :: FilePath,
-    port :: Int,
     processors :: Int,
+    end :: End,
     -- | in mebibytes; none: the store's own rule
     memory :: Maybe Int
   }
 
 usage :: String
-usage = "usage: haskoin-store-snapshot BLOCKS DB BUILD COOKIE PORT PROCESSORS [MEMORY_MIB]"
+usage = "usage: haskoin-store-snapshot BLOCKS DB BUILD PROCESSORS (HEIGHT:HASH | tip-100) [MEMORY_MIB]"
 
 options :: [String] -> Either String Options
 options = \case
-  [b, d, t, c, p, n] -> make b d t c p n Nothing
-  [b, d, t, c, p, n, m] -> number "MEMORY_MIB" m >>= make b d t c p n . Just
+  [b, d, t, n, e] -> make b d t n e Nothing
+  [b, d, t, n, e, m] -> number "MEMORY_MIB" m >>= make b d t n e . Just
   _ -> Left usage
   where
-    make b d t c p n m = do
-      port <- number "PORT" p
+    make b d t n e m = do
       processors <- number "PROCESSORS" n
-      pure Options {blocks = b, db = d, build = t, cookie = c, port, processors, memory = m}
+      end <- endOption e
+      pure Options {blocks = b, db = d, build = t, processors, end, memory = m}
     number name s = maybe (Left (name <> " is not a number: " <> s)) Right (readMaybe s)
+    endOption = \case
+      "tip-100" -> Right BelowTip
+      e -> case break (== ':') e of
+        (h, ':' : x) -> Named <$> number "HEIGHT" h <*> maybe (Left ("not a block hash: " <> x)) Right (hexToBlockHash (T.pack x))
+        _ -> Left ("END is HEIGHT:HASH or tip-100, not " <> e)
 
 main :: IO ()
 main = do
@@ -79,16 +92,9 @@ main = do
   start <- getMonotonicTime
   let say :: Text -> IO ()
       say t = getMonotonicTime >>= \now -> printf "[%8.0f s] %s\n" (now - start) (T.unpack t)
-      -- The node reads the cookie file again for each call; its content
-      -- is never read or shown here.
-      rpc = RpcConfig {endpoint = TcpEndpoint "127.0.0.1" o.port, credentials = CookieFile o.cookie}
   files <- raiseOpenFiles
   say ("open files allowed: " <> T.pack (show files))
-  (endHeight, endHash) <- endOf o say
-  nodeHash <- call rpc (getBlockHash endHeight) >>= either (stop . T.unpack . describeRpcError) pure
-  when (nodeHash /= endHash) . stop $
-    printf "block %d of the files is %s, and the node's is %s" endHeight (T.unpack (hex endHash)) (T.unpack (hex nodeHash))
-  say "the node has the same block at that height"
+  endHash <- endOf o say
   memory <- maybe (folderMemory <$> readMachine o.processors Nothing) (pure . (* (1024 * 1024))) o.memory
   say ("planning with " <> T.pack (show o.processors) <> " processors and " <> T.pack (show (memory `div` (1024 * 1024))) <> " MiB")
   done <-
@@ -103,15 +109,17 @@ main = do
           spanBits = productionSpanBits,
           processors = o.processors,
           memory,
-          checkCoins = \h at ours -> (>>= agrees h ours) <$> nodeCoinsOf rpc at,
+          checkCoins = \h at (count, amount) -> do
+            say . T.pack $
+              printf "coins after block %d %s: %d coins of %d satoshis (not checked: no node)" h (T.unpack (hex at)) count amount
+            pure (Right ()),
           tell = say . ("step: " <>)
         }
   say ("done: block " <> T.pack (show done.height) <> " " <> hex done.hash <> ", " <> T.pack (show done.coins) <> " coins")
 
--- | The block that the build ends at: 100 below the tip of the best chain
--- of the files. The map of the files is dropped before the build, which
--- makes its own.
-endOf :: Options -> (Text -> IO ()) -> IO (BlockHeight, BlockHash)
+-- | The block that the build ends at, on the best chain of the files. The
+-- map of the files is dropped before the build, which makes its own.
+endOf :: Options -> (Text -> IO ()) -> IO BlockHash
 endOf o say = do
   say ("mapping the files of " <> T.pack o.blocks <> " for their best chain")
   reader <- openNodeReader btc o.blocks >>= either (stop . displayException) pure
@@ -119,21 +127,21 @@ endOf o say = do
   closeBlockReader reader
   let chain = bestChain survey.tree survey.pairing
   tip <- maybe (stop "the files hold no chain") pure (chainTip chain)
-  when (tip.block.height <= 1125) . stop $
-    printf "the best chain of the files ends at height %d: too short for a build" tip.block.height
-  let height = tip.block.height - 100
-  end <- maybe (stop ("the chain has no block " <> show height)) pure (chainBlock chain height)
-  hash <- evaluate end.block.hash
   say ("the files' best chain ends at block " <> T.pack (show tip.block.height) <> " " <> hex tip.block.hash)
+  height <- case o.end of
+    Named h _ -> pure h
+    BelowTip -> pure (tip.block.height - 100)
+  when (height <= 1025) . stop $
+    printf "the build would end at height %d: too short for a build" height
+  found <- maybe (stop ("the best chain of the files has no block " <> show height)) pure (chainBlock chain height)
+  hash <- evaluate found.block.hash
+  case o.end of
+    Named _ named
+      | named /= hash ->
+          stop (printf "block %d of the files' best chain is %s, not %s" height (T.unpack (hex hash)) (T.unpack (hex named)))
+    _ -> pure ()
   say ("building to block " <> T.pack (show height) <> " " <> hex hash)
-  pure (height, hash)
-
-agrees :: BlockHeight -> (Int, Integer) -> (Int, Integer) -> Either String ()
-agrees h ours theirs
-  | ours == theirs = Right ()
-  | otherwise = Left (printf "after block %d the files hold %s and the node says %s" h (shown ours) (shown theirs))
-  where
-    shown (count, amount) = show count <> " coins of " <> show amount <> " satoshis"
+  pure hash
 
 hex :: BlockHash -> Text
 hex = blockHashToHex
