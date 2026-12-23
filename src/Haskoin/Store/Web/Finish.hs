@@ -21,15 +21,18 @@
 -- one takes the answer of the one before and makes it again with one more
 -- header.
 --
--- The headers of an answer that is nothing but JSON are the same for all
--- those of one second: the date, @Access-Control-Allow-Origin: *@, with
--- which a page of any site may read the answer, the type, and @Vary:
--- Accept-Encoding@. For a client that asks for no compression they are one
--- list, made by the first answer of the second and shared by the others
--- ('ofSecond'). Every other answer, of an error, of another type, with a
--- header of its own or for a client that reads zstd or gzip, goes through
--- the compression, which chooses its headers, and gets the first two in
--- front. The order of the headers is the same either way.
+-- Most routes answer a 200 with one of three sets of headers: that of
+-- JSON, that of @\/health@, JSON that no cache may keep, and that of the
+-- Blockchain.info API and the double-spend proofs, JSON whose type names
+-- its charset. Every answer of one second gets the same added to its set:
+-- the date and @Access-Control-Allow-Origin: *@, with which a page of any
+-- site may read the answer, in front, and @Vary: Accept-Encoding@ behind.
+-- So for a client that asks for no compression the headers are one of
+-- three lists, made by the first answer of the second and shared by the
+-- others ('ofSecond'). Every other answer, of an error, with other headers
+-- or for a client that reads zstd or gzip, goes through the compression,
+-- which chooses its headers, and gets the first two in front. The order of
+-- the headers is the same either way.
 module Haskoin.Store.Web.Finish
   ( -- * The layer
     Finishing (..),
@@ -67,6 +70,7 @@ import Network.HTTP.Types
     ResponseHeaders,
     Status (..),
     hAcceptEncoding,
+    hCacheControl,
     hContentType,
     hDate,
     hVary,
@@ -145,25 +149,23 @@ finishing f app req respond = do
       | otherwise = req
     finished now = \case
       ResponseBuilder status hs body
-        | justJson status hs -> respond (ResponseBuilder status now.json (if onlyHead then mempty else body))
+        | Just made <- readyFor status hs -> respond (ResponseBuilder status made (if onlyHead then mempty else body))
       ResponseStream status hs body
-        | justJson status hs ->
-            respond (if onlyHead then ResponseBuilder status now.json mempty else ResponseStream status now.json body)
+        | Just made <- readyFor status hs ->
+            respond (if onlyHead then ResponseBuilder status made mempty else ResponseStream status made body)
       res -> compressed (\_ answer -> answer res) asked (respond . mapResponseHeaders inFront . bodiless)
       where
         inFront hs = now.date : anyOrigin : hs
+        -- where the compression would only add its @Vary@ to these headers
+        readyFor status hs
+          | statusCode status == 200,
+            all ((/= hAcceptEncoding) . fst) (requestHeaders req),
+            not (uncompressed req) =
+              lookup hs now.ready
+          | otherwise = Nothing
     bodiless res
       | onlyHead = let (status, hs, _) = responseToStream res in responseBuilder status hs mempty
       | otherwise = res
-    -- whether the compression would only add its @Vary@ to these headers
-    justJson status = \case
-      [(name, value)] ->
-        statusCode status == 200
-          && name == hContentType
-          && value == "application/json"
-          && all ((/= hAcceptEncoding) . fst) (requestHeaders req)
-          && not (uncompressed req)
-      _ -> False
 
 -- | The compression of the answers, with zstd for a client that says it
 -- reads it, and with gzip for one that reads only that: JSON shrinks
@@ -189,8 +191,9 @@ data OfSecond = OfSecond
     second :: !Int64,
     -- | its @Date@
     date :: !Header,
-    -- | all the headers of an answer that is nothing but JSON
-    json :: !ResponseHeaders
+    -- | the sets of headers that most routes answer with, each with all the
+    -- headers that such an answer is sent with
+    ready :: ![(ResponseHeaders, ResponseHeaders)]
   }
 
 -- | Those of a time, to keep for 'ofSecond'.
@@ -219,15 +222,24 @@ ofSecond ref now = do
       writeIORef ref made
       return made
 
--- | The headers of a time, computed whole.
+-- | The headers of a time, computed whole: the lists are written out, since
+-- a list left to compute would be computed by one answer while others wait.
 madeAt :: SystemTime -> OfSecond
 madeAt now =
   OfSecond
     { second = systemSeconds now,
       date,
-      json = [date, anyOrigin, (hContentType, "application/json"), (hVary, "Accept-Encoding")]
+      ready =
+        [ ([json], [date, anyOrigin, json, vary]),
+          ([json, noStore], [date, anyOrigin, json, noStore, vary]),
+          ([utf8Json], [date, anyOrigin, utf8Json, vary])
+        ]
     }
   where
+    json = (hContentType, "application/json")
+    utf8Json = (hContentType, "application/json; charset=utf-8")
+    noStore = (hCacheControl, "no-store")
+    vary = (hVary, "Accept-Encoding")
     !date = (hDate, value)
     !value = C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" (systemToUTCTime now))
 

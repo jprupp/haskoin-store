@@ -2,7 +2,7 @@
 -- the headers and the body of its answer, the date, and the log.
 module Haskoin.Store.Web.FinishSpec (spec) where
 
-import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Exception (ErrorCall (..), evaluate, throwIO, try)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -15,16 +15,23 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word64)
+import Haskoin (Net (..))
+import Haskoin.Store.Api.Binfo qualified as Api (getBinfoBalance)
+import Haskoin.Store.Api.Health qualified as Api (getHealth)
+import Haskoin.Store.Data (ServiceHealth (..), healthOf, serviceCheck)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web.Finish
 import Network.HTTP.Types
 import Network.Wai
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
+import System.Mem.StableName (makeStableName)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 import Text.Read (readMaybe)
+import Warpy.Endpoint (Endpoint (..))
+import Warpy.Response qualified as Warpy (Outgoing (..), Response (..))
 
 -- | The second at which the answers of these tests are made.
 aSecond :: Int64
@@ -105,8 +112,8 @@ someRequest = do
       ]
   return defaultRequest {requestMethod = method, pathInfo = path, requestHeaders = ("Host", "store") : coding}
 
--- | An answer: half of them with the headers of most routes, JSON and no
--- other, and the rest with headers that the compression reads or changes.
+-- | An answer: half of them with the headers of most routes, and the rest
+-- with headers that the compression reads or changes.
 someAnswer :: Gen Response
 someAnswer = do
   status <-
@@ -114,7 +121,7 @@ someAnswer = do
       [ return status200,
         elements [status201, status204, status206, status304, status400, status429, status500, status503]
       ]
-  headers <- oneof [return [json], sublistOf (json : others) >>= shuffle]
+  headers <- oneof [elements [[json], [json, noStore], [utf8Json]], sublistOf (json : others) >>= shuffle]
   body <- elements ["", "[1,2]", L.fromStrict (C.replicate 5000 'a')]
   elements
     [ responseLBS status headers body,
@@ -122,8 +129,12 @@ someAnswer = do
     ]
   where
     json = ("Content-Type", "application/json")
+    utf8Json = ("Content-Type", "application/json; charset=utf-8")
+    noStore = ("Cache-Control", "no-store")
     others =
-      [ ("Content-Type", "application/octet-stream"),
+      [ noStore,
+        utf8Json,
+        ("Content-Type", "application/octet-stream"),
         ("content-type", "text/html; charset=utf-8"),
         ("Vary", "Origin"),
         ("Vary", "*"),
@@ -187,7 +198,26 @@ spec = do
       seenThrough finished json defaultRequest `shouldReturn` (Seen True status200 headers "{}", "GET")
       seenThrough finished json defaultRequest {requestMethod = "HEAD"}
         `shouldReturn` (Seen True status200 headers "", "GET")
-    -- the list that the answers of a second share is a shorter way to the
+    it "shares its headers with those of its second: of JSON, of /health and of Blockchain.info" $ do
+      finished <- layer (return 0) quiet False
+      let healthy = healthOf [serviceCheck ServiceHealth {version = "1", net = "btc", time = 0}]
+          balances = (Api.getBinfoBalance @'Btc).response.send mempty
+          health = Api.getHealth.response.send healthy
+          -- the list itself: an equal one made again is another object
+          headersOf own = do
+            sent <- newIORef []
+            ResponseReceived <- finished (\_ send -> send (responseLBS status200 own "{}")) defaultRequest $ \res -> do
+              writeIORef sent =<< evaluate (responseHeaders res)
+              return ResponseReceived
+            makeStableName =<< evaluate =<< readIORef sent
+          shares what own = do
+            same <- (==) <$> headersOf own <*> headersOf own
+            (what :: String, same) `shouldBe` (what, True)
+      health.status `shouldBe` status200
+      shares "JSON" [("Content-Type", "application/json")]
+      shares "/health" health.headers
+      shares "Blockchain.info" balances.headers
+    -- the lists that the answers of a second share are a shorter way to the
     -- same headers, and nothing else may differ either
     prop "is what a chain of middleware makes of it, one for each header" . withMaxSuccess 500 $
       forAll someRequest $ \req ->
@@ -200,8 +230,8 @@ spec = do
       ref <- newOfSecond (MkSystemTime aSecond 250_000_000)
       let dateAt s ns = do
             shared <- ofSecond ref (MkSystemTime s ns)
-            -- the headers of JSON carry the same date
-            lookup "Date" shared.json `shouldBe` Just (snd shared.date)
+            -- the lists of headers carry the same date
+            map (lookup "Date" . snd) shared.ready `shouldSatisfy` all (== Just (snd shared.date))
             return (snd shared.date)
       dateAt aSecond 500_000_000 `shouldReturn` dateOf aSecond
       -- the last nanosecond of the second, and the first of the next
