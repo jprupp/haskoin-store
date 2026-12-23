@@ -2,7 +2,7 @@
 
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, myThreadId, threadCapability)
 import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
@@ -24,7 +24,8 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock.POSIX (POSIXTime, posixSecondsToUTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Clock.System (SystemTime (..))
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import GHC.Conc (BlockReason (..))
@@ -100,6 +101,7 @@ import Haskoin.Store.Web
     logItWith,
     newDatedAt,
     onChangeWith,
+    ownedConnections,
     protectAsked,
     rerunOn,
     rerunOnWith,
@@ -194,8 +196,8 @@ logged = loggedSending (const (return ()))
 -- leaves.
 loggedSending :: ((Int -> IO ()) -> IO ()) -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
 loggedSending send access path status wait = do
-  now <- newIORef (1_000_000 :: POSIXTime)
-  let move ms = modifyIORef' now (+ fromIntegral ms / 1000)
+  now <- newIORef (1_000_000_000 :: Word64)
+  let move ms = modifyIORef' now (+ fromIntegral ms * 1_000_000)
   said <- newIORef []
   let keep line = modifyIORef' said (decodeUtf8 (fromLogStr line) :)
       logger = Logger {level = LevelDebug, source = "", priorities = False, push = keep}
@@ -683,17 +685,21 @@ spec = do
   describe "the Date header" $
     -- no thread makes it: the first response of each second does
     it "is the date of the response's second, made again in the next second" $ do
-      let header = C.pack . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
-          at = posixSecondsToUTCTime
-          start = 1_766_311_200 :: POSIXTime
-      ref <- newDatedAt (at (start + 0.25))
-      dateNowAt ref (at (start + 0.5)) `shouldReturn` header (at start)
-      dateNowAt ref (at (start + 0.999)) `shouldReturn` header (at start)
-      dateNowAt ref (at (start + 1)) `shouldReturn` header (at (start + 1))
-      dateNowAt ref (at (start + 1.5)) `shouldReturn` header (at (start + 1))
+      let header =
+            C.pack
+              . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
+              . posixSecondsToUTCTime
+              . fromIntegral
+          start = 1_766_311_200 :: Int64
+      ref <- newDatedAt (MkSystemTime start 250_000_000)
+      dateNowAt ref (MkSystemTime start 500_000_000) `shouldReturn` header start
+      -- the last nanosecond of the second, and the first of the next
+      dateNowAt ref (MkSystemTime start 999_999_999) `shouldReturn` header start
+      dateNowAt ref (MkSystemTime (start + 1) 0) `shouldReturn` header (start + 1)
+      dateNowAt ref (MkSystemTime (start + 1) 500_000_000) `shouldReturn` header (start + 1)
       -- a second that comes later, past those between
-      dateNowAt ref (at (start + 61.2)) `shouldReturn` header (at (start + 61))
-      header (at (start + 1)) `shouldNotBe` header (at start)
+      dateNowAt ref (MkSystemTime (start + 61) 200_000_000) `shouldReturn` header (start + 61)
+      header (start + 1) `shouldNotBe` header start
   -- What took the place of @shortBalNetwork@: the short balances of
   -- @\/blockchain\/balance@ write an address with 'binfoAddressText', in the
   -- form that 'binfoAddrForm' gives for the parameter @cashaddr@.
@@ -977,6 +983,21 @@ spec = do
       let ok _ respond = respond (responseLBS status200 [] "ok")
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
+  describe "the connections of the web server" $
+    -- a long request that computes on a thread held on its core reads as
+    -- congestion, and the limit on long requests stops growing
+    it "are not held on a core" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        held <- newIORef Nothing
+        let app _ respond = do
+              (_, locked) <- threadCapability =<< myThreadId
+              writeIORef held (Just locked)
+              respond (responseLBS status200 [] "ok")
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ -> do
+          manager <- newManager defaultManagerSettings
+          get' manager port "/" `shouldReturn` (200, "ok")
+        readIORef held `shouldReturn` Just False
   describe "the protection of a transaction posted" $ do
     let posted query =
           either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)

@@ -119,6 +119,7 @@ module Haskoin.Store.Web
     untilBodyEnds,
     runWebSocket,
     serveWeb,
+    ownedConnections,
     apiLimits,
     rawAddrAt,
 
@@ -188,10 +189,11 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
-import Data.Time.Clock (UTCTime (..), getCurrentTime)
-import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, utcTimeToPOSIXSeconds)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Time.Clock.System (SystemTime (..), getSystemTime, systemToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Block qualified as H
 import Haskoin.Network (KnownNetwork, Net)
 import Haskoin.Store.Api.Addresses qualified as Api
@@ -383,6 +385,13 @@ serveWeb = withWebApplication
 -- exception, which is out of any call that it was in, so nothing of the
 -- server is used after this returns. Warp's graceful shutdown waits for
 -- the connections, and a stream of events does not end.
+--
+-- The threads are not held on a core ('Control.Concurrent.forkOn'), though
+-- GHC then often moves a connection to another core between two requests.
+-- One long request that computes on a held thread can put the delay that
+-- the congestion control reads over its target while other cores are idle,
+-- and the limit on long requests does not grow meanwhile
+-- ("Haskoin.Store.Web.Congestion").
 ownedConnections :: (Warp.Settings -> IO a) -> IO a
 ownedConnections run = do
   live <- newTVarIO (Set.empty :: Set ThreadId)
@@ -807,23 +816,23 @@ dated ref app req respond =
 
 -- | The @Date@ header of now, to keep for @dateNow@.
 newDated :: IO (IORef Dated)
-newDated = getCurrentTime >>= newDatedAt
+newDated = getSystemTime >>= newDatedAt
 
 -- | @newDated@ at a time given: what a test tells it.
-newDatedAt :: UTCTime -> IO (IORef Dated)
+newDatedAt :: SystemTime -> IO (IORef Dated)
 newDatedAt t = evaluate (datedAt t) >>= newIORef
 
 -- | The time now as the @Date@ header of HTTP has it: the header kept, if
 -- it is of this second, or made whole and kept. Two responses at the start
 -- of a second may each make it; both make the same.
 dateNow :: IORef Dated -> IO C.ByteString
-dateNow ref = getCurrentTime >>= dateNowAt ref
+dateNow ref = getSystemTime >>= dateNowAt ref
 
 -- | @dateNow@ at a time given: what a test tells it.
-dateNowAt :: IORef Dated -> UTCTime -> IO C.ByteString
+dateNowAt :: IORef Dated -> SystemTime -> IO C.ByteString
 dateNowAt ref now = do
   Dated kept header <- readIORef ref
-  if wholeSeconds now == kept
+  if systemSeconds now == kept
     then return header
     else do
       d@(Dated _ made) <- evaluate (datedAt now)
@@ -831,12 +840,10 @@ dateNowAt ref now = do
       return made
 
 -- | The @Date@ header of a time, computed whole.
-datedAt :: UTCTime -> Dated
-datedAt t = Dated (wholeSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" t)
-
--- | Whole seconds since 1970.
-wholeSeconds :: UTCTime -> Int
-wholeSeconds = floor . utcTimeToPOSIXSeconds
+datedAt :: SystemTime -> Dated
+datedAt t = Dated (systemSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" utc)
+  where
+    utc = systemToUTCTime t
 
 -- | Report how full the server is to StatsD, in all and the slots and turns
 -- that each long route holds, when it changes, and at most once in each period
@@ -1175,10 +1182,11 @@ ageDeadline b = case b.maxAge of
 -- It is for a server that is run without one. A client on a Unix socket
 -- ("Haskoin.Store.Web.Listen") has no address and shows as @unix@.
 logIt :: Logger -> Bool -> Word32 -> Middleware
-logIt = logItWith getPOSIXTime
+logIt = logItWith getMonotonicTimeNSec
 
--- | 'logIt' with the clock it reads: a test moves it instead of waiting.
-logItWith :: IO POSIXTime -> Logger -> Bool -> Word32 -> Middleware
+-- | 'logIt' with the clock it reads, in nanoseconds: a test moves it
+-- instead of waiting.
+logItWith :: IO Word64 -> Logger -> Bool -> Word32 -> Middleware
 logItWith clock logger access slow app req respond = do
   start <- clock
   app req $ \res -> do
@@ -1190,8 +1198,8 @@ logItWith clock logger access slow app req respond = do
       took <- subtract start <$> clock
       let s = responseStatus res
           msg = fmtReq req <> ": " <> fmtStatus s <> if cut then ", cut short" else ""
-          seconds = T.pack (showFFloat (Just 1) (realToFrac took :: Double) "")
-          millis = T.pack (showFFloat (Just 1) (realToFrac took * 1000 :: Double) "")
+          seconds = T.pack (showFFloat (Just 1) (fromIntegral took / 1e9 :: Double) "")
+          millis = T.pack (showFFloat (Just 1) (fromIntegral took / 1e6 :: Double) "")
           client = case lookup "X-Forwarded-For" (requestHeaders req) of
             Just given -> T.strip (T.takeWhile (/= ',') (T.decodeUtf8Lenient given))
             Nothing -> case remoteHost req of
@@ -1203,7 +1211,7 @@ logItWith clock logger access slow app req respond = do
         | access -> logInfo logger (client <> " " <> msg <> ", " <> millis <> " ms")
         | logger.level <= LevelDebug -> logDebug logger msg
         | otherwise -> return ()
-      when (took >= fromIntegral slow && pathInfo req /= ["events"]) $
+      when (took >= fromIntegral slow * 1_000_000_000 && pathInfo req /= ["events"]) $
         logWarn logger ("Slow request, " <> seconds <> " seconds: " <> msg)
 
 -- | Describe a request for logs.
