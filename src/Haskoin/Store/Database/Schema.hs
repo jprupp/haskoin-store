@@ -54,10 +54,6 @@ module Haskoin.Store.Database.Schema
     tokensName,
 
     -- * Sizes
-    spenderStampSize,
-    txidKeySize,
-    txidFingerprintSize,
-    txNumberSize,
     addressesKeySize,
     coinsKeySize,
     tokensKeySize,

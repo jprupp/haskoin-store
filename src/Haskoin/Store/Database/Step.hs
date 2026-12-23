@@ -62,6 +62,8 @@ module Haskoin.Store.Database.Step
   )
 where
 
+import Control.Monad (foldM)
+import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -134,7 +136,7 @@ import Haskoin.Store.Database.Schema
     txsName,
   )
 import Haskoin.Store.Database.Types (BlockFileVal (..), txPlace)
-import Haskoin.Store.NodeFiles (Utxo (..), decodeUndo)
+import Haskoin.Store.NodeFiles (UndoError (..), Utxo (..), decodeUndo)
 import Haskoin.Store.Prepared (ImportException (..), PreparedBlock (..), PreparedTx (..))
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Sediment.Schema (Step (..), StepId (..))
@@ -185,10 +187,10 @@ data Placed n = Placed
     spent :: ![(OutPoint, Source, TxOut)]
   }
 
--- | The step of a block, or why it cannot be imported: 'Orphan' for an
--- input whose output is not in the chain, is spent, or is spent twice in
--- the block; 'BlockNotInFiles' for an undo record that is missing, does
--- not decode, or does not have one coin for each input.
+-- | The step of a block, or why it cannot be imported: 'OrphanInput' for
+-- an output that is not in the chain, is spent, or is spent twice in the
+-- block; 'UndoNotRead' for an undo record that is missing, does not
+-- decode, or does not have one coin for each input.
 blockStep ::
   (KnownNetwork n) =>
   StepInput n ->
@@ -222,29 +224,45 @@ blockStep inp pb node = do
                 }
           else Nothing
       locate o = maybe (inp.source o) Just (local o)
-  places <- either (const (Left BlockNotInFiles)) Right (blockTxPlaces inp.net start (map (.size) txs) inp.undo)
+  places <- Bifunctor.first UndoNotRead (blockTxPlaces inp.net start (map (.size) txs) inp.undo)
   coins <- undoCoins inp.net txs inp.undo
   placed <-
     sequence
       [ do
-          sources <- maybe (Left Orphan) Right (mapM locate p.spends)
+          sources <- mapM (\o -> maybe (Left (OrphanInput o)) (Right . (o,)) (locate o)) p.spends
           if length us /= length p.spends
-            then Left BlockNotInFiles
+            then
+              Left . UndoNotRead $
+                unwords
+                  [ "it has",
+                    show (length us),
+                    "coins for the",
+                    show (length p.spends),
+                    "inputs of transaction",
+                    show p.txid
+                  ]
             else
               Right
                 Placed
                   { number = n,
                     firstOut = fromIntegral fo,
                     prepared = p,
-                    spent = zip3 p.spends sources (map (.output) us)
+                    spent = zipWith (\(o, s) u -> (o, s, u.output)) sources us
                   }
       | (p, n, fo, us) <- zip4 txs numbers firstOuts coins
       ]
-  let fills = [(s.output, encodeSpender Spender {tx = t.number, input = ix}) | t <- placed, (ix, (_, s, _)) <- zip [0 ..] t.spent]
-      filled = M.fromList fills
-  if M.size filled /= length fills then Left Orphan else Right ()
+  -- one spender an output: a second one is refused
+  let fill m (t, ix, o, s) =
+        M.alterF
+          (maybe (Right (Just (encodeSpender Spender {tx = t.number, input = ix}))) (const (Left (OrphanInput o))))
+          s.output
+          m
+  filled <- foldM fill M.empty [(t, ix, o, s) | t <- placed, (ix, (o, s, _)) <- zip [0 ..] t.spent]
   places' <-
-    maybe (Left BlockNotInFiles) Right (mapM (txPlace places) [0 .. count - 1])
+    maybe
+      (Left (UndoNotRead "it does not place the coins of every transaction"))
+      Right
+      (mapM (txPlace places) [0 .. count - 1])
   let effects = foldl' (addTx inp) noEffects placed
       fees = sum (map fee placed)
       record =
@@ -292,11 +310,14 @@ undoCoins :: Network n -> [PreparedTx n] -> Maybe ByteString -> Either ImportExc
 undoCoins net txs = \case
   Nothing
     | all (null . (.spends)) txs -> Right (map (const []) txs)
-    | otherwise -> Left BlockNotInFiles
+    | otherwise -> Left (UndoNotRead "the block spends coins and has none")
   Just bytes -> case decodeUndo net bytes of
     Right lists
       | length lists + 1 == length txs -> Right ([] : lists)
-    _ -> Left BlockNotInFiles
+      | otherwise ->
+          Left . UndoNotRead $
+            unwords ["it has the coins of", show (length lists), "transactions, for a block of", show (length txs)]
+    Left (BadUndoData why) -> Left (UndoNotRead why)
 
 -- | A tx number in the 4 bytes that the tables keep: an error past
 -- 2^32 - 2 (the largest that fits), which no chain will reach for a long

@@ -84,7 +84,6 @@ module Haskoin.Store.Fleet.Member
     -- * Extended public keys
     CacheMetrics (..),
     fleetQuery,
-    xpubTrees,
     Wallet (..),
     KeyTotals (..),
     walletRead,
@@ -128,7 +127,7 @@ import Control.Concurrent.STM
     swapTVar,
     writeTVar,
   )
-import Control.Exception (finally, handle, throwIO, try)
+import Control.Exception (handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, join, unless, when)
 import Crypto.Random (getRandomBytes)
 import Data.Bifunctor (first)
@@ -1539,10 +1538,7 @@ answeringFrom m given tip action = case decodeSmall tip of
                       writeIORef checked True
                     _ -> throwIO TipMoved
         found = writeIORef checked True
-    -- what a list read in pages holds is let go here, once the body is
-    -- sent: the view is still held ('atEnd')
     action pin r (viewedPool given (redisPool m.db.net m.redis m.keys pin found)) confirm
-      `finally` (atomicModifyIORef' pin.held ([],) >>= sequence_)
 
 -------------------------------------------------------------------------------
 -- Extended public keys

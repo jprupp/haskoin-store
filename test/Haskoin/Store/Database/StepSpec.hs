@@ -90,24 +90,40 @@ spec = describe "blockStep" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
       (inp, pb, node) <- lastOf steps
-      orphan (blockStep (withSource (const Nothing) inp) pb node) `shouldBe` True
+      refusal (blockStep (withSource (const Nothing) inp) pb node)
+        `shouldBe` Just (OrphanInput (OutPoint (coinbaseHash 1) 0))
       either (const False) (const True) (blockStep inp pb node) `shouldBe` True
   it "fails as an orphan for an output that a block spends twice" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0, OutPoint (coinbaseHash 2) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
       (inp, pb, node) <- lastOf steps
       let same _ = inp.source (OutPoint (coinbaseHash 1) 0)
-      orphan (blockStep (withSource same inp) pb node) `shouldBe` True
+      refusal (blockStep (withSource same inp) pb node) `shouldBe` Just (OrphanInput (OutPoint (coinbaseHash 2) 0))
+  it "says what is wrong with an undo record that does not fit the block" $ do
+    let blocks = spending [[OutPoint (coinbaseHash 1) 0, OutPoint (coinbaseHash 2) 0]]
+    withSteps btcRegTest blocks $ \_ _ steps -> do
+      (inp, pb, node) <- lastOf steps
+      let refused undo = maybe "" show (refusal (blockStep (withUndo undo inp) pb node))
+          spenders = concatMap (map (show . txHash) . drop 1 . (.txs)) blocks
+          StepInput _ _ _ _ _ _ _ undoRecord _ = inp
+      full <- maybe (fail "the block has no undo record") return undoRecord
+      refused Nothing `shouldContain` "a block that spends coins has no undo data"
+      refused (Just (B.dropEnd 1 full)) `shouldContain` "the undo data ends early"
+      -- a record of one transaction, which spends nothing
+      refused (Just "\1\0") `shouldContain` ("0 coins for the 2 inputs of transaction " <> concat spenders)
   where
     lastOf xs = if null xs then fail "no blocks" else return (last xs)
-    orphan = \case
-      Left Orphan -> True
-      _ -> False
+    refusal = either Just (const Nothing)
 
 -- | The input of a step with another way to find the outputs it spends.
 withSource :: (OutPoint -> Maybe Source) -> StepInput n -> StepInput n
 withSource f (StepInput net keyed spanBits first firstOutput subsidy places undo _) =
   StepInput net keyed spanBits first firstOutput subsidy places undo f
+
+-- | The input of a step with another undo record.
+withUndo :: Maybe ByteString -> StepInput n -> StepInput n
+withUndo undo (StepInput net keyed spanBits first firstOutput subsidy places _ source) =
+  StepInput net keyed spanBits first firstOutput subsidy places undo source
 
 -- | The id of the coinbase of a height.
 coinbaseHash :: BlockHeight -> TxHash

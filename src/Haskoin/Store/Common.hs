@@ -36,7 +36,6 @@ module Haskoin.Store.Common
     StoreRead (..),
     Pages (..),
     onePage,
-    mapPages,
     orderedPages,
     conduitPages,
     Origin (..),
@@ -197,10 +196,6 @@ data Pages a = Pages ![a] [IO (Maybe [a])]
 -- | A list in one page.
 onePage :: [a] -> Pages a
 onePage xs = Pages xs []
-
--- | Pages of the items of others, each changed by a function.
-mapPages :: (a -> b) -> Pages a -> Pages b
-mapPages f (Pages xs more) = Pages (map f xs) (map (fmap (fmap (map f))) more)
 
 -- | The actions of the pages of a list that is read from a state, each
 -- page from where the one before it ended, whatever threads run them and

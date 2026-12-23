@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Small blocks written out byte by byte, as hex, for the tests of the
 -- scanners: a test of a refusal names the byte that is wrong, so it
 -- needs a block whose every byte it knows.

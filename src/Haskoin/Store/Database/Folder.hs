@@ -28,7 +28,7 @@
 --
 -- A block that 'rollbackTo' drops is kept, with the ids of its
 -- transactions, as a t'LeftBlock' of every view taken after it, until it
--- is pushed again or is more than 'keepSteps' heights below the newest
+-- is pushed again or is more than @keepSteps@ heights below the newest
 -- block. It is lost at a restart, as a bootstrapped database had none.
 --
 -- The list of them and the view are two reads, so a view gives only those
@@ -60,7 +60,6 @@ module Haskoin.Store.Database.Folder
     Folder (..),
     FolderOptions (..),
     storeOptions,
-    keepSteps,
     withFolder,
     FolderFailure (..),
 
@@ -70,7 +69,6 @@ module Haskoin.Store.Database.Folder
     heldFrom,
     releaseHeld,
     withHeld,
-    chainViewOf,
 
     -- * Changes
     pushStep,
@@ -141,7 +139,7 @@ data FolderOptions = FolderOptions
   }
   deriving (Eq, Show)
 
--- | The settings of the store: 'keepSteps' kept, a fold every 16 blocks
+-- | The settings of the store: @keepSteps@ kept, a fold every 16 blocks
 -- and a join above 2 GiB. The tests pass smaller ones.
 storeOptions :: FolderOptions
 storeOptions = FolderOptions {keep = keepSteps, foldEvery = 16, joinAbove = 2 * 1024 * 1024 * 1024}
@@ -189,7 +187,8 @@ data FolderFailure
     BrokenBlocks !String
   | -- | the tag of the mended places does not decode
     BrokenMended !String
-  | -- | a fold or a join failed: the folder is as its manifest says
+  | -- | a fold or a join failed, or found a damaged file: the folder is as
+    -- its manifest says
     FoldFailed !S.FoldFailure
   deriving (Show)
 
@@ -207,6 +206,7 @@ instance Exception FolderFailure where
     BrokenBlocks e -> "The blocks of the folder are broken: " <> e
     BrokenMended e -> "The mended places of the folder are broken: " <> e
     FoldFailed (S.FoldFailure e) -> "A fold of the folder failed: " <> e
+    FoldFailed (S.FileDamaged why) -> "A file of the database is damaged: " <> why
 
 -- | Open the folder in a directory, made empty if it has none, run an
 -- action with it, and close it. The folds run in a thread meanwhile; one

@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The join of step 3 of the first build as a slow, pure function,
 -- 'rangeSpenders', with maps where the spend kernel in C
 -- ("Haskoin.Store.Settled.Kernel.Spend") has a table of its own making:

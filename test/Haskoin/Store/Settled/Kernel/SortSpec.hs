@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The sort kernel: on records written out in hex, against 'sortOn' on
 -- generated records of many layouts, on the inputs that make simple sorts
 -- slow, and on the arguments that it must refuse.

@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The reads and the writes of the steps of the bootstrap: flat files
 -- that are read and written at a place.
 module Haskoin.Store.Settled.Build.DriveSpec (spec) where

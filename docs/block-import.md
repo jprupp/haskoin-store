@@ -141,9 +141,10 @@ whole or not at all. It is still refused whenever the import cannot find
 what it needs:
 
 - An input that does not exist, or that the chain or an earlier transaction of the block has spent, gives an
-  orphan (`Orphan`). For the follower that means that the store's coins are not the node's chain: it stops,
-  and only a new bootstrap mends them ([node.md](node.md), "What stops the store").
-- A block whose undo record the node's files do not hold is refused (`BlockNotInFiles`).
+  orphan, and the error names the output (`OrphanInput`). For the follower that means that the store's coins are
+  not the node's chain: it stops, and only a new bootstrap mends them ([node.md](node.md), "What stops the store").
+- A block whose undo record the node's files do not hold, or that does not fit the block, is refused, and the error
+  says what is wrong with it (`UndoNotRead`).
 
 ## What stays
 

@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The router kernel: on records written out in hex, against a plain
 -- partition in Haskell on generated records, with buffers of every size,
 -- and on the arguments that it must refuse.

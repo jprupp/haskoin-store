@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Integration.BlockWriter
 -- Copyright   : (c) Haskoin Developers

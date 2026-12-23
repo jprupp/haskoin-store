@@ -76,7 +76,6 @@ module Haskoin.Store.Fleet.Redis
     newPin,
     newPinTelling,
     pinAt,
-    atEnd,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -112,7 +111,6 @@ import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (Get, Put, encode, get, put, runPut)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
 import Database.Redis (Connection, Redis, Reply (..))
@@ -395,17 +393,8 @@ data Pin = Pin
     -- before that read gives anything back: how a store keeps the mark
     -- of the newest state that it read from Redis
     -- ("Haskoin.Store.Fleet.PoolView")
-    onTake :: !((ByteString, Integer) -> IO ()),
-    -- | what the request lets go of when it is answered to its last byte:
-    -- the iterators of a list that is read in pages while it is sent
-    -- ('atEnd'), run by the one that made the pin for a request
-    -- (@answeringWith@ of "Haskoin.Store.Fleet.Member")
-    held :: !(IORef [IO ()])
+    onTake :: !((ByteString, Integer) -> IO ())
   }
-
--- | Have a request let go of something when it is answered.
-atEnd :: Pin -> IO () -> IO ()
-atEnd p release = atomicModifyIORef' p.held (\rs -> (release : rs, ()))
 
 -- | The state of a request that answers from a block, before its first
 -- read of the pool.
@@ -416,13 +405,13 @@ newPin tip = newPinTelling tip (\_ -> return ())
 -- read of the pool, which tells an action of the word and the version
 -- that it takes.
 newPinTelling :: ByteString -> ((ByteString, Integer) -> IO ()) -> IO Pin
-newPinTelling tip told = Pin tip <$> newMVar Nothing <*> pure told <*> newIORef []
+newPinTelling tip told = Pin tip <$> newMVar Nothing <*> pure told
 
 -- | The state of a request that answers from a block and a version of the
 -- pool that it already has: from the view of the pool that the store
 -- keeps in memory ("Haskoin.Store.Fleet.PoolView").
 pinAt :: ByteString -> (ByteString, Integer) -> IO Pin
-pinAt tip state = Pin tip <$> newMVar (Just state) <*> pure (\_ -> return ()) <*> newIORef []
+pinAt tip state = Pin tip <$> newMVar (Just state) <*> pure (\_ -> return ())
 
 -- | The arguments that name the state of a request to a script that reads
 -- the pool (@pool.pin@ of @pool.lua@), given to an action that reads, and

@@ -24,7 +24,7 @@ just that no migration should happen from version 2 databases." (the
 owner, 2026-12-08). In practice:
 
 - A release after 3.0.0 that changes the layout of the database
-  (`currentVersion` of `Haskoin.Store.Database.Version`) comes with a
+  (`storeVersion` of `Haskoin.Store.Database.Schema`) comes with a
   migration from the databases of the earlier releases of Store 3, with its
   tests and its documentation, so that a store that is updated keeps its
   database.

@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The limit on the requests answered at once: how many run, who waits, in
 -- what order, and who is refused, and why. The clock is one that the tests
 -- move by hand, so that CoDel and the limit of a wait are tested without

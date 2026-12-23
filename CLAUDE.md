@@ -69,7 +69,7 @@ build there. Keys, decisions, Lua and member tests:
 
 ## Database migrations
 
-A release after 3.0.0 that changes `currentVersion` comes with a migration
+A release after 3.0.0 that changes `storeVersion` comes with a migration
 from earlier Store 3 databases; none from Store 2 or older layouts, ever
 (the owner, 2026-12-08). Details: `docs/claude/release-and-style.md`.
 

@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The list of the node's RPC methods that the README gives an operator
 -- ("The node's RPC methods"), against the methods that the code can call.
 --

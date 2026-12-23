@@ -54,9 +54,7 @@ module Haskoin.Store.Database.Query.Pooled
     numberRefs,
     CoinPart (..),
     withCoinJoin,
-    withCoinJoinPast,
     coinsPast,
-    coinSource,
     coinPagesOf,
     joinSource,
     holdsTokens,
@@ -313,7 +311,8 @@ chainRead r =
       getBlocksAtHeight = \h -> one (\q -> q.getBlocksAtHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
-      -- each page on a view of its own, as the other queries
+      -- each page on a view of its own, as the other queries, but always
+      -- of the block asked ('Haskoin.Store.Database.Chain.txIdsFrom')
       getBlockTxIds = \size b ->
         [ withSnapshotReader r (\s -> Q.txIdsFrom s b start n)
         | (start, n) <- pageSpans size b.count
@@ -1120,7 +1119,7 @@ withCoinJoin ::
   IO a
 withCoinJoin r from parts = withCoinJoinPast r from 0 parts
 
--- | The outputs of 'withCoinJoinPast', at most so many (none for no
+-- | The outputs of @withCoinJoinPast@, at most so many (none for no
 -- limit), as a list: for one member in the chain that the pool does not
 -- touch, read in one strict loop of its index; any other through the join.
 coinsPast ::
@@ -1153,7 +1152,7 @@ withCoinJoinPast ::
 withCoinJoinPast r from skip parts action =
   coinSource r from skip parts >>= action
 
--- | The outputs of 'coinSource' in pages of so many, at most so many (none
+-- | The outputs of @coinSource@ in pages of so many, at most so many (none
 -- for no limit), each made by a function of where its address comes from.
 -- For one member in the chain that the pool does not touch, read page by
 -- page from its index ('Haskoin.Store.Database.Query.unspentPages'); any
@@ -1177,7 +1176,7 @@ coinPagesOf r from skip most size parts make = case parts of
     source <- coinSource r from skip parts
     conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return
 
--- | The stream of 'withCoinJoinPast', which reads the members that it
+-- | The stream of @withCoinJoinPast@, which reads the members that it
 -- comes to: the view of the reader must be held while the stream is read.
 coinSource ::
   (KnownNetwork n) =>

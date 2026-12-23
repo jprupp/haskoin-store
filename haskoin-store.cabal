@@ -93,6 +93,7 @@ library
       Haskoin.Store.Bootstrap.Table
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
+      Haskoin.Store.Check
       Haskoin.Store.Codec
       Haskoin.Store.Common
       Haskoin.Store.Cores
@@ -434,6 +435,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.RowsSpec
       Haskoin.Store.Bootstrap.TableSpec
       Haskoin.Store.Bootstrap.TokensSpec
+      Haskoin.Store.CheckSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.BlocksSpec
@@ -441,6 +443,7 @@ test-suite spec
       Haskoin.Store.Database.ChainGoldenRecordSpec
       Haskoin.Store.Database.ChainGoldenSpec
       Haskoin.Store.Database.ChainSpec
+      Haskoin.Store.Database.ChainSpendersSpec
       Haskoin.Store.Database.CombineSpec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.FolderSpec
@@ -456,6 +459,7 @@ test-suite spec
       Haskoin.Store.Database.StatsSpec
       Haskoin.Store.Database.StepSpec
       Haskoin.Store.Database.VersionSpec
+      Haskoin.Store.Database.ViewReadsSpec
       Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec
