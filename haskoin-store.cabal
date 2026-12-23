@@ -125,6 +125,7 @@ library
       Haskoin.Store.Database.Rocks.Writer
       Haskoin.Store.Database.Schema
       Haskoin.Store.Database.Small
+      Haskoin.Store.Database.Stats
       Haskoin.Store.Database.Step
       Haskoin.Store.Database.Types
       Haskoin.Store.Database.Views
@@ -439,6 +440,7 @@ test-suite spec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.StallsSpec
+      Haskoin.Store.Database.StatsSpec
       Haskoin.Store.Database.StepSpec
       Haskoin.Store.Database.VersionSpec
       Haskoin.Store.Database.Views.ReadersSpec

@@ -43,7 +43,7 @@ import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
+import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStoreFleet)
 import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Startup (connectRedis)
@@ -97,45 +97,43 @@ benchStoreWith ::
 benchStoreWith folder cfg write action = do
   redis <- mapM connectRedis cfg.redis
   connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
-    withStalls cfg db $ \writes ->
-      withPublisher $ \pub -> do
-        lk <- newNodeLink (noNode cfg folder)
-        -- no node, so no best block heard from it: the member does not vote
-        member <- storeMember cfg lk (pure Nothing) redis db
-        _ <- runWriterReport cfg.net db cfg.logger initBest
-        own <-
-          Q.getBestBlock db
-            >>= maybe (fail "The database has no best block") (Q.getBlock db)
-            >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
-        heard <- newTVarIO (own, fromIntegral own.header.timestamp)
-        let add b = do
-              best <-
-                Q.getBestBlock db
-                  >>= maybe (fail "The database has no best block") (Q.getBlock db)
-                  >>= maybe (fail "The database lacks its best block") return
-              let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
-                  h = headerHash b.header
-              places <- write node.height b
-              _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
-              atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
-              forM_ member (`noteBest` h)
-              publish (StoreBestBlock h) pub
-        -- the bench writes every block itself: its store is in sync from
-        -- the start, and its member may take turns once it is well
-        forM_ member (atomically . noteSynced)
-        withStoreFleet member . withFleetEvents pub member $ \events ->
-          action
-            Store
-              { db,
-                fleet = member,
-                events,
-                pub,
-                net = cfg.net,
-                writes,
-                nodeHealth = alwaysWell heard,
-                mirror = Nothing
-              }
-            add
+    withPublisher $ \pub -> do
+      lk <- newNodeLink (noNode cfg folder)
+      -- no node, so no best block heard from it: the member does not vote
+      member <- storeMember cfg lk (pure Nothing) redis db
+      _ <- runWriterReport cfg.net db cfg.logger initBest
+      own <-
+        Q.getBestBlock db
+          >>= maybe (fail "The database has no best block") (Q.getBlock db)
+          >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
+      heard <- newTVarIO (own, fromIntegral own.header.timestamp)
+      let add b = do
+            best <-
+              Q.getBestBlock db
+                >>= maybe (fail "The database has no best block") (Q.getBlock db)
+                >>= maybe (fail "The database lacks its best block") return
+            let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
+                h = headerHash b.header
+            places <- write node.height b
+            _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
+            atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
+            forM_ member (`noteBest` h)
+            publish (StoreBestBlock h) pub
+      -- the bench writes every block itself: its store is in sync from
+      -- the start, and its member may take turns once it is well
+      forM_ member (atomically . noteSynced)
+      withStoreFleet member . withFleetEvents pub member $ \events ->
+        action
+          Store
+            { db,
+              fleet = member,
+              events,
+              pub,
+              net = cfg.net,
+              nodeHealth = alwaysWell heard,
+              mirror = Nothing
+            }
+          add
 
 -- | The health of a node that is always up, which the store follows, and
 -- whose mempool the store has.

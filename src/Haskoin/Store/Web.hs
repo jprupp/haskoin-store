@@ -694,16 +694,13 @@ withWebApplication config serve = do
           return (ageDeadline r.blocks)
     -- what the check depends on, but the clock: the best blocks that the
     -- store published, how it stands with its node, the node's best block
-    -- with when the store heard of it, whether the mempool is in sync, and
-    -- whether the database takes writes (not its numbers, which change at
-    -- each read)
+    -- with when the store heard of it, and whether the mempool is in sync
     inputs newBlock = do
       published <- readTVar newBlock
       node <- config.store.nodeHealth.node
       best <- config.store.nodeHealth.nodeBest
       synced <- (.synced) <$> config.store.nodeHealth.mempool
-      writes <- (.writes) <$> readTVar config.store.writes
-      return (published, node, (\(c, seen) -> (c.height, c.header.timestamp, seen)) <$> best, synced, writes)
+      return (published, node, (\(c, seen) -> (c.height, c.header.timestamp, seen)) <$> best, synced)
     heard newBlock = \case
       StoreBestBlock _ -> modifyTVar' newBlock (+ 1)
       _ -> return ()

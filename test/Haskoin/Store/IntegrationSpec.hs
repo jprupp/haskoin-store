@@ -175,7 +175,6 @@ import Haskoin.Store.Data
     BlockRef (..),
     BlocksHealth (..),
     Check (..),
-    DatabaseHealth (..),
     DbFamilyStats (..),
     DbStats (..),
     Detail (..),
@@ -2233,8 +2232,8 @@ clientTest env = do
     `shouldBe` [(True, True, True)]
   -- the mempool says how it stands in booleans
   [m.primed | Check {detail = MempoolDetail m} <- health.checks] `shouldSatisfy` ((== 1) . length)
-  -- the database is in the check, with what RocksDB said at its last poll
-  [d.errors | Check {detail = DatabaseDetail d} <- health.checks] `shouldBe` [Just 0]
+  -- the database has no check of its own
+  [d | Check {detail = DatabaseDetail d} <- health.checks] `shouldBe` []
   -- the state of the database, typed: the client refuses totals that are
   -- not the sums of the column families
   stats <- call Api.getDbStats GetDbStats
@@ -3367,7 +3366,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   -- every check of a member of a fleet, each with its words and its data,
   -- and the prices on a network that has them
   filter (/= String "prices") [c ! "type" | c <- arr (health ! "checks")]
-    `shouldBe` map String ["service", "node", "blocks", "database", "mempool", "fleet"]
+    `shouldBe` map String ["service", "node", "blocks", "mempool", "fleet"]
   forM_ (arr (health ! "checks")) $ \c -> do
     (c ! "text") `shouldSatisfy` \case
       String t -> not (T.null t)

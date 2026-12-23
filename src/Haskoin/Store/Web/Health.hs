@@ -29,6 +29,7 @@ module Haskoin.Store.Web.Health
     memberWellBy,
     switchedAt,
     dbStats,
+    dbStatsEndpoint,
     ailments,
   )
 where
@@ -43,12 +44,15 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Network
+import Haskoin.Store.Api.Common (jsonAnswer)
+import Haskoin.Store.Api.Docs (OpDoc (..), documented, prose)
 import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Stats (FolderStats, folderStatsJson)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
@@ -58,7 +62,8 @@ import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, 
 import Haskoin.Store.Web.Config (Coalesce, Feeds (..), WebConfig (..), coalesced, newCoalesce)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
-import Warpy.Endpoint (Endpoint (..))
+import Warpy.Endpoint (Endpoint (..), get)
+import Warpy.Request (segment)
 import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
 -- | Handler for @GET \/health@: health of the store. A report of the
@@ -109,14 +114,23 @@ newHealthKept = HealthKept <$> newCoalesce <*> newIORef Nothing
 
 -- | The endpoint of @\/health@ ('Haskoin.Store.Api.Health.getHealth') as the server answers
 -- it: with what the endpoint sends for a health, made already
--- ('handleHealth'). Its documentation is that of the endpoint.
+-- ('handleHealth'). Its documentation is that of the endpoint, without the
+-- check @database@, which clients know from the stores before 4.0.0 and
+-- this store does not make.
 healthEndpoint :: Endpoint GetHealth Outgoing
 healthEndpoint = case Api.getHealth of
-  e@Endpoint {response = r, answerSamples = samples} ->
+  e@Endpoint {response = r, answerSamples = samples, description = about} ->
     e
       { response = r {send = id, receive = \_ _ _ -> Nothing, streaming = NotAStream},
-        answerSamples = map r.send samples
+        answerSamples = map (r.send . unchecked) samples,
+        description = T.unlines . filter (not . T.isPrefixOf "| `database`") . T.lines <$> about
       }
+  where
+    unchecked :: Health -> Health
+    unchecked h = h {checks = [c | c <- h.checks, not (ofDatabase c.detail)]}
+    ofDatabase = \case
+      DatabaseDetail _ -> True
+      _ -> False
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,
@@ -126,7 +140,6 @@ data HealthReport = HealthReport
   { service :: !ServiceHealth,
     node :: !NodeHealth,
     blocks :: !BlocksHealth,
-    database :: !DatabaseHealth,
     mempool :: !MempoolHealth,
     fleet :: !(Maybe FleetHealth),
     prices :: !(Maybe PriceHealth)
@@ -139,10 +152,8 @@ data HealthReport = HealthReport
 -- check of the web server logs.
 --
 -- The checks ask neither the node nor Redis. Redis is not reported: a store
--- runs only while it has Redis, and stops when it loses it. The database
--- is read every five seconds by a thread of its own
--- ("Haskoin.Store.Database.Rocks.Stalls"), and is the last state it read. How
--- the store stands with its node and with the mempool of its node are what
+-- runs only while it has Redis, and stops when it loses it. The database is
+-- not either: a store that cannot write its blocks stops too. How the store stands with its node and with the mempool of its node are what
 -- the parts that take them from the node say now (the record
 -- @HealthReads@ of "Haskoin.Store.NodeHealth"): a stop of the follower
 -- fails the health at once.
@@ -150,15 +161,14 @@ data HealthReport = HealthReport
 -- = One moment
 --
 -- What the store keeps in memory is read in one STM transaction: the
--- link to the node, its best block, the walk of the follower, the record
--- of the writes, the mirror, the transactions it waits for, the newest
+-- link to the node, its best block, the walk of the follower, the mirror, the transactions it waits for, the newest
 -- transaction of the pool, the fleet and the prices. They are of one
 -- moment, so a report cannot say that the node is up and give the best
 -- block of before it went down, nor a lag between a height and the best
 -- block of another moment.
 --
--- One read is not of that moment: the store's own best block, from
--- RocksDB, which no STM transaction can hold. It is read first, and the
+-- One read is not of that moment: the store's own best block, from its
+-- database, which no STM transaction can hold. It is read first, and the
 -- follower may import a block in the moment before the rest is read: the
 -- report then gives the store a block less than it has: its height of a
 -- moment earlier. What the node, Redis and the fleet's other stores
@@ -231,13 +241,12 @@ gatherHealth cfg feeds priced = do
       either (const (True, True)) (\c -> (shortByReorganisation c, shortByRestart c))
         <$> tryAny (memberShortfall m)
   let h = cfg.store.nodeHealth
-  (node, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
+  (node, heard, walked, mirror, pending, newest, fleet, pricing) <-
     atomically $
-      (,,,,,,,,)
+      (,,,,,,,)
         <$> h.node
         <*> h.nodeBest
         <*> h.walkedFrom
-        <*> readTVar cfg.store.writes
         <*> h.mempool
         <*> h.pending
         <*> readTVar feeds.newestTx
@@ -292,7 +301,6 @@ reportHealth r =
     [ serviceCheck r.service,
       nodeCheck r.node,
       blocksCheck r.blocks,
-      databaseCheck r.database,
       mempoolCheck r.mempool
     ]
       <> map fleetCheck (maybeToList r.fleet)
@@ -365,6 +373,33 @@ memberWellBy :: BlocksHealth -> Bool
 memberWellBy b = F.memberWell lag (maybe False (<= toInteger b.maxLag) lag)
   where
     lag = blocksLag b
+
+-- | The endpoint of @\/dbstats@: the figures of the store's folder
+-- ("Haskoin.Store.Database.Stats").
+dbStatsEndpoint :: Endpoint GetDbStats FolderStats
+dbStatsEndpoint =
+  documented
+    OpDoc
+      { summary = "Database Statistics",
+        description =
+          Just . prose $
+            [ "The state of the database of this server, for its operator and for",
+              "monitoring: the block that its files end at, the newer blocks that it",
+              "holds in memory, and the size of each file. Each number is an integer,",
+              "in bytes or a count. `text` says the main ones for people; programs",
+              "should read the numbers, as the wording may change.",
+              "",
+              "The call is cheap enough to poll: it reads the sizes of the files and",
+              "none of their contents."
+            ],
+        tags = ["Network"],
+        operationId = "getDbStats",
+        success = Just "The state of the database.",
+        notFound = Nothing,
+        errors = [],
+        answers = []
+      }
+    $ get "The statistics of the database" (GetDbStats <$ segment "dbstats") (jsonAnswer folderStatsJson)
 
 -- | The statistics of the database.
 dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO DbStats

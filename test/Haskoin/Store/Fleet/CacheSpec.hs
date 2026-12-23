@@ -119,7 +119,6 @@ import Haskoin.Store.Data
   ( Balance (..),
     BinfoAddr (..),
     BlockData (..),
-    DatabaseHealth (..),
     DeriveType (..),
     NodeHealth (..),
     TokenBalance (..),
@@ -1881,7 +1880,6 @@ withBedWebWith ::
   IO a
 withBedWebWith change bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO Nothing
-  writes <- newTVarIO (DatabaseHealth Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing)
   withPublisher $ \pub -> do
     let store =
           Store
@@ -1890,7 +1888,6 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
               events = pub,
               pub = pub,
               net = bed.net,
-              writes,
               nodeHealth = wellNode heard,
               mirror = Nothing
             }

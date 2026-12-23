@@ -8,7 +8,7 @@
 --
 -- The half of the wiring of a store that stays whatever the store takes
 -- its blocks from: the RocksDB database, with the places of its blocks in
--- the node's files, the watch on its write stalls, and the store as a
+-- the node's files, and the store as a
 -- member of its fleet in Redis, with the events that the fleet tells the
 -- clients.
 --
@@ -18,7 +18,6 @@
 module Haskoin.Store.Manager.Fleet
   ( cachePrefix,
     connectDB,
-    withStalls,
     storeMember,
     remembering,
     withStoreFleet,
@@ -27,7 +26,7 @@ module Haskoin.Store.Manager.Fleet
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar)
+import Control.Concurrent.STM (STM, atomically, readTVar)
 import Control.Exception (Exception (..), handle, throwIO)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
@@ -39,7 +38,6 @@ import Database.Redis qualified as Redis
 import Haskoin (BlockHash, KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
-import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.Metrics (createDataMetrics)
 import Haskoin.Store.Database.Rocks.BlockIndex (ModeChanged, settleBlockMode)
 import Haskoin.Store.Database.Rocks.Query (checkSlots)
@@ -47,7 +45,6 @@ import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     withLayeredReader,
   )
-import Haskoin.Store.Database.Rocks.Stalls (noStall, watchStalls)
 import Haskoin.Store.Database.Rocks.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet (Held (..))
@@ -172,15 +169,6 @@ remembering n ask = do
     lookup k <$> readIORef kept >>= \case
       Just v -> Just v <$ keep k v
       Nothing -> ask k >>= mapM (\v -> v <$ keep k v)
-
--- | Watch RocksDB for write stalls while an action runs
--- ("Haskoin.Store.Database.Rocks.Stalls"), and give the action the latest state.
-withStalls :: StoreConfig n -> DatabaseReader n -> (TVar DatabaseHealth -> IO a) -> IO a
-withStalls cfg db action = do
-  writes <- newTVarIO noStall
-  withAsync (watchStalls note cfg.stats db.db writes) $ \a -> link a >> action writes
-  where
-    note level = logAt level (withSource "Database" cfg.logger)
 
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, and whenever the best block changes

@@ -70,8 +70,6 @@ import Haskoin.Store.Data
     BlocksHealth (..),
     Check (..),
     CheckStatus (..),
-    DatabaseHealth (..),
-    DatabaseWrites (..),
     Detail (..),
     Except (BehindFleet),
     FleetHealth (..),
@@ -220,18 +218,6 @@ well =
     { service = ServiceHealth {version = "0", net = "btc", time = 0},
       node = up,
       blocks = blocksAged 60 14400,
-      database =
-        DatabaseHealth
-          { writes = Just WritesFlowing,
-            pendingCompaction = Just 0,
-            delayedWriteRate = Just 0,
-            compactions = Just 0,
-            flushes = Just 0,
-            memtables = Just 0,
-            size = Just 1000000,
-            liveData = Just 1000000,
-            errors = Just 0
-          },
       mempool = poolOf True,
       fleet = Just FleetHealth {rebuilding = False, keeper = True, conflict = False, behind = False},
       prices = Nothing
@@ -817,7 +803,7 @@ spec = do
         Object o -> L.sort (KeyMap.keys o) `shouldBe` ["checks", "degraded", "ok", "text"]
         _ -> expectationFailure "not an object"
       map (checkType . (.detail)) (reportHealth well).checks
-        `shouldBe` ["service", "node", "blocks", "database", "mempool", "fleet"]
+        `shouldBe` ["service", "node", "blocks", "mempool", "fleet"]
       field "ok" body `shouldBe` Just (Bool True)
       field "text" body `shouldBe` Just (String "Healthy. It has every block of its node up to height 100.")
     -- requests go on while the store walks: each reads the view at the

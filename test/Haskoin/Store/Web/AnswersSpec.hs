@@ -68,7 +68,6 @@ import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Common (sortTxs)
 import Haskoin.Store.Data
   ( BlockData (..),
-    DatabaseHealth (..),
     DeriveType (..),
     NodeHealth (..),
     Unspent (..),
@@ -1032,7 +1031,6 @@ describeDiff old new =
 withBedWeb :: Bed 'BtcRegTest -> (Server -> IO a) -> IO a
 withBedWeb bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
-  writes <- newTVarIO (DatabaseHealth Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing)
   withPublisher $ \pub -> do
     let store =
           Store
@@ -1041,7 +1039,6 @@ withBedWeb bed go = withTestLog $ \logger _ -> do
               events = pub,
               pub = pub,
               net = bed.net,
-              writes,
               nodeHealth = wellNode heard,
               mirror = Nothing
             }

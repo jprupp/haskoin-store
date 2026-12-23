@@ -91,7 +91,7 @@ the keeping, the step is a decision ("Decisions in one step").
 A store has two halves, each started by a module of its own (`Manager.Fleet`, `Manager.Node`), and
 `Haskoin.Store.Manager` puts them together.
 
-- **The fleet** is the database with the reader of the node's block files, the watch on its stalls, the member
+- **The fleet** is the database with the reader of the node's block files, the member
   of the fleet in Redis, and the events of the fleet.
 - **The node** (given, found or the store's own, which a store requires) is the link to the node, the follower
   that takes the node's chain in, the watch of the node's block files, and the mirror of the node's mempool in
@@ -417,8 +417,8 @@ The web server answers each request in a thread of its own. What those threads s
 | Background loops | `supervised` | a loop that fails is logged and started again |
 
 1. Before each check, `rerunOn` reads, in one STM transaction, what health depends on, except the clock: the
-   count of best blocks published, the node's state, its best block, whether the mirror says the mempool is in
-   sync, and whether the database takes writes. After the check it waits for any of these to differ, or for the
+   count of best blocks published, the node's state, its best block, and whether the mirror says the mempool is in
+   sync. After the check it waits for any of these to differ, or for the
    moment at which the best block's age passes its limit (`ageDeadline`; [block-gaps.md](block-gaps.md)). A
    change during a check runs it again; nothing else wakes it. `/health` itself works out its answer when asked,
    from the store's own best block in RocksDB and everything else that it reads, in memory, in one STM
@@ -438,7 +438,6 @@ the bound of something that sends no signal.
 | A node that is starting or down | `keepLinked`; `untilAnswered` (`Start`, `Prepare`, `Manager.Files`, `Manager.Node`) | 1 s between tries | as `bitcoin-cli -rpcwait`: a refused connection or a warm-up says nothing when it ends |
 | The member's turn | `memberLoop` | 2 s, and at each new block | the lease: a store that stops reporting is left behind |
 | The keeping of the pool, as the store sees it | `leaseTurn` | at each turn; ends after a lease | the same lease |
-| RocksDB's stalls | `Database.Stalls` | 5 s | the bytes of compaction pending, a gauge, change with no event |
 | GHC's figures for StatsD | `Runtime` | 1 s, only with StatsD | the period at which the client flushes |
 | The web server's gauges | `admissionLoop` | at most one report a second, on a change | the same |
 | Prices | `price` | 90 s (`tickerRefresh`) | the ticker sends nothing |

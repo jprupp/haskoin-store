@@ -9,9 +9,8 @@
 -- Wires the components of a store together, from its two halves:
 --
 -- * "Haskoin.Store.Manager.Fleet", what stays whatever the store takes its
---   blocks from: the RocksDB database, the watch on its write stalls, and
---   the store's membership of its fleet ("Haskoin.Store.Fleet.Member"),
---   which keeps the shared mempool and the cache of xpubs in Redis;
+--   blocks from: the database, and the store's membership of its fleet
+--   ("Haskoin.Store.Fleet.Member"), which keeps the shared mempool and the cache of xpubs in Redis;
 --
 -- * "Haskoin.Store.Manager.Node", what takes the blocks and the
 --   transactions from the node that the store follows, as its start found
@@ -41,16 +40,14 @@ module Haskoin.Store.Manager
   )
 where
 
-import Control.Concurrent.STM (TVar)
 import Haskoin (KnownNetwork, Net, Network)
 import Haskoin.Store.Common (StoreEvent)
-import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.Member (Member)
 import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..), defaultClocks)
 import Haskoin.Store.Manager.Files (decideFiles)
-import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStalls, withStoreFleet)
+import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStoreFleet)
 import Haskoin.Store.Manager.Node (Started (..), nodeMode, withStoreNode)
 import Haskoin.Store.Mirror.Run (Runner)
 import Haskoin.Store.NodeHealth (HealthReads (..))
@@ -74,10 +71,6 @@ data Store (n :: Net) = Store
     pub :: !(Publisher StoreEvent),
     -- | network constants
     net :: !(Network n),
-    -- | the state of the database: whether RocksDB lets writes through,
-    -- and its work in the background, polled every five seconds
-    -- ("Haskoin.Store.Database.Rocks.Stalls"); @\/health@ reports it
-    writes :: !(TVar DatabaseHealth),
     -- | what @\/health@ reads of the node, the follower and the mempool:
     -- the seam in front of them
     nodeHealth :: !HealthReads,
@@ -94,8 +87,7 @@ data Store (n :: Net) = Store
 -- sense stops it ('Haskoin.Store.Manager.Node.nodeMode'). Redis is
 -- connected next (if @redis@ is set), and a store that cannot reach it
 -- stops there with a t'Haskoin.Store.Startup.StartupError' that says why.
--- Then the database is opened, with a thread that watches it for write
--- stalls, then the follower, the mirror and the fleet.
+-- Then the database is opened, then the follower, the mirror and the fleet.
 withStore ::
   (KnownNetwork n) =>
   StoreConfig n ->
@@ -109,19 +101,17 @@ withStore cfg action = do
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis
   explainDatabase cfg.db (connectDB cfg files) $ \db ->
-    withStalls cfg db $ \writes ->
-      withPublisher $ \pub ->
-        withStoreNode cfg lc files redis db pub $ \started ->
-          withStoreFleet started.member $
-            withFleetEvents pub started.member $ \events ->
-              action $
-                Store
-                  { db = db,
-                    fleet = started.member,
-                    events = events,
-                    pub = pub,
-                    net = cfg.net,
-                    writes = writes,
-                    nodeHealth = started.health,
-                    mirror = started.mirror
-                  }
+    withPublisher $ \pub ->
+      withStoreNode cfg lc files redis db pub $ \started ->
+        withStoreFleet started.member $
+          withFleetEvents pub started.member $ \events ->
+            action $
+              Store
+                { db = db,
+                  fleet = started.member,
+                  events = events,
+                  pub = pub,
+                  net = cfg.net,
+                  nodeHealth = started.health,
+                  mirror = started.mirror
+                }
