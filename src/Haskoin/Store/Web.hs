@@ -162,9 +162,11 @@ import Control.Concurrent.STM
     modifyTVar',
     newTQueueIO,
     newTVarIO,
+    orElse,
     readTQueue,
     readTVar,
     readTVarIO,
+    registerDelay,
     retry,
     stateTVar,
     writeTQueue,
@@ -393,9 +395,22 @@ serveWeb = withWebApplication
 -- thread may start, so a thread is never running unseen; the thread takes
 -- itself out as it ends. This returns once the set is empty: a thread that
 -- is killed has cleanups to run, and may have to stop another that answers
--- for it ('apart'), so nothing of the server is used after this returns.
+-- for it ('apart'), and the store that it reads must not be closed before.
 -- Warp's graceful shutdown waits for the connections to end by themselves,
 -- and a stream of events does not.
+--
+-- The threads that are still there after a second are killed again, and so
+-- on each second, since Warp's own cleanup may wait for the client. Over
+-- TLS it says goodbye, which waits for ever if the client has stopped
+-- reading and the socket is full, and then gives the client 5 seconds to
+-- close too. Each kill ends one such wait. It does not cut short what the
+-- store gives back, a view, a slot or a thread apart: those cleanups cannot
+-- be interrupted ("Haskoin.Store.Exception"). A limit on the wait, in place
+-- of the kills, would return with a thread that may still read the store.
+--
+-- Over HTTP\/2 that holds for the thread of the connection alone. The
+-- library has told the threads that answer its requests to stop by then,
+-- and does not wait for them.
 --
 -- = Held on the cores in turn
 --
@@ -422,9 +437,12 @@ ownedConnections run = do
         t <- forkOnWithUnmask core $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
         atomically (modifyTVar' live (Set.insert t))
         putMVar added ()
+      -- it runs where no exception gets in ('finally'), a 'timeout' neither
       end = do
         readTVarIO live >>= mapM_ killThread
-        atomically (readTVar live >>= check . Set.null)
+        late <- registerDelay 1000000
+        ended <- atomically $ (True <$ (readTVar live >>= check . Set.null)) `orElse` (False <$ (readTVar late >>= check))
+        unless ended end
   run (setFork fork defaultSettings) `finally` end
 
 -- | The fewest long requests answered at once for each core: the floor of
