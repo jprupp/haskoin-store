@@ -47,11 +47,12 @@
 -- and the import records its places, block and undo record, in the step of
 -- the block ('Haskoin.Store.Database.Logic.importBlockAt'): nothing is copied, and
 -- nothing is written to the node's files. Before each walk it updates its
--- watch of the node's files, and at the first walk, after each new
--- session of the link, after the node started again, and when the update
--- found an answer that no longer holds, it checks the place recorded of
--- each block of its chain that may be above the first file that is not
--- left for good (@checkChain@): a block that moved is read at its new
+-- watch of the node's files, and after the node started again, or when a
+-- place is in doubt, it checks the place recorded of each block of its
+-- chain that may be above the first file that is not left for good
+-- (@checkChain@). The first walk checks them too, unless an earlier run of
+-- the store did so in the same instance of the node
+-- ("Haskoin.Store.Node.Checked"). A block that moved is read at its new
 -- place and its places are mended, logged as a warning; a block that the node no longer has is taken back by the walk;
 -- a block that the node has and its files do not stops the store.
 --
@@ -419,9 +420,9 @@ withFollower config action = do
 followerWakeSTM :: Follower n -> STM ()
 followerWakeSTM self = writeTVar self.wake True
 
--- | Wake the follower for a new session of the link: the node may have
--- started again, and the walk then checks the places of the store's chain
--- (@checkChain@).
+-- | Wake the follower for a new session of the link: the walk looks whether
+-- the node started again, and if it did, checks the places of the store's
+-- chain (@checkChain@).
 followerRelinkedSTM :: Follower n -> STM ()
 followerRelinkedSTM self = followerUnlinkedSTM self >> writeTVar self.relinked True >> followerWakeSTM self
 
@@ -657,10 +658,12 @@ checkSkipped self =
 
 -- | After a walk that ended at the node's best block: write in the folder of
 -- the network in which instance of the node the places were checked, once,
--- when they were and the database holds them on disk
--- ('settledPlaces'). The next start of the store then checks
--- none while that instance runs ("Haskoin.Store.Node.Checked"). A write
--- that fails costs the next start a check, and nothing else.
+-- when they were and the database holds them on disk, with every place that
+-- the check mended ('settledPlaces'). After a check that mended a place,
+-- that is the first walk after a fold wrote it, some hundred blocks later.
+-- The next start of the store then checks none while that instance runs
+-- ("Haskoin.Store.Node.Checked"). A write that fails costs the next start a
+-- check, and nothing else.
 remember :: Follower n -> IO ()
 remember self = do
   done <- readIORef self.remembered
@@ -713,7 +716,8 @@ remember self = do
 -- which the node may still append to ('Haskoin.Store.Node.Watch.locate').
 -- On a main network, two thousand blocks or so, whatever the length of the
 -- chain, at each start of the node; at a start of the store, only if the
--- node started since the last check (@remember@). Once the
+-- folder of the network does not say that this was done since the node
+-- started (@remember@). Once the
 -- watch gave a block in this run, a check of its places costs two short
 -- reads.
 --

@@ -129,8 +129,9 @@ for them.
 Each block is checked before it is imported: its bytes must hash to the block asked for, it must have the
 transactions of its Merkle root, and it must build on the tip. A block that does not build on the tip means the
 node moved: the store asks again. The store records the places of the block and its undo record when it imports the block and copies nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store
-updates its watch of the node's files before each walk, and checks the places of its chain at its first walk,
-after each new session of the link and after the node restarted ([shared-files.md](shared-files.md)).
+updates its watch of the node's files before each walk, and checks the places of its chain after the node
+restarted, and at its first walk unless it did so before in the same run of the node
+([shared-files.md](shared-files.md)).
 
 A read that gives wrong bytes, or that the node's files cannot give, ends the walk at once with that problem.
 A read of a block that the node forgot since it named it gives nothing, and the walk asks again.

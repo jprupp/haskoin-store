@@ -24,10 +24,12 @@
 -- The file @checked@, in the folder of the network, says which instance
 -- that was, as a value of the type t'NodeRun', and of which database: its
 -- name, and a block of its chain with its height. It is written only after
--- the database wrote that block, with every place that the check mended up
--- to it ('Haskoin.Store.Database.BlockIndex.settledPlaces'), so it never
--- says more than the database holds. A database that lacks the block at
--- that height is another one, or an older copy, and its places are checked.
+-- the files of the database hold that block and every place that the check
+-- mended, also of a block that is still in memory
+-- ('Haskoin.Store.Database.BlockIndex.settledPlaces'), so a crash of the
+-- store leaves no old place that it vouches for. A database that lacks the
+-- block at that height is another one, or an older copy, and its places are
+-- checked.
 --
 -- The file is removed before a check begins, and written again after it. It
 -- is only ever a reason to check less: a file that is missing or that

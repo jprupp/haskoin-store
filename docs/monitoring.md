@@ -97,7 +97,7 @@ The options that set the limits:
 | `synced` | The node is out of its initial block download, as it last said; always true on regtest, where the flag only says that the last block is more than a day old. Fails the check when false |
 | `following` | The store follows the node's chain: its follower has not stopped, and it owes no check of the store's chain (at the start, or after the link lost its node). Fails the check when false |
 | `stop` | Why the follower stopped, in one sentence; `null` otherwise. The `text` and the log say it too |
-| `checking` | While the store checks its chain with the node's files, a step of every start and of every return of its node: `{"done": 500, "total": 2100}`, the blocks looked at, of how many (`done` is 0 while the check is due and has not begun); `null` otherwise. `following` is `true` exactly when `stop` and `checking` are both `null` |
+| `checking` | While the store checks its chain with the node's files, after the node started again, and at a start of the store that does not know the places checked: `{"done": 500, "total": 2100}`, the blocks looked at, of how many (`done` is 0 while the check is due and has not begun); `null` otherwise. `following` is `true` exactly when `stop` and `checking` are both `null` |
 | `reorganising` | The store is taking a reorganisation of the node's chain in; requests go on meanwhile, from the fleet tip ([architecture.md](architecture.md)). Decides nothing |
 
 A request of `/health` makes the store ask the node how it stands (`getblockchaininfo`) and is answered at once

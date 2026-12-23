@@ -182,19 +182,16 @@ firstToCheck chain low = go 0 chain.height
       | otherwise = go 0 (height - 1)
 
 -- | The newest block that the files of the folder hold, with its height,
--- if they also hold the place now of every block up to it: 'Nothing' while
--- one that moved waits for the next fold, or if they hold no block. A
--- block above it is put back at the next start with the place that it has
--- now ("Haskoin.Store.Database.Layer"), or is imported again.
+-- if they also hold the place now of every block that moved: 'Nothing'
+-- while one waits for a fold, or if they hold no block. A block that is
+-- still in memory counts too: its step has the old place in its record, and
+-- a fold may write that step before one that carries the new place.
 settledPlaces :: DatabaseReader n -> IO (Maybe (BlockHeight, BlockHash))
 settledPlaces r =
   unsettledMoves (readerFolder r) >>= \case
-    Nothing -> return Nothing
-    Just (step, unsettled) -> do
-      blocks <- withChain r (return . (.blocks))
-      hash <- either (throwIO . userError . ("The hash of the step of the files does not decode: " <>)) return (decode step.hash)
-      let waits h = maybe False (<= step.height) (Blocks.heightOf blocks h)
-      return (if any waits unsettled then Nothing else Just (step.height, hash))
+    Just (step, []) ->
+      either (throwIO . userError . ("The hash of the step of the files does not decode: " <>)) (return . Just . (step.height,)) (decode step.hash)
+    _ -> return Nothing
 
 -- | The places in the record of a block.
 placesIn :: BlockRecord -> BlockFileVal
