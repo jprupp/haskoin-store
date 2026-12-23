@@ -286,7 +286,7 @@ farBehind occupied bed = withRamDir $ \dir -> do
     alarms = ["starting the shared mempool again", "let the keeping of the pool go"]
     nodeHeight =
       rpc bed.node "getblockcount" [] >>= \case
-        Number n -> return (whole n :: Integer)
+        Number n -> return (wholeOf n :: Integer)
         v -> fail ("Not a height: " <> show v)
     storeHeight store =
       Q.getBestBlock store.db >>= \case
@@ -303,7 +303,7 @@ farBehind occupied bed = withRamDir $ \dir -> do
             Right h -> do
               header <- rpc bed.node "getblockheader" [String (blockHashToHex h)]
               case field "height" header of
-                Just (Number n) -> return (Just (whole n :: Integer))
+                Just (Number n) -> return (Just (wholeOf n :: Integer))
                 _ -> fail ("No height in " <> show header)
     -- the store starts again on its folder, behind the node at this
     -- height, with a logger that keeps the warnings that must not come
@@ -453,7 +453,7 @@ atTheTip bed = withRamDir $ \dir -> do
     (seen, lost) `shouldBe` (True, False)
   where
     number = \case
-      Number n -> Just (whole n)
+      Number n -> Just (wholeOf n)
       _ -> Nothing
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
@@ -822,7 +822,7 @@ firstOfLast :: Bed n -> Int -> IO Text
 firstOfLast bed depth = do
   top <-
     rpc bed.node "getblockcount" [] >>= \case
-      Number n -> return (whole n :: Int)
+      Number n -> return (wholeOf n :: Int)
       v -> fail ("Unexpected answer to getblockcount: " <> show v)
   rpc bed.node "getblockhash" [Number (fromIntegral (top - depth + 1))] >>= \case
     String h -> return h
@@ -942,7 +942,7 @@ fromNoChain bed = withRamDir $ \dir -> do
     -- it could not place one, and most would be in a block by the time
     -- that it could. The node goes on taking some meanwhile, which it
     -- announces or names when read.
-    early <- catchingUp store (whole top) (concatMap (chainOf 1) during) []
+    early <- catchingUp store (wholeOf top) (concatMap (chainOf 1) during) []
     -- at least one look before it had every block; how many depends on
     -- the speed of the machine, which no test asks
     early `shouldNotBe` []
@@ -1562,7 +1562,7 @@ payOnce bed script value = do
           Just (Number n) <- [field "n" o]
         ]
   index <- case mine of
-    [n] -> return (whole n)
+    [n] -> return (wholeOf n)
     _ -> fail "The wallet did not pay the script once"
   hash <- maybe (fail "Not a transaction id") return (hexToTxHash txid)
   return (OutPoint hash index)

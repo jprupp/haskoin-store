@@ -5,7 +5,7 @@
 module Haskoin.Store.NodeFiles.ToolSpec (spec) where
 
 import Control.Exception (SomeException, try)
-import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:))
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeFileStrict, withObject, (.:))
 import Data.Either (isLeft)
 import Data.Text (Text)
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
@@ -25,7 +25,7 @@ instance FromJSON NodeBlock where
   parseJSON = withObject "block" $ \o -> NodeBlock <$> o .: "height" <*> o .: "hash"
 
 nodeChain :: IO [NodeBlock]
-nodeChain = either fail pure . eitherDecodeStrict =<< B.readFile "test/data/regtest/chain.json"
+nodeChain = either fail pure =<< eitherDecodeFileStrict "test/data/regtest/chain.json"
 
 -- | The hash of the node's best block.
 nodeTip :: IO BlockHash

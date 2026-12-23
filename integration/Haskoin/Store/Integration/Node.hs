@@ -54,7 +54,7 @@ module Haskoin.Store.Integration.Node
     checkData,
     btc,
     sats,
-    whole,
+    wholeOf,
     getNewAddress,
     generateTo,
     sendTo,
@@ -507,12 +507,12 @@ btc s = Number (fromIntegral s / 100000000)
 
 -- | JSON number of coins in satoshi.
 sats :: Value -> Word64
-sats (Number n) = whole (n * 100000000)
+sats (Number n) = wholeOf (n * 100000000)
 sats v = error ("Not an amount: " <> show v)
 
 -- | The whole number of a JSON number of the node, or the nearest.
-whole :: (Integral a) => Number -> a
-whole n = either (round @Double) fromInteger (floatingOrInteger n)
+wholeOf :: (Integral a) => Number -> a
+wholeOf n = either (round @Double) fromInteger (floatingOrInteger n)
 
 asText :: Value -> IO Text
 asText (String t) = return t

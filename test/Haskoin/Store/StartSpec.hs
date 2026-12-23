@@ -68,7 +68,7 @@ import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, storedVe
 import Haskoin.Store.Histories (openLayered, stampVersion, startChain)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)
-import Haskoin.Store.Integration.Node (quietNetwork, whole)
+import Haskoin.Store.Integration.Node (quietNetwork, wholeOf)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
@@ -377,7 +377,7 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
     tip <- mineMany rpc net 130
     top <-
       call rpc (rawMethod "getblockcount" []) >>= \case
-        Right (Number n) -> return (whole n :: Int)
+        Right (Number n) -> return (wholeOf n :: Int)
         other -> fail ("getblockcount answered " <> show other)
     let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
     filesBefore <- filesOfBut nodeMade nodeFolder

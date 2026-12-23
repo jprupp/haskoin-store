@@ -60,7 +60,7 @@ import Control.Monad (forM_)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeFileStrict, withObject, (.:), (.:?))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -460,4 +460,4 @@ loadFiles = loadJson "files.json"
 -- | A JSON file of the regtest data. A file that does not decode stops
 -- the test.
 loadJson :: (FromJSON a) => FilePath -> IO a
-loadJson name = either (fail . ((name <> ": ") <>)) pure . eitherDecodeStrict =<< BS.readFile (dataFolder <> name)
+loadJson name = either (fail . ((name <> ": ") <>)) pure =<< eitherDecodeFileStrict (dataFolder <> name)

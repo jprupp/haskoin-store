@@ -79,7 +79,6 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Word (Word32)
 import Database.Redis qualified as R
 import Haskoin (OutPoint (..), TxHash, hexToTxHash, txHashToHex)
 import Haskoin.Store.Fleet.Atomic.Redis (transact)

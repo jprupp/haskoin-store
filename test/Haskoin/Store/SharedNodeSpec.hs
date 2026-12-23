@@ -314,7 +314,7 @@ spentByNode node txid = do
   forM (arrayOf "vin" tx) $ \input -> do
     prev <- maybe (fail "an input names no transaction") pure (textField "txid" input)
     n <- case field "vout" input of
-      Just (Number x) -> pure (whole x)
+      Just (Number x) -> pure (wholeOf x)
       _ -> fail "an input names no output"
     spent <- getRawTx node prev
     case drop n (arrayOf "vout" spent) of
@@ -330,7 +330,7 @@ spentByNode node txid = do
 spentInAnswer :: Value -> Maybe [(Word64, Text)]
 spentInAnswer answer = forM (arrayOf "inputs" answer) $ \input ->
   case (field "value" input, textField "pkscript" input) of
-    (Just (Number x), Just script) -> Just (whole x, script)
+    (Just (Number x), Just script) -> Just (wholeOf x, script)
     _ -> Nothing
 
 -------------------------------------------------------------------------------
@@ -870,7 +870,7 @@ hashOf t = maybe (fail ("Not a block hash: " <> T.unpack t)) return (hexToBlockH
 heightOf :: Node -> BlockHash -> IO BlockHeight
 heightOf node h =
   rpc node "getblockheader" [String (blockHashToHex h)] >>= \v -> case field "height" v of
-    Just (Number n) -> return (whole n)
+    Just (Number n) -> return (wholeOf n)
     _ -> fail "no height"
 
 -- | The ids of the transactions of a block, from the node.

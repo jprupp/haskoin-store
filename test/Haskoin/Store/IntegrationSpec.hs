@@ -946,7 +946,7 @@ record env x ref txid = do
           }
   where
     -- integer JSON numbers
-    sats' (Number n) = whole n :: Integer
+    sats' (Number n) = wholeOf n :: Integer
     sats' v = error ("Not a number: " <> show v)
 
 -- | Unspent output at a path.
@@ -1133,7 +1133,7 @@ arr (Array a) = toList a
 arr v = error ("Not an array: " <> take 500 (show v))
 
 numV :: Value -> Integer
-numV (Number n) = whole n
+numV (Number n) = wholeOf n
 numV v = error ("Not a number: " <> show v)
 
 num :: Text -> Value -> Word64
@@ -1829,7 +1829,7 @@ blockFilesTest env = do
   waitSynced env
   count <-
     rpc env.node "getblockcount" [] >>= \case
-      Number n -> return (whole n :: Int)
+      Number n -> return (wholeOf n :: Int)
       v -> fail ("Unexpected block count: " <> show v)
   hashes <- forM [0 .. count] $ \i ->
     rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case

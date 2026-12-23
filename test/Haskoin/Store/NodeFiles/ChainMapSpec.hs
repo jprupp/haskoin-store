@@ -17,7 +17,7 @@ import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
-import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeFileStrict, withObject, (.:), (.:?))
 import Data.Functor.Identity (Identity (..))
 import Data.List (sort)
 import Data.Map.Strict (Map)
@@ -80,7 +80,7 @@ folder :: FilePath
 folder = "test/data/regtest/"
 
 loadJson :: (FromJSON a) => FilePath -> IO a
-loadJson name = either fail pure . eitherDecodeStrict =<< B.readFile (folder <> name)
+loadJson name = either fail pure =<< eitherDecodeFileStrict (folder <> name)
 
 loadChain :: IO [NodeBlock]
 loadChain = loadJson "chain.json"

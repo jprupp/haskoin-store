@@ -494,7 +494,7 @@ heldNow :: Server -> IO Integer
 heldNow server = do
   (_, health) <- getJSON server "/health"
   case checkData "mempool" "held" health of
-    Just (Number n) -> return (whole n)
+    Just (Number n) -> return (wholeOf n)
     other -> fail ("No held in the health of the mempool: " <> show other)
 
 -- | The ids of the pool, as the store answers @\/mempool@.
