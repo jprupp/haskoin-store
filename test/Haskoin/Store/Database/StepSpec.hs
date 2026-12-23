@@ -83,6 +83,9 @@ spec = describe "blockStep" $ do
     sameTables expected found `shouldBe` Right ()
     -- the chain moved tokens: the run of the tokens has records
     fmap M.size (M.lookup tokensName found.runs) `shouldSatisfy` maybe False (> 0)
+  it "gives what the import writes to RocksDB, for a long chain of spends inside one block" $ do
+    (expected, found) <- compareImports btcRegTest (chained 300)
+    sameTables expected found `shouldBe` Right ()
   it "fails as an orphan for an output that the folder does not have" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
@@ -117,6 +120,18 @@ spending spends = map fst (scanl next (genesisBlock @'BtcRegTest, genesisNode bt
   where
     next (_, node) = nextBlock node.height node.header
     bodies = [[], [], [Tx 1 [TxIn o "" (Sequence maxBound) | o <- os] [TxOut (Satoshi 1000) script] [] (LockTime 0) | os <- spends]]
+
+-- | The genesis block, two blocks of a coinbase, and a block of @k@
+-- transactions: the first spends the coinbase of height 1, each of the
+-- others the only output of the one before it.
+chained :: Int -> [Block 'BtcRegTest]
+chained k = map fst (scanl next (genesisBlock @'BtcRegTest, genesisNode btcRegTest) [[], [], txs])
+  where
+    next (_, node) = nextBlock node.height node.header
+    spend o = Tx 1 [TxIn o "" (Sequence maxBound)] [TxOut (Satoshi 1000) script] [] (LockTime 0)
+    txs = go (OutPoint (coinbaseHash 1) 0) k
+    go _ 0 = []
+    go o n = let t = spend o in t : go (OutPoint (txHash t) 0) (n - 1 :: Int)
 
 -------------------------------------------------------------------------------
 -- The model of the folder

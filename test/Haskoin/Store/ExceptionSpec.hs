@@ -114,7 +114,9 @@ spec = describe "exceptions" $ do
     -- when the test says so
     timeoutException = do
       kept <- newEmptyMVar
-      _ <- timeout 1 (asleep `catchAll` \e -> putMVar kept e >> throwIO e)
+      -- masked, so that the timeout gets in only at the wait, with the
+      -- handler in place, however short it is
+      _ <- E.mask_ (timeout 1 (asleep `catchAll` \e -> putMVar kept e >> throwIO e))
       e <- takeMVar kept
       maybe (fail ("not a timeout: " <> show e)) return (fromException @Timeout e)
     -- every exception, also those from outside, which 'catchAny' leaves
