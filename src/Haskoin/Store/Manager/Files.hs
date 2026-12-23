@@ -114,7 +114,7 @@ decideFiles net logger blocksFolder lc = do
 --
 -- The watch is given the places of the store's chain in those files too,
 -- if the folder of the network says that they were checked and in which
--- instance of the node ('knownPlaces'). If that one still runs, the
+-- instance of the node (@knownPlaces@). If that one still runs, the
 -- watch takes them as they are, and the follower has nothing to check.
 --
 -- The watch is given the spent coins of the database

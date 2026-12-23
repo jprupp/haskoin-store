@@ -326,10 +326,10 @@ data Follower (n :: Net) = Follower
     -- chain, whether the node started again or not
     doubted :: !(TVar Bool),
     -- | the blocks that the last check left out, as the node did not have
-    -- them on its best chain, with their heights ('checkSkipped')
+    -- them on its best chain, with their heights (@checkSkipped@)
     skipped :: !(IORef [(BlockHeight, BlockHash)]),
     -- | whether the folder of the network says in which instance of the
-    -- node the places were checked ('remember')
+    -- node the places were checked (@remember@)
     remembered :: !(IORef Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
@@ -713,12 +713,12 @@ remember self = do
 -- which the node may still append to ('Haskoin.Store.Node.Watch.locate').
 -- On a main network, two thousand blocks or so, whatever the length of the
 -- chain, at each start of the node; at a start of the store, only if the
--- node started since the last check ('remember'). Once the
+-- node started since the last check (@remember@). Once the
 -- watch gave a block in this run, a check of its places costs two short
 -- reads.
 --
 -- The folder of the network says nothing of the places from before the
--- check until 'remember' writes it again.
+-- check until @remember@ writes it again.
 --
 -- @\/health@ says that the store is checking while it runs
 -- ('followerChecking'); 'prepareFiles' clears it. The first check since

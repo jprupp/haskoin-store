@@ -260,9 +260,9 @@ root checked, the coins the block spends (the database does not change during a 
 record at a place fits the block. The look gives the block it read to `fetchBlock`, which reads it no more.
 
 The second answer does not see bytes that the node writes over a place in the milliseconds between the two
-answers. They could change right after the look anyway; what a look finds was true when it read it, and the
-check of the store's chain at its next start reads every place again. A block or undo record that the node had
-not finished writing is not kept: it is read again.
+answers. They could change right after the look anyway: what a look finds was true when it read it, and every
+place is read again after the node starts again, which is when it may write over a record. A block or undo record
+that the node had not finished writing is not kept: it is read again.
 
 The node's files are masked on Bitcoin Core (`blocks/xor.dat`, a key that turns with the offset) and framed
 with a magic of their own on Bitcoin Cash Node, whose undo data carries token prefixes. The readers of
@@ -326,7 +326,9 @@ not give, the blocks ahead of the store, and the cursors and floors. So a block 
 whatever the blocks before it since the last flush (`Haskoin.Store.Node.WatchCostSpec`).
 
 **The files from the first not left for good.** The first walk reads every block and undo file from its first
-byte, starting at the first file that may not be left for good (the tag `left-for-good` of the manifest). In its
+byte, starting at the first file that may not be left for good (the tag `left-for-good` of the manifest). A store
+that knows the places of its chain already ("What a restart remembers", below) walks only the bytes between them
+and after them. In its
 first download a node stores blocks as they come, out of order, so a block can lie before its parent in the
 file. A store that bootstrapped starts from the first file of the last 1,025 blocks up to the end of its
 bootstrap, and the follower moves it up as the node flushes and leaves files for good (`recordLeftForGood` of
@@ -364,6 +366,11 @@ store compares the names of the manifests and the sizes of the logs:
 A start of the node cannot be missed: an update during which the manifest
 changed keeps what it was before, so that the next update sees the start.
 
+The names of the manifests and the time at which the file `CURRENT` was
+written, which each start of the node writes anew, name one instance of
+the node (`NodeRun` of `Haskoin.Store.Node.Watch`). The time tells a node
+that began its block index again from the first number.
+
 **Becoming durable.** Each update ends with the cursors as they are, then
 reads the block index. When the next update sees a flush of the same
 instance, the places below those cursors become durable: their bytes were on
@@ -398,13 +405,14 @@ a walk again from the cursors). It reads and checks the block at its place, and 
 undo record, in the batch of its import. The node writes a block and its undo record before it makes the block
 part of its chain, so a block that the node has and three looks do not find is a fault of the files, not a wait.
 
-**Checking the store's chain.** At the first walk of the store, after each new session of the link, and after
+**Checking the store's chain.** At the first walk of the store, unless it remembers a check in this instance of
+the node ("What a restart remembers", below), after each new session of the link, and after
 the node restarted (another manifest), the follower looks at the blocks of its chain that may be in the files
 from the first not left for good, and at the 1,024 blocks below them ("The files from the first not left for
 good", above): on a main network about two thousand blocks; on a database that followed from the genesis block,
-every block. The first check of a run reads each block whole, and its recorded undo record, and asks the
-database nothing for it ("Which undo record", above). It logs its progress every 500 blocks and its duration at
-the end. Until it ends, the check `node` of `/health` fails with `following` false and a `checking` of
+every block. The first check in an instance of the node reads each block whole, and its recorded undo record, and
+asks the database nothing for it ("Which undo record", above). It logs its progress every 500 blocks and its
+duration at the end. Until it ends, the check `node` of `/health` fails with `following` false and a `checking` of
 `{"done": 500, "total": 2100}` ([node.md](node.md), "What `/health` says"), and the check `blocks` fails too,
 as the node's best block is not asked for until the check is done (`followerChecking` of
 `Haskoin.Store.Follower`). A check after a new session of the link alone finds the places where they were, with
@@ -431,12 +439,33 @@ change, so the new places are kept beside the record of the block, in the tag `m
 (`Haskoin.Store.Database.Mended`).
 Until a check passes with no restart of the node in the middle, no block is durable.
 
+**What a restart remembers.** While one instance of the node runs, it only appends to its files, so a place that
+was right stays right, and a store that starts again under the same instance has nothing to check. The file
+`checked` in the folder of the network says so (`Haskoin.Store.Node.Checked`): the instance of the node, the name
+of the database, and a block that the files of the database hold, with its height.
+
+- It is written after a walk that ended at the node's best block, once the files of the database hold every place
+  that the check mended (`settledPlaces` of `Haskoin.Store.Database.BlockIndex`). So it never says more than the
+  database holds after a crash.
+- It is removed before a check begins, and synced, so a check that is cut short leaves no word of the last one.
+- At a start, the store takes it only if the node runs in that instance, and the database has that name and holds
+  that block at that height in its files. A database that was built again has another name, and an older copy put
+  back in its place lacks the block. A file that is missing or does not read is no error: the places are checked.
+
+The watch then takes the recorded places as the ones that it gave itself, reads none of the blocks, and walks only
+the bytes between them and after them, where the blocks that the store does not have yet lie. It still compares the
+length of each file with the places in it: a file that is missing or shorter than they need makes the store check
+its chain. What the node did to its chain while the store was down needs none of this: the walk to the node's best
+block takes back what the node left.
+
 **The new places and a crash of the store.** The next start walks no file left for good, and trusts the places
 recorded in those files. So `left-for-good` must never be on disk without the new places of the blocks that moved
 before it rose. The follower mends the blocks first and raises `left-for-good` after, on the thread that imports.
 Each step carries both tags as they are when it is made, and a fold writes the tags of its newest step in one
 manifest. A crash loses the steps that were not folded, and with them both tags: the next start walks the files
-from the older `left-for-good`, which hold the blocks that moved, and mends them again.
+from the older `left-for-good`, which hold the blocks that moved, and mends them again. An orderly stop loses
+neither: the store keeps the steps in the file `layer`, with both tags
+([architecture.md](architecture.md#the-database-a-folder-of-flat-files)).
 
 The tag has room for 8,192 blocks, about 1 MB. A node that crashes moves the few blocks that it had not flushed. If
 more blocks moved than there is room for, the rest are kept in memory only, and `left-for-good` stays as it is until

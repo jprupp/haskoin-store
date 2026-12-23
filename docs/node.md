@@ -193,11 +193,12 @@ its node yet: it is checking where the node's files hold the blocks of its
 chain, at block 500 of 2100.`, `checkingText` of haskoin-client), and not in
 the words of a stop, which are kept for a follower that has stopped.
 
-A check is due from the start of the store, and from the moment the link loses a session of the node, until
-a walk after the next session has checked. Meanwhile `checking` says so, at block 0, and the store does not
-claim to follow its node. A restarted node may hold blocks at other places, and a store that said `following`
-before its check began would look healthy and then fail the client's next request (`followerChecking` of
-`Haskoin.Store.Follower`).
+A check is due from the start of the store, unless the node has not started again since the last one
+([shared-files.md](shared-files.md), "What a restart remembers"), and from the moment the link loses a session of
+the node, until a walk after the next session has checked. Meanwhile `checking` says so, at block 0, and the store
+does not claim to follow its node. A restarted node may hold blocks at other places, and a store that said
+`following` before its check began would look healthy and then fail the client's next request (`followerChecking`
+of `Haskoin.Store.Follower`).
 
 A gap in the ZeroMQ messages leaves `zmq` true: the mirror reads the node's mempool again and the follower asks
 for its best block again. While the repair lasts, `dirty` of the check `mempool` shows it for the pool (it

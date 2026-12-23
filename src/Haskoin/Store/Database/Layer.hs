@@ -31,7 +31,7 @@
 -- fold that ended as the store stopped makes the first steps of the file
 -- needless, and the others are still right.
 --
--- A block whose new place only a read found ('Folder.moved') is known by
+-- A block whose new place only a read found (@moved@ of t'Folder') is known by
 -- the old one in its step, and what the last check of the chain said of it
 -- would hold for the old one: a layer with such a block is not kept, and
 -- the import finds the block where it is.

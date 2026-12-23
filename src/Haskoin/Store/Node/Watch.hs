@@ -150,7 +150,7 @@
 -- is always larger than the last. It then writes the name of the manifest
 -- to a new file, which it renames to @CURRENT@, and touches that file no
 -- more until it is opened again. The names of the manifests and the time
--- of @CURRENT@ name the instance of the node (t'NodeRun'): a node that
+-- of @CURRENT@ name the instance of the node (@NodeRun@): a node that
 -- makes its index anew (@-reindex@) starts the numbers of the manifests
 -- again, and the time tells the two apart. A t'IndexStamp' is the instance
 -- and the names and sizes of the logs:
@@ -580,7 +580,7 @@ data Watch = Watch
     seen :: !(Map BlockHash (Set Place)),
     -- | the same blocks, by file and by the first byte after the block: a
     -- walk before a block finds with it the ones that it replaces, with no
-    -- look at the others. No two end at the same byte (t'HeldUndo')
+    -- look at the others. No two end at the same byte (@HeldUndo@)
     seenEnds :: !(IntMap (IntMap BlockHash)),
     -- | the undo records that walks found and 'locate' has not given, by
     -- file: never one below the floor of its file ('startWatch')
@@ -1054,8 +1054,9 @@ locate folder spends watch asked recorded hash = do
 -- The bytes at a place could change between the two answers only if the
 -- node wrote over them in the milliseconds between, and then they could
 -- as well change right after the look: what the look found is true when
--- it was read, as before, and the check of the store's chain at its next
--- start reads the places again ("Haskoin.Store.Follower").
+-- it was read. A node writes over a record only after it started again,
+-- and then the check of the store's chain reads the places again
+-- ("Haskoin.Store.Follower").
 data Memo (n :: Net) = Memo
   { wholes :: !(IORef (Map Place (Block n))),
     recorded :: !(IORef (Maybe ByteString)),
@@ -1483,7 +1484,7 @@ describePlaceProblem = \case
 
 -- | Whether a block is at a place: the frame before it, and its header,
 -- which hashes to it. Gives its header. Reads 88 bytes: cheap enough to
--- check every place of the store's chain at each start and reconnection.
+-- check every place of the store's chain at each reconnection.
 checkBlockAt :: WatchFolder n -> BlockHash -> Place -> IO (Either PlaceProblem BlockHeader)
 checkBlockAt folder hash place =
   readFramed folder BlockFile place 80 >>= \case

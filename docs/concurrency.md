@@ -354,12 +354,13 @@ of blocks, writes, evictions and reads gives a request balances of another block
    server says so.
 2. A member takes no turn, so no report, no vote and no keeping, before its follower's first walk that ends in sync
    (`InSync`) since the store started. A store that starts again after a crash may be behind what it last reported,
-   and replays the blocks above what it kept; meanwhile it may be within the lag allowed and 50 blocks of its node (fit), and
-   a lone store that took the keeping then would move the fleet tip back. This is not enough alone, since the node
-   may have lost its newest blocks too: a store in sync with such a node is kept from the keeping by the work of the
-   last keeper's next block ([keeper.md](keeper.md#the-rules), rule 6). Once in sync it stays so for its life:
-   falling behind later is for `memberWell` to judge. Until then a request that finds the store without the tip's
-   block does not wait, and gets 503 (`memberAwaitTip`): no turn would say that the store is far behind.
+   and replays the blocks above what it kept; meanwhile it may be within the lag allowed and 50 blocks of its
+   node (fit), and a lone store that took the keeping then would move the fleet tip back. This is not enough
+   alone, since the node may have lost its newest blocks too: a store in sync with such a node is kept from the
+   keeping by the work of the last keeper's next block ([keeper.md](keeper.md#the-rules), rule 6). Once in sync it
+   stays so for its life: falling behind later is for `memberWell` to judge. Until then a request that finds the
+   store without the tip's block does not wait, and gets 503 (`memberAwaitTip`): no turn would say that the store
+   is far behind.
 
 When the member takes a turn is a pure function, `Haskoin.Store.Fleet.turn`: none while the store is not fit for
 turns or before it was first in sync; one at a new block; one every two seconds; one as soon as the store is fit
