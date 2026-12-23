@@ -10,16 +10,17 @@
 -- refusals of a block, and the structures of the C header, for
 -- "Haskoin.Store.Settled.Kernel.ScanRecords", the binding of the scan of
 -- the bootstrap. Also the mask of the files of the node, taken off in
--- place.
+-- place, and the id of a transaction that is read alone.
 --
--- == The foreign call
+-- == The foreign calls
 --
 -- The call that unmasks is @safe@. A block file of 128 MB takes a while
 -- to unmask, and an @unsafe@ call keeps its capability for all that
 -- time: the garbage collector must stop every capability before it runs,
 -- so every thread of the program would wait at each collection for it to
 -- end. A @safe@ call gives the capability back first, for about a tenth
--- of a microsecond more.
+-- of a microsecond more. The call for an id is @unsafe@ for the bytes of
+-- most transactions, which are few, and @safe@ for the others.
 --
 -- During a @safe@ call the collector can run, and it moves the memory
 -- that is not pinned. The buffer given to the kernel is pinned memory:
@@ -36,6 +37,9 @@ module Haskoin.Store.Settled.Kernel.Scan
     unmask,
     unmaskInPlace,
 
+    -- * The id of a transaction
+    idOfTx,
+
     -- * The structures of the kernel
     -- $structures
     KernelPlace (..),
@@ -50,7 +54,8 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Word (Word32, Word64, Word8)
-import Foreign.C.Types (CSize (..))
+import Foreign.C.Types (CInt (..), CSize (..))
+import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
@@ -58,7 +63,8 @@ import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Store.NodeFiles (XorKey)
 import Haskoin.Store.NodeFiles qualified as BlockFiles
 import Haskoin.Store.Settled.Scan.Record (peekHash)
-import System.IO.Unsafe (unsafePerformIO)
+import Haskoin.Transaction.Common (TxHash)
+import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 
 -- | A block to scan: where it is in the bytes that are given with it,
 -- and the count of its transactions. Both come from the map of the chain.
@@ -287,6 +293,22 @@ unmaskInPlace key offset bytes size =
   unsafeUseAsCStringLen (xorKeyBytes key) $ \(keyPtr, _) ->
     c_unmask bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
 
+-- | The id of the transaction that these bytes are, from the bytes: no
+-- transaction is built. 'Nothing' if they are not one transaction, or have
+-- others after it. The flag says whether the network has SegWit: on any
+-- other, a transaction with a witness is refused.
+--
+-- It is the answer of 'Haskoin.Transaction.txHash' for the decoded bytes.
+-- It also refuses what no block of a chain has: a transaction without an
+-- input or an output, and amounts that do not sum in 64 bits.
+idOfTx :: Bool -> ByteString -> Maybe TxHash
+idOfTx segWit bytes = unsafeDupablePerformIO $
+  unsafeUseAsCStringLen bytes $ \(start, size) ->
+    allocaBytes 32 $ \out ->
+      (if size <= 16384 then c_txIdSmall else c_txId) (castPtr start) (fromIntegral size) (if segWit then 1 else 0) out >>= \case
+        0 -> pure Nothing
+        _ -> Just <$> peekHash out
+
 -- | The 8 bytes of a key. "Haskoin.Store.NodeFiles" keeps them abstract, and masks
 -- with them: a mask of zeros is the key.
 xorKeyBytes :: XorKey -> ByteString
@@ -296,3 +318,11 @@ xorKeyBytes key = BlockFiles.unmask key 0 (BS.replicate 8 0)
 -- bytes, from an offset in the file.
 foreign import ccall safe "haskoin_store_scan_unmask"
   c_unmask :: Ptr Word8 -> CSize -> Ptr Word8 -> Word64 -> IO ()
+
+-- | @haskoin_store_scan_tx_id@: whether bytes are one transaction, and
+-- its id.
+foreign import ccall unsafe "haskoin_store_scan_tx_id"
+  c_txIdSmall :: Ptr Word8 -> CSize -> CInt -> Ptr Word8 -> IO CInt
+
+foreign import ccall safe "haskoin_store_scan_tx_id"
+  c_txId :: Ptr Word8 -> CSize -> CInt -> Ptr Word8 -> IO CInt

@@ -51,7 +51,8 @@
  * haskoin_store_scan_records is the scan of the bootstrap: it reads each
  * block with its undo record, which has the outputs that the block
  * spends, and fills six arrays with what the database is built from. See
- * "The scan with records" below.
+ * "The scan with records" below. haskoin_store_scan_tx_id steps over one
+ * transaction that is read alone, for the answers of the store.
  */
 
 #ifndef HASKOIN_STORE_SCAN_H
@@ -613,6 +614,24 @@ size_t haskoin_store_scan_records(
     struct haskoin_store_scan_records *records,
     uint8_t *checked,
     struct haskoin_store_scan_block *results);
+
+/* ---- The id of one transaction ---- */
+
+/*
+ * The id of a transaction read alone from a block file: whether these
+ * "size" bytes are one transaction, all of them, as a scan of its block
+ * steps over it, and its id, the double SHA-256 of the bytes without the
+ * marker, the flags and the witness. Writes the id in the byte order of
+ * the hash and gives 1, or gives 0 and writes nothing.
+ *
+ * "witness" is not 0 on a network with SegWit. On any other, a transaction
+ * in the extended format of BIP 144 gives 0.
+ *
+ * When the id is the one that was looked for, the bytes are the ones of
+ * that transaction, but for a witness, which no id covers.
+ */
+int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
+                             uint8_t id[HASKOIN_STORE_SCAN_HASH]);
 
 /* ---- The mask of the files ---- */
 

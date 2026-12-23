@@ -1,18 +1,26 @@
 -- | The mask of the files, taken off by the kernel in C, against the plain
--- Haskell function.
+-- Haskell function, and the id of a transaction, from its bytes, against
+-- the one of the transaction decoded.
 module Haskoin.Store.Settled.Kernel.ScanSpec (spec) where
 
 import Data.ByteString qualified as BS
+import Data.Bytewise (encode)
+import Data.Maybe (isJust)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
+import Haskoin.Network.Data (Net (..))
+import Haskoin.Store.Database.GoldenChains (Golden (..), bitcoinGolden, cashGolden, coinbase, pay, spend)
 import Haskoin.Store.NodeFiles (noXorKey, xorKey)
 import Haskoin.Store.NodeFiles qualified as BlockFiles
 import Haskoin.Store.Settled.Hex (hex, key)
 import Haskoin.Store.Settled.Kernel.Scan
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (loadKey)
+import Haskoin.Store.Settled.Scan.ByHand (plainTx, witnessTx)
+import Haskoin.Transaction.Common (Tx, txHash)
+import Haskoin.Util.Arbitrary.Transaction (arbitraryTx)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (NonNegative (..), (===))
+import Test.QuickCheck (NonNegative (..), forAll, (===))
 
 spec :: Spec
 spec = do
@@ -60,3 +68,30 @@ spec = do
       unmasked <- withArrayLen [0x10, 0x20, 0x30, 0x40, 0x50] $ \size buffer ->
         unmaskInPlace (key "0102030405060708") 9 buffer size >> peekArray size buffer
       unmasked `shouldBe` [0x12, 0x23, 0x34, 0x45, 0x56]
+
+  describe "idOfTx" $ do
+    prop "is the id of any transaction, with a witness or without" $
+      forAll (arbitraryTx @'Btc) $ \tx ->
+        idOfTx True (encode tx) === Just (txHash tx)
+    it "is the id of each transaction of chains of Bitcoin and of Bitcoin Cash, coinbases too" $ do
+      let bitcoin = concat (bitcoinGolden @'BtcRegTest).trunk
+          cash = concat (cashGolden @'BchRegTest).trunk
+      length bitcoin + length cash `shouldSatisfy` (> 10)
+      map (idOfTx True . encode) bitcoin `shouldBe` map (Just . txHash) bitcoin
+      map (idOfTx False . encode) cash `shouldBe` map (Just . txHash) cash
+    it "is the id of a transaction of more bytes than an unsafe call hashes" $ do
+      let large = spend [(coinbase 0 1 "", 0)] [pay 1 (BS.replicate 100000 7)] :: Tx 'Btc
+      idOfTx True (encode large) `shouldBe` Just (txHash large)
+    it "leaves out a witness, which only a network with SegWit has" $ do
+      -- One item of one byte
+      let bytes = hex (witnessTx "01" "010107")
+      idOfTx True bytes `shouldBe` idOfTx True (hex (plainTx "00000000"))
+      idOfTx True bytes `shouldSatisfy` isJust
+      idOfTx False bytes `shouldBe` Nothing
+    it "refuses a transaction cut at any byte, or with a byte after it" $
+      sequence_
+        [ do
+            [size | size <- [0 .. BS.length bytes - 1], isJust (idOfTx True (BS.take size bytes))] `shouldBe` []
+            idOfTx True (bytes <> "\0") `shouldBe` Nothing
+        | bytes <- [hex (plainTx "00000000"), hex (witnessTx "01" "010107")]
+        ]
