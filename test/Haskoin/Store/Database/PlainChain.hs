@@ -49,7 +49,6 @@ import Haskoin
     BlockHash,
     BlockHeader (..),
     KnownNetwork,
-    Net (..),
     Network,
     OutPoint (..),
     Satoshi (..),
