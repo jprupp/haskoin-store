@@ -3,7 +3,7 @@
 module Haskoin.Store.WebSpec (spec) where
 
 import Control.Concurrent (forkIO, myThreadId, threadCapability)
-import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
+import Control.Concurrent.Async (Async, asyncThreadId, cancel, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
@@ -28,7 +28,7 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import GHC.Conc (BlockReason (..))
+import GHC.Conc (BlockReason (..), ThreadStatus (..))
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -946,7 +946,24 @@ spec = do
       let ok _ respond = respond (responseLBS status200 [] "ok")
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
-  describe "the connections of the web server" $
+  describe "the connections of the web server" $ do
+    it "have ended once the server has" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        server <- newEmptyMVar
+        answering <- newEmptyMVar
+        ended <- newEmptyMVar
+        let app _ _ = (putMVar answering () >> sleepForever) `finally` ending
+            -- the request ends once the server waits for it, or has ended
+            -- without
+            ending = readMVar server >>= blockedWithin 10 [BlockedOnSTM] >>= putMVar ended
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t -> do
+          putMVar server (asyncThreadId t)
+          manager <- newManager defaultManagerSettings
+          withAsync (get' manager port "/") $ \_ -> do
+            takeMVar answering
+            cancel t
+            tryReadMVar ended `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM))
     -- a long request that computes on a thread held on its core reads as
     -- congestion, and the limit on long requests stops growing
     it "are not held on a core" $

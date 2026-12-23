@@ -25,6 +25,7 @@
 module Haskoin.Store.Web.AnswersSpec (spec) where
 
 import Codec.Compression.GZip qualified as GZip
+import Control.Concurrent (myThreadId)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
 import Control.Exception (evaluate)
@@ -95,8 +96,9 @@ import Haskoin.Store.Web (WebConfig (..))
 import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
+import Network.HTTP.Types (renderSimpleQuery, simpleQueryToQuery)
 import Network.HTTP.Types.Status qualified as HTTP
-import Network.Wai (Request (..), defaultRequest, responseToStream)
+import Network.Wai (Request (..), defaultRequest, responseStatus, responseToStream)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing,
@@ -106,7 +108,7 @@ import System.Directory
     removePathForcibly,
   )
 import System.Environment (lookupEnv)
-import System.Mem (getAllocationCounter)
+import System.Mem (getAllocationCounter, setAllocationCounter)
 import Test.Hspec
 import Text.Read (readMaybe)
 
@@ -124,6 +126,7 @@ spec =
     it "are, byte for byte, the stored answers" (`withBed` answersTest)
     it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
+    it "are made on the thread of the connection, unless they can take long" (`withBed` threadsTest)
 
 --------------------------------------------------------------------------------
 -- The world
@@ -1104,11 +1107,18 @@ compressionTest bed = do
   mineAt w (stamp 1 3600) [tx]
   withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
     let txids = T.encodeUtf8 (txHashToHex (txHash tx))
+        -- the counter of the thread that answers, this one or a new one,
+        -- whose counter begins at zero too
         allocated coding = do
-          start <- getAllocationCounter
-          forM_ [1 .. answers] $ \_ -> app (asking coding) (drained coding)
-          end <- getAllocationCounter
-          return (fromIntegral (start - end) `div` answers)
+          total <- newIORef (0 :: Int)
+          forM_ [1 .. answers] $ \_ -> do
+            setAllocationCounter 0
+            app (asking coding) $ \response -> do
+              sent <- drained coding response
+              left <- getAllocationCounter
+              modifyIORef' total (subtract (fromIntegral left))
+              return sent
+          (`div` answers) <$> readIORef total
         asking coding =
           defaultRequest
             { rawPathInfo = "/transactions",
@@ -1131,6 +1141,36 @@ compressionTest bed = do
       fromMaybe "" (lookup "Content-Encoding" headers) `shouldBe` coding
       withBody $ \body -> body (void . evaluate . BL.length . toLazyByteString) (return ())
       return ResponseReceived
+
+-- | Which thread answers a request: the one that asks, as the thread of a
+-- connection does, or another. One that computes for long would keep the
+-- other connections of its core waiting.
+threadsTest :: Bed 'BtcRegTest -> IO ()
+threadsTest bed = do
+  w <- newWorld bed
+  tx <- mkTx w ["bank"] [(L i, 10000) | i <- [0 .. 3]]
+  mineAt w (stamp 1 3600) [tx]
+  address <- addrToText <$> addressOf bed (L 0)
+  withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
+    let txid = txHashToHex (txHash tx)
+        here (path, query) = do
+          sentBy <- newIORef Nothing
+          _ <- app (asking path query) $ \response -> do
+            responseStatus response `shouldBe` HTTP.status200
+            myThreadId >>= writeIORef sentBy . Just
+            return ResponseReceived
+          (==) <$> readIORef sentBy <*> (Just <$> myThreadId)
+        asking path query =
+          defaultRequest
+            { rawPathInfo = T.encodeUtf8 (T.intercalate "/" ("" : path)),
+              pathInfo = path,
+              rawQueryString = renderSimpleQuery True query,
+              queryString = simpleQueryToQuery query
+            }
+    forM_ [(["dbstats"], []), (["transaction", txid], []), (["address", address, "balance"], [])] $ \r ->
+      (r,) <$> here r `shouldReturn` (r, True)
+    forM_ [(["transactions"], [("txids", T.encodeUtf8 txid)]), (["address", address, "transactions"], [])] $ \r ->
+      (r,) <$> here r `shouldReturn` (r, False)
 
 -- | Where two bodies differ, and what they have there.
 describeDiff :: BL.ByteString -> BL.ByteString -> Text

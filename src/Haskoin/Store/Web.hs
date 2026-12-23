@@ -259,6 +259,7 @@ import Haskoin.Store.Web.Admission
     Settings (..),
     Turns (..),
     admitted,
+    apart,
     loadNow,
     newAdmission,
     orTurned,
@@ -384,10 +385,11 @@ serveWeb = withWebApplication
 -- So each thread of a connection is forked here ('setFork'), and kept in
 -- a set while it runs. The parent adds it, under a mask, before the
 -- thread may start, so a thread is never running unseen; the thread takes
--- itself out as it ends. Killing a thread returns once the thread has the
--- exception, which is out of any call that it was in, so nothing of the
--- server is used after this returns. Warp's graceful shutdown waits for
--- the connections, and a stream of events does not end.
+-- itself out as it ends. This returns once the set is empty: a thread that
+-- is killed has cleanups to run, and may have to stop another that answers
+-- for it ('apart'), so nothing of the server is used after this returns.
+-- Warp's graceful shutdown waits for the connections to end by themselves,
+-- and a stream of events does not.
 --
 -- The threads are not held on a core ('Control.Concurrent.forkOn'), though
 -- GHC then often moves a connection to another core between two requests.
@@ -405,7 +407,10 @@ ownedConnections run = do
         t <- forkIOWithUnmask $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
         atomically (modifyTVar' live (Set.insert t))
         putMVar added ()
-  run (setFork fork defaultSettings) `finally` (readTVarIO live >>= mapM_ killThread)
+      end = do
+        readTVarIO live >>= mapM_ killThread
+        atomically (readTVar live >>= check . Set.null)
+  run (setFork fork defaultSettings) `finally` end
 
 -- | The fewest long requests answered at once for each core: the floor of
 -- the limit that adapts ("Haskoin.Store.Web.Admission"), where it starts,
@@ -567,7 +572,9 @@ withWebApplication config serve = do
       -- fleet tip, and a long one in a slot of the admission controller,
       -- or told that the server is full. One that finds its list huge
       -- ('unlessHuge') gives its slot and its view back, and is answered
-      -- from the start in a turn ('orTurned').
+      -- from the start in a turn ('orTurned'). The slot is asked for by the
+      -- thread of the connection, and the answer is made and sent by a
+      -- thread apart ('apart').
       aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
@@ -577,7 +584,7 @@ withWebApplication config serve = do
             next (Ctx st Nothing (return ()) handled False req)
           Short -> scopedW False
           Long -> orTurned admission $ \turn ->
-            within (if turn then turned admission else admitted admission) (scopedW turn)
+            within (if turn then turned admission else admitted admission) (apart (scopedW turn))
         where
           -- a long request, let in by a slot or by a turn
           within ::
@@ -1852,7 +1859,7 @@ eventsOpenWith config feeds r =
         watch <- newTVarIO everything
         let run [] = return (Right (start, watch))
             run (cmd : rest) =
-              command own.net (chainRead own.db).maxGap (watching config) watch cmd >>= \case
+              command own.net (chainRead own.db).maxGap (apart . watching config) watch cmd >>= \case
                 Left why -> return (Left (UserError why))
                 Right () -> run rest
         run cmds
