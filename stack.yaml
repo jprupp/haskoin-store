@@ -26,7 +26,7 @@ extra-deps:
   # master that no release on Hackage has yet (some under the version number
   # of the release). Each is a commit of its master, except: haskoin-core,
   # haskoin-client and rocksdb-query are on their branches own-serial,
-  # bytewise on first-release (until it is on Hackage), sediment on store and rocksdb-haskell
+  # bytewise on first-release (until it is on Hackage), sediment on fast-reads, warpy on fast-split and rocksdb-haskell
   # on perf-loop. At the release of each, replace its entry with the version
   # on Hackage (as `nqe-0.7.2`), and its git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
@@ -38,13 +38,13 @@ extra-deps:
   - git: https://github.com/jprupp/bytewise
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
-  # store until it is on Hackage; flake.nix names the same commit.
+  # fast-reads until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
-    commit: 50ad5c1d005eaf5bb0ee9e8c42f4736f7a5a3d99
+    commit: 11cf6c195d3a06a83313b363574ad51c961f29bb
   - git: https://github.com/jprupp/rocksdb-haskell
     commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
   - git: https://github.com/jprupp/warpy
-    commit: 90616846695bda9c532151e90fa6045dba3d91ca
+    commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
   - git: https://github.com/jprupp/warpy-server
     commit: d3b8aa3ed58461750cfc57679c4601a8900829ef
   - git: https://github.com/jprupp/nqe

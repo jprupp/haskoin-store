@@ -40,9 +40,9 @@
       flake = false;
     };
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
-    # store until it is on Hackage; stack.yaml names the same commit.
+    # fast-reads until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/50ad5c1d005eaf5bb0ee9e8c42f4736f7a5a3d99";
+      url = "github:jprupp/sediment/11cf6c195d3a06a83313b363574ad51c961f29bb";
       flake = false;
     };
     rocksdb-haskell = {
@@ -50,7 +50,7 @@
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/90616846695bda9c532151e90fa6045dba3d91ca";
+      url = "github:jprupp/warpy/589c7d4ef5097d0f170206455e3cf9a5d1518274";
       flake = false;
     };
     warpy-server = {
