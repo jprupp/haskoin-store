@@ -27,13 +27,15 @@
 --   do, and refuses another folder on its database;
 -- * the follower of a new database does what was put off to after the start
 --   once: not while its node refuses its calls, and at the end of its first
---   walk, before the store is said to be in sync.
+--   walk, before the store is said to be in sync;
+-- * a whole store collects its heap three times once it has caught up with
+--   its node ("Haskoin.Store.Heap").
 module Haskoin.Store.SharedNodeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVarIO)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
@@ -50,6 +52,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
+import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin
   ( BlockHash,
     BlockHeader,
@@ -113,7 +116,9 @@ import Haskoin.Store.Services
     Secret (..),
     Valkey (..),
     backend,
+    inProcessOfItsOwn,
     nodeOfRunning,
+    requireHeapStats,
     withNodeProcess,
     withSecret,
     withValkey,
@@ -163,6 +168,12 @@ spec = do
   describe "What the follower puts off to after the start, on Bitcoin Core" $
     it "is done once, after the first walk that the node lets end, and before the store is in sync" $
       settles BitcoinCore
+  describe "The heap of a store that has started, on Bitcoin Core" $
+    -- a process of its own, for its count of collections, in which only
+    -- those asked for are major: none when idle (-I0), and an allocation
+    -- area larger than what the start allocates
+    inProcessOfItsOwn [("GHCRTS", "-I0 -A64m")] "is collected three times once the store has its node's best block" $
+      collects BitcoinCore
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -659,7 +670,8 @@ settles kind = withChain "shared-settles" kind [] $ \chain dir blocks -> do
       -- the walk that a wake asks for ends in sync
       walked follower n = do
         atomically (followerWakeSTM follower)
-        holdsWithin 60 (((>= n) . length . filter (== InSync)) <$> heard) `shouldReturn` True
+        timeout 60000000 (atomically (readTVar told >>= check . (>= n) . length . filter (== InSync)))
+          `shouldReturn` Just ()
   showingLog logged $
     connectDB (storeConfig net logger (dir </> "store") chain.redisUrl node) files $ \db -> withPublisher $ \pub -> do
       shared <- startShared net files db
@@ -689,6 +701,26 @@ settles kind = withChain "shared-settles" kind [] $ \chain dir blocks -> do
         heard `shouldReturn` [AfterStart, InSync, InSync]
         best <- bestOf node
         Q.getBestBlock db `shouldReturn` Just best
+
+-- | A whole store, as its program runs it, but for the web server.
+collects :: NodeKind -> IO ()
+collects kind = withChain "shared-collects" kind [] $ \chain dir blocks -> do
+  requireHeapStats
+  let node = chain.node
+      majors = (.major_gcs) <$> getRTSStats
+  ensureWallet node
+  SomeNetwork net <- pure (nodeNetwork kind)
+  void (generateTo node 3 =<< getNewAddress node)
+  (logger, logged) <- keeping
+  let cfg = (storeConfig net logger (dir </> "store") chain.redisUrl node) {follow = Just (followReading blocks node)}
+  atFirst <- majors
+  showingLog logged $ withStore cfg $ \store -> do
+    waitBest store =<< bestOf node
+    -- the collections come after the best block is written, and nothing
+    -- but the count tells of them
+    void (holdsWithin 30 ((>= atFirst + 3) <$> majors))
+    atLast <- majors
+    atLast - atFirst `shouldBe` 3
 
 -------------------------------------------------------------------------------
 -- Helpers
