@@ -234,6 +234,7 @@ import Haskoin.Store.Database.Query.Pooled
     joinFrom,
     joinSource,
     pooledRead,
+    rowsInHand,
     withCoinJoin,
     withJoin,
   )
@@ -1638,6 +1639,7 @@ fleetQuery m pin r pool = do
                 w <- wallet T.Funded xs as
                 coinPagesOf
                   r
+                  rowsInHand
                   from
                   (fromIntegral limits.offset)
                   (fromIntegral limits.limit)
@@ -1651,7 +1653,7 @@ fleetQuery m pin r pool = do
               Nothing -> return []
               Just (from, _) -> do
                 w <- wallet T.Funded xs as
-                coinsPast r from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
+                coinsPast r rowsInHand from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
       totalsOf x =
         HashMap.lookup x <$> readIORef kept >>= \case
           Just t -> return t
@@ -2123,16 +2125,16 @@ walletRead m pin r pool p xs loose0 = do
       coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter
-          (\c -> c.chain || not (null c.made))
+          (\c -> c.chain /= Just 0 || not (null c.made))
           ( map
               coinOf
-              ( [ (a, o, maybe False ((> 0) . (.utxo)) (HashMap.lookup a chainBals), s)
+              ( [ (a, o, Just (maybe 0 (.utxo) (HashMap.lookup a chainBals)), s)
                 | ((a, o), s) <- zip pooled sums
                 ]
                   -- past the cuts, the chain's balance is not at hand: its
                   -- outputs are read, rare as these addresses are
-                  <> [(a, o, True, s) | (a, o, _, s) <- concat byKey]
-                  <> [ (a, Loose, b.utxo > 0, fromMaybe (Nothing, []) (HashMap.lookup a found))
+                  <> [(a, o, Nothing, s) | (a, o, _, s) <- concat byKey]
+                  <> [ (a, Loose, Just b.utxo, fromMaybe (Nothing, []) (HashMap.lookup a found))
                      | (a, b) <- zip loose looseBals
                      ]
               )
@@ -2141,7 +2143,7 @@ walletRead m pin r pool p xs loose0 = do
                        origin = OfKey ki pg.chain i,
                        made = [],
                        spentByPool = [],
-                       chain = True,
+                       chain = Just s.balance.utxo,
                        newest = (.number) <$> listToMaybe s.entries
                      }
                  | (ki, k) <- zip [0 ..] keyReads,

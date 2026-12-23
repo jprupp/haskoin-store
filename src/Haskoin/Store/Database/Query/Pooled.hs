@@ -55,6 +55,8 @@ module Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     coinsPast,
     coinPagesOf,
+    rowsInHand,
+    inHand,
     joinSource,
     holdsTokens,
     tokenBalance,
@@ -130,6 +132,7 @@ import Haskoin.Store.Common
     blockTxPieces,
     conduitPages,
     deOffset,
+    listPages,
     mergeDescBounded,
     mergeDescGroups,
     onePage,
@@ -1104,18 +1107,27 @@ groupRefs r gs = do
 -- | A member of the join of unspent outputs: an address, where it comes
 -- from, the outputs that the pool pays to it and does not spend, newest
 -- first ('unspentKey'), the outputs of the chain at it that the pool
--- spends, whether it has unspent outputs in the chain, and the number of
--- its newest transaction in the chain if it is known (the head of its
--- page): no output of the chain at it is newer.
+-- spends, how many unspent outputs it has in the chain ('Nothing' where
+-- its balance was not read, so it may have some), and the number of its
+-- newest transaction in the chain if it is known (the head of its page): no
+-- output of the chain at it is newer.
 data CoinPart (n :: Net) = CoinPart
   { address :: !(Address n),
     origin :: !Origin,
     made :: ![Unspent n],
     spentByPool :: ![OutPoint],
-    chain :: !Bool,
+    chain :: !(Maybe Word64),
     newest :: !(Maybe Word64)
   }
   deriving (Eq, Show)
+
+-- | Whether the outputs of the chain at a member are to be read.
+inChainToo :: CoinPart n -> Bool
+inChainToo p = p.chain /= Just 0
+
+-- | Whether the outputs of a member are those of the chain at it.
+untouched :: CoinPart n -> Bool
+untouched p = inChainToo p && null p.made && null p.spentByPool
 
 -- | The unspent outputs of a set of members, newest first ('unspentKey'),
 -- each with where its address comes from, from where a page starts, given
@@ -1134,24 +1146,86 @@ withCoinJoin ::
   IO a
 withCoinJoin r from parts = withCoinJoinPast r from 0 parts
 
+-- | How many rows of the chain the answer to one request reads in hand
+-- ('coinsInHand'). An output in hand takes about 40 words: 20 of its own, 6
+-- with its origin and its place in the order, 9 of the lists that it goes
+-- through while they are put in order, and some to spare; and its row takes
+-- about 180 bytes until it is decoded. So a request holds at most 8 MB of
+-- both, about what the join holds for 250 open members: a buffer of 16 KB
+-- for each of the two layers of the chain's files.
+rowsInHand :: Int
+rowsInHand = 16384
+
+-- | Whether the outputs of these members, so many from the start of the
+-- page ('Nothing' for all), are read in hand: if that reads no more rows
+-- than the bound, nor much more than the join does. The join of a page
+-- that ends reads 32 rows of each member that it opens, and leaves closed
+-- the members that the page does not come down to.
+inHand :: Int -> Maybe Int -> [CoinPart n] -> Bool
+inHand bound want parts = case mapM (\p -> rowsOf p . fromIntegral <$> p.chain) open of
+  Nothing -> False
+  Just rows -> sum rows <= maybe bound (min bound . max (32 * length open)) want && maybe True (closed <=) want
+  where
+    open = filter inChainToo parts
+    rowsOf p has = maybe has (min has . rowsPast p) want
+    closed = length [() | p <- open, null p.made, Just _ <- [p.newest]]
+
+-- | How many rows of the chain at a member hold its first outputs, so many.
+rowsPast :: CoinPart n -> Int -> Int
+rowsPast p n = n + length p.spentByPool
+
+-- | The outputs of @withCoinJoinPast@, at most so many, as a list: the
+-- outputs of the pool, then those of the chain at all the members, read at
+-- once and put in order once ('Haskoin.Store.Database.Query.unspentsTogether').
+coinsInHand :: (KnownNetwork n) => DatabaseReader n -> From -> Int -> Maybe Int -> [CoinPart n] -> IO [(Origin, Unspent n)]
+coinsInHand r from skip want parts = do
+  chained <- Q.unspentsTogether r (inChain from) [(p.address, maybe maxBound (rowsPast p) want, kept p) | p <- parts, inChainToo p]
+  return (drop skip (maybe id take want (pooled <> chained)))
+  where
+    pooled = sortOn (Down . unspentKey . snd) [(p.origin, u) | p <- parts, u <- p.made, startsAt from u]
+    kept p
+      | null p.spentByPool = Just . (p.origin,)
+      | otherwise =
+          let spent = HashSet.fromList p.spentByPool
+           in \u -> if HashSet.member u.outpoint spent then Nothing else Just (p.origin, u)
+
+-- | How many outputs a page takes from where it starts, with those that it
+-- skips: 'Nothing' for no limit.
+wanted :: Int -> Int -> Maybe Int
+wanted skip most = if most <= 0 then Nothing else Just (skip + most)
+
+-- | Whether an output of the pool is at or after the start of a page.
+startsAt :: From -> Unspent n -> Bool
+startsAt from u = case from of
+  Top -> True
+  InMempool t h -> unspentKey u <= (MemRef t, Down (encodeSmall (OutPoint h 0)))
+  InChain _ -> False
+
 -- | The outputs of @withCoinJoinPast@, at most so many (none for no
 -- limit), as a list: for one member in the chain that the pool does not
--- touch, read in one strict loop of its index; any other through the join.
+-- touch, read in one strict loop of its index; for several, in hand if they
+-- are no more rows than the bound given ('inHand'), or else through the
+-- join.
 coinsPast ::
   (KnownNetwork n) =>
   DatabaseReader n ->
+  Int ->
   From ->
   Int ->
   Int ->
   [CoinPart n] ->
   IO [(Origin, Unspent n)]
-coinsPast r from skip most parts = case parts of
+coinsPast r bound from skip most parts = case parts of
   [p]
-    | p.chain && null p.made && null p.spentByPool ->
+    | untouched p ->
         map (p.origin,) <$> Q.unspentsPast r (inChain from) p.address skip most
-  _ ->
-    withCoinJoinPast r from skip parts $ \c ->
-      runConduit (c .| (if most <= 0 then mapC id else takeC most) .| sinkList)
+  _
+    | inHand bound want parts -> coinsInHand r from skip want parts
+    | otherwise ->
+        withCoinJoinPast r from skip parts $ \c ->
+          runConduit (c .| (if most <= 0 then mapC id else takeC most) .| sinkList)
+  where
+    want = wanted skip most
 
 -- | The join of 'withCoinJoin' after so many outputs. A join of one member
 -- in the chain that the pool does not touch passes over them in its index,
@@ -1170,12 +1244,14 @@ withCoinJoinPast r from skip parts action =
 -- | The outputs of @coinSource@ in pages of so many, at most so many (none
 -- for no limit), each made by a function of where its address comes from.
 -- For one member in the chain that the pool does not touch, read page by
--- page from its index ('Haskoin.Store.Database.Query.unspentPages'); any
--- other through the join. The view of the reader must be held while the
--- pages are read.
+-- page from its index ('Haskoin.Store.Database.Query.unspentPages'); for
+-- several, in hand if they are no more rows than the bound given
+-- ('inHand'), or else through the join. The view of the reader must be held
+-- while the pages are read.
 coinPagesOf ::
   (KnownNetwork n) =>
   DatabaseReader n ->
+  Int ->
   From ->
   Int ->
   Int ->
@@ -1183,13 +1259,18 @@ coinPagesOf ::
   [CoinPart n] ->
   (Origin -> Unspent n -> a) ->
   IO (Pages a)
-coinPagesOf r from skip most size parts make = case parts of
+coinPagesOf r bound from skip most size parts make = case parts of
   [p]
-    | p.chain && null p.made && null p.spentByPool ->
+    | untouched p ->
         Q.unspentPages r (inChain from) p.address skip most size (make p.origin)
-  _ -> do
-    source <- coinSource r from skip parts
-    conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return
+  _
+    | inHand bound want parts ->
+        listPages size . map (uncurry make) <$> coinsInHand r from skip want parts
+    | otherwise -> do
+        source <- coinSource r from skip parts
+        conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return
+  where
+    want = wanted skip most
 
 -- | The stream of @withCoinJoinPast@, which reads the members that it
 -- comes to: the view of the reader must be held while the stream is read.
@@ -1202,7 +1283,7 @@ coinSource ::
   IO (ConduitT () (Origin, Unspent n) IO ())
 coinSource r from skip parts = case parts of
   [p]
-    | p.chain && null p.made && null p.spentByPool ->
+    | untouched p ->
         return (chainUnspentsPastC r from p.address skip .| mapC (p.origin,))
   _ -> do
     bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
@@ -1214,16 +1295,12 @@ coinSource r from skip parts = case parts of
       Just n | null p.made -> (\b -> Just (b, Down BS.empty)) <$> Q.placeOf places n
       _ -> return Nothing
     stream p = do
-      yieldMany [(p.origin, u) | u <- p.made, fresh u]
-      when p.chain $ do
+      yieldMany [(p.origin, u) | u <- p.made, startsAt from u]
+      when (inChainToo p) $ do
         let spent = HashSet.fromList p.spentByPool
         chainUnspentsC r from p.address
           .| filterC (\u -> not (HashSet.member u.outpoint spent))
           .| mapC (p.origin,)
-    fresh u = case from of
-      Top -> True
-      InMempool t h -> unspentKey u <= (MemRef t, Down (encodeSmall (OutPoint h 0)))
-      InChain _ -> False
 
 -------------------------------------------------------------------------------
 -- Tokens
