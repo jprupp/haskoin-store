@@ -45,6 +45,7 @@ The shared words (store, node, the chain, the tip) are in [README.md](README.md)
 | The id of each transaction | the `ids` table, 32 bytes for each transaction |
 | The node's folder: its `blocks` folder and its block index, as absolute paths | the tag `block-mode` of the database's manifest |
 | The first block file that the node may still write in | the tag `left-for-good` of the manifest |
+| The places of the blocks that the node wrote again elsewhere after a crash | the tag `mended-places` of the manifest |
 | Every index of the chain | the database ([architecture.md](architecture.md), "The database") |
 
 The database holds no transaction: its bytes, and the coins it spends, are read in these files

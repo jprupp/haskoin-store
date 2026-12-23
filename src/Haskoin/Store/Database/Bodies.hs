@@ -24,7 +24,8 @@
 -- only if they hash to its id, and its coins only if they decode to as
 -- many coins as it has inputs. Otherwise the store asks where the block is
 -- now (@relocate@ of the reader), reads there, and keeps the new places in
--- memory ('Haskoin.Store.Database.BlockIndex.noteMoved'). A transaction
+-- memory ('Haskoin.Store.Database.BlockIndex.noteMoved'), until the check
+-- of the chain that this wakes keeps them in the folder. A transaction
 -- that the files no longer hold throws t'BodyMissing': the folder says
 -- that it is in the chain, and an answer without it would be wrong.
 --

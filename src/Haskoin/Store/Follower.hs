@@ -179,7 +179,7 @@ import Haskoin.Store.BlockStore.Import
   )
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getLeftForGood, noteMoved, setLeftForGood)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, movesKept, noteChecked, noteMended, raiseLeftForGood)
 import Haskoin.Store.Database.Logic (TakeBackFailure (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -403,7 +403,7 @@ followerUnlinkedSTM self = writeTVar self.recheck True
 -- ('Haskoin.Store.Database.Reader.relocate'): the block read and checked
 -- where the watch finds it, or 'Nothing' if the files do not hold it, or
 -- the watch failed. It wakes the follower to check its chain at once,
--- which writes the new places, so that the next read finds them; the
+-- which keeps the new places in the folder; the
 -- reader does not wait for that.
 --
 -- The node is asked first whether it has the block on its best chain:
@@ -595,14 +595,11 @@ prepareFiles self = do
 -- | The first block file that may not be left for good, set in the
 -- database when the watch moved it up (the next fold writes it): the next start of the store walks
 -- the files from it, and checks only the blocks that may be above it
--- ('Haskoin.Store.Manager.Files.startShared', 'checkChain').
+-- ('Haskoin.Store.Manager.Files.startShared', 'checkChain'). It runs after
+-- the check, on the thread that imports, so each step that carries the new
+-- file carries what the check mended too.
 recordLeftForGood :: Follower n -> Shared n -> IO ()
-recordLeftForGood self shared = do
-  now <- leftForGoodNow shared
-  recorded <- getLeftForGood db
-  when (maybe True (< now) recorded) (setLeftForGood db now)
-  where
-    db = self.importer.config.db
+recordLeftForGood self shared = leftForGoodNow shared >>= raiseLeftForGood self.importer.config.db
 
 -- | The places recorded for each block of the store's chain, against where the
 -- node's files hold it now. The watch holds no answer for a block that a
@@ -610,9 +607,10 @@ recordLeftForGood self shared = do
 -- node, so this also gives each its answer of this instance, which a
 -- later flush of the node makes durable.
 --
--- * Where the files hold it, nothing changes.
+-- * Where the files hold it, nothing changes. A place that only a read had
+--   noted is kept in the folder from now on.
 -- * Somewhere else, the block is read at its new place, and that
---   place is noted in memory over the old one, with a warning: after the node starts
+--   place is kept in the folder over the old one, with a warning: after the node starts
 --   again, it writes again the blocks that it had not flushed, at other
 --   places. The block's transactions do not change: what the database
 --   holds of them is within the block, not of a file.
@@ -666,6 +664,12 @@ checkChain self shared = do
     took <- (`diffUTCTime` started) <$> getCurrentTime
     say self LevelInfo . T.pack . unwords $
       ["Checked where the node's files hold the", show total, "blocks in", show took]
+  kept <- movesKept db
+  when (first && not kept) $
+    say self LevelWarn . T.pack . unwords $
+      [ "More blocks moved in the node's files than the database keeps the new places of.",
+        "The next start of the store reads the node's files again from the first of them."
+      ]
   markChecked shared since
   where
     db = self.importer.config.db
@@ -677,7 +681,7 @@ checkChain self shared = do
         Just h -> do
           recorded <- getBlockFileVal db h
           checkRecorded shared since h recorded >>= \case
-            Holds -> return ()
+            Holds -> mapM_ (noteChecked db h) recorded
             Unrecorded located -> mend h height located $ \placed ->
               say self LevelInfo . T.pack . unwords $
                 [ "Block",
@@ -710,7 +714,7 @@ checkChain self shared = do
         Right _ -> return ()
         Left what -> throwIO (FilesBroken h height (describeFetched h (OtherBytes located.block what)))
       let val = BlockFileVal {block = located.block, undo = located.undo}
-      noteMoved db h val
+      noteMended db h val
       tell (describePlaces located.block located.undo)
 
 -- | What a check of the store's chain looks at: the store's tip, the

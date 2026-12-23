@@ -17,10 +17,17 @@
 -- block record and of its undo record in the node's files
 -- (the type t'Haskoin.Store.Database.Records.BlockRecord'). When the node wrote a
 -- block somewhere else after a crash (@docs\/shared-files.md@), the store
--- finds it there, with @relocate@ of t'DatabaseReader', and keeps the new places in
--- memory only ('movePlaces'): the folder's own record stays as it was. A
--- block that this process took back keeps its places in memory too, so that
--- its bytes are still served.
+-- finds it there. The folder's own record stays as it was, and the new
+-- places are kept beside it:
+--
+-- * The check of the chain keeps them in a tag of the folder ('noteMended',
+--   'noteChecked'), so that a restart has them: the next start walks no
+--   file left for good, and trusts the places in those.
+-- * A read, which asks @relocate@ of t'DatabaseReader', keeps them in
+--   memory only ('noteMoved'), and wakes the check, which mends them.
+--
+-- A block that this process took back keeps its places in memory too, so
+-- that its bytes are still served.
 --
 -- = Tags
 --
@@ -35,6 +42,9 @@ module Haskoin.Store.Database.BlockIndex
     getRawBlock,
     holdsBlock,
     noteMoved,
+    noteMended,
+    noteChecked,
+    movesKept,
 
     -- * The folder of the node's files
     ModeChanged (..),
@@ -43,6 +53,7 @@ module Haskoin.Store.Database.BlockIndex
     -- * Files left for good
     getLeftForGood,
     setLeftForGood,
+    raiseLeftForGood,
 
     -- * The folder of a reader
     readerFolder,
@@ -51,7 +62,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (mfilter)
+import Control.Monad (mfilter, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
@@ -64,7 +75,17 @@ import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock, recordAt)
-import Haskoin.Store.Database.Folder (Folder, Held (..), movePlaces, movedPlaces, ownTag, setTag)
+import Haskoin.Store.Database.Folder
+  ( Folder,
+    Held (..),
+    mendNoted,
+    mendPlaces,
+    mendedOver,
+    movePlaces,
+    movedPlaces,
+    ownTag,
+    setTag,
+  )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
@@ -80,8 +101,8 @@ readerFolder r = case r.db of
   Fixed held -> held.folder
 
 -- | Where the node's files hold a block of the main chain, or one that
--- this process took back: where the process found it last if it moved
--- ('noteMoved'), else where the folder recorded it. 'Nothing' for any
+-- this process took back: where it was found last if it moved
+-- ('noteMoved', 'noteMended'), else where the folder recorded it. 'Nothing' for any
 -- other block.
 getBlockFileVal :: DatabaseReader n -> BlockHash -> IO (Maybe BlockFileVal)
 getBlockFileVal r h =
@@ -98,10 +119,22 @@ recordedPlaces c h = ofMain <|> ((.places) <$> leftBlock c h)
       b <- recordAt c =<< Blocks.heightOf c.blocks h
       if b.hash == h then Just BlockFileVal {block = b.block, undo = b.undo} else Nothing
 
--- | Note where the node's files hold a block now, after the store found it
--- there: kept in memory only, for the life of the process.
+-- | Note where a read found a block in the node's files: kept in memory
+-- only. That is enough. The files left for good do not rise after a start
+-- of the node until a check of the chain has passed, and the check mends
+-- every place that it finds different ('noteMended', 'noteChecked').
 noteMoved :: DatabaseReader n -> BlockHash -> BlockFileVal -> IO ()
 noteMoved r = movePlaces (readerFolder r)
+
+-- | Note where the check of the chain found a block that moved: kept in
+-- the folder, from the next step on.
+noteMended :: DatabaseReader n -> BlockHash -> BlockFileVal -> IO ()
+noteMended r = mendPlaces (readerFolder r)
+
+-- | Tell that the check of the chain found a block at these places, those
+-- of 'getBlockFileVal': if only a read had noted them, they are mended.
+noteChecked :: DatabaseReader n -> BlockHash -> BlockFileVal -> IO ()
+noteChecked r = mendNoted (readerFolder r)
 
 -- | The bytes of a block ('getBlockFileVal') in the node's block files, read
 -- at its places, or where the node's files hold it now if those bytes are
@@ -193,6 +226,19 @@ getLeftForGood r = do
 -- a tag of every step from now on.
 setLeftForGood :: DatabaseReader n -> Int -> IO ()
 setLeftForGood r n = setTag (readerFolder r) leftForGoodTag (B8.pack (show n))
+
+-- | Whether the folder had room for every block that the check mended.
+movesKept :: DatabaseReader n -> IO Bool
+movesKept r = not <$> mendedOver (readerFolder r)
+
+-- | Raise the first block file that may not be left for good to the one
+-- given, that of the watch, after a check of the chain. It stays as it is
+-- while a mended block found no room in the folder ('movesKept').
+raiseLeftForGood :: DatabaseReader n -> Int -> IO ()
+raiseLeftForGood r now = do
+  recorded <- getLeftForGood r
+  kept <- movesKept r
+  when (kept && maybe True (< now) recorded) (setLeftForGood r now)
 
 -- | Bytes as hex, two lower-case digits a byte: how the tag of the block
 -- mode holds its bytes, as the bootstrap writes it.
