@@ -576,9 +576,11 @@ awaitDown :: NodeLink n -> STM ()
 awaitDown link = readTVar link.rpcUp >>= check . not
 
 -- | A request of @\/health@ asks for a probe: the answer of @\/health@ does
--- not wait for it, and reads the state of the link as it is now.
+-- not wait for it, and reads the state of the link as it is now. A probe
+-- that is asked for already starts after this call, so it is written only
+-- when none is.
 nodeAsked :: NodeLink n -> IO ()
-nodeAsked link = atomically (writeTVar link.asked True)
+nodeAsked link = readTVarIO link.asked >>= \already -> unless already (atomically (writeTVar link.asked True))
 
 -- | Make the probes that @\/health@ asks for, forever, each a call of
 -- @getblockchaininfo@ within 'rpcServerTimeout', and give what the node
