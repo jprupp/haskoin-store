@@ -134,7 +134,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Held (..))
+import Haskoin.Store.Database.Folder qualified as Folder
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( From (..),
@@ -2086,7 +2086,7 @@ joinAloneTest bed = do
               find name key
                 | name == addressesName = fail "A balance was read"
                 | otherwise = view.find name key
-              alone = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view {find}}}}
+              alone = fixed {NR.db = NR.Fixed held {Folder.chain = held.chain {C.view = view {find}}}}
           q <- fleetQuery bed.a pin alone pool
           forM_ loose $ \a -> do
             want <- (pooledRead r pool).getAddressTxs a defaultLimits
