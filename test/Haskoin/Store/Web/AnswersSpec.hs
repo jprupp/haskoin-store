@@ -16,6 +16,9 @@
 -- store reads (an index, a cache, a page size) that must leave its
 -- answers as they are is held to it.
 --
+-- What the answers do not show is counted: the memory that the compression
+-- of a short one takes.
+--
 -- Nothing here comes from the clock or from chance: the keys come from
 -- fixed seeds, the blocks have fixed times, and the transactions of the
 -- pool are put with fixed first-seen times.
@@ -24,10 +27,12 @@ module Haskoin.Store.Web.AnswersSpec (spec) where
 import Codec.Compression.GZip qualified as GZip
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Exception (evaluate)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (putBE, runPut)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -35,7 +40,7 @@ import Data.Int (Int64)
 import Data.List (sort, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -64,7 +69,7 @@ import Haskoin
     txHashToHex,
     xPubExport,
   )
-import Haskoin.Store (HealthReads (..), Store (..), runWebSocket)
+import Haskoin.Store (HealthReads (..), Store (..), WebConfig, runWebSocket, serveWeb)
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Common (sortTxs)
@@ -91,6 +96,8 @@ import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
+import Network.Wai (Request (..), defaultRequest, responseToStream)
+import Network.Wai.Internal (ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -99,6 +106,7 @@ import System.Directory
     removePathForcibly,
   )
 import System.Environment (lookupEnv)
+import System.Mem (getAllocationCounter)
 import Test.Hspec
 import Text.Read (readMaybe)
 
@@ -115,6 +123,7 @@ spec =
   describe "the answers of the web server to address and key requests" . sequential . aroundAll withRedis $ do
     it "are, byte for byte, the stored answers" (`withBed` answersTest)
     it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
+    it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
 
 --------------------------------------------------------------------------------
 -- The world
@@ -379,6 +388,16 @@ buildWorld bed = do
     offerAt bed t tx
   settle bed
   return w
+
+-- | The chain of the bed as it is, whose coins are the bank.
+newWorld :: Bed 'BtcRegTest -> IO World
+newWorld bed = do
+  start <- coins bed
+  bank <- newIORef [Coin u.outpoint u.value.get | u <- start]
+  stock <- newIORef Map.empty
+  tags <- newIORef Map.empty
+  blocks <- newIORef Map.empty
+  return World {bed, bank, stock, tags, blocks}
 
 --------------------------------------------------------------------------------
 -- The requests
@@ -959,9 +978,12 @@ manyTransactions =
 headRequests :: [(ByteString, ByteString, Text)]
 headRequests =
   [ (method, coding, path)
-  | path <- manyBalances <> manyTransactions <> ["/address/balances?addresses={L3}"],
+  | path <- manyBalances <> manyTransactions <> ["/address/balances?addresses={L3}", noneOfMany],
     (method, coding) <- [("GET", ""), ("GET", "gzip"), ("GET", "zstd"), ("HEAD", ""), ("HEAD", "gzip")]
   ]
+  where
+    -- many ids and an answer too short to be compressed
+    noneOfMany = "/transactions?txids=" <> T.intercalate "," [T.replicate 32 ("a" <> tshow i) | i <- [0 .. 7 :: Int]]
 
 -- | The head of an answer in a line, after the request: its status and its
 -- headers in their order, without the date.
@@ -1081,6 +1103,45 @@ answersTest bed = do
                   old <- BL.readFile (bodyFile i)
                   return [name <> ": the body differs, " <> describeDiff old a.body | old /= a.body]
 
+-- | The bytes that the web server allocates to answer with one transaction,
+-- plain and with each coding. A body in hand is compressed in room of about
+-- its own length, and a stream in room for a stream of any length, 132 kB
+-- with zstd ("Warpy.Compression"): 64 KiB is between the two.
+compressionTest :: Bed 'BtcRegTest -> IO ()
+compressionTest bed = do
+  w <- newWorld bed
+  tx <- mkTx w ["bank"] [(L i, 10000) | i <- [0 .. 3]]
+  mineAt w (stamp 1 3600) [tx]
+  withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
+    let txids = T.encodeUtf8 (txHashToHex (txHash tx))
+        allocated coding = do
+          start <- getAllocationCounter
+          forM_ [1 .. answers] $ \_ -> app (asking coding) (drained coding)
+          end <- getAllocationCounter
+          return (fromIntegral (start - end) `div` answers)
+        asking coding =
+          defaultRequest
+            { rawPathInfo = "/transactions",
+              pathInfo = ["transactions"],
+              rawQueryString = "?txids=" <> txids,
+              queryString = [("txids", Just txids)],
+              requestHeaders = [("Accept-Encoding", coding)]
+            }
+    -- the first answers fill what the store keeps
+    forM_ ["", "gzip", "zstd"] allocated
+    plain <- allocated ""
+    forM_ ["gzip", "zstd"] $ \coding -> do
+      compressed <- allocated coding
+      (coding, compressed - plain) `shouldSatisfy` ((< 65536) . snd)
+  where
+    answers = 20 :: Int
+    drained coding response = do
+      let (status, headers, withBody) = responseToStream response
+      status `shouldBe` HTTP.status200
+      fromMaybe "" (lookup "Content-Encoding" headers) `shouldBe` coding
+      withBody $ \body -> body (void . evaluate . BL.length . toLazyByteString) (return ())
+      return ResponseReceived
+
 -- | Where two bodies differ, and what they have there.
 describeDiff :: BL.ByteString -> BL.ByteString -> Text
 describeDiff old new =
@@ -1156,21 +1217,29 @@ withBedWebWith ::
   Bed 'BtcRegTest ->
   (Server -> IO a) ->
   IO a
-withBedWebWith change bed go = withTestLog $ \logger _ -> do
-  heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
-  withPublisher $ \pub -> do
-    let store =
-          Store
-            { db = bed.db,
-              fleet = Just bed.a,
-              events = pub,
-              pub = pub,
-              net = bed.net,
-              nodeHealth = wellNode heard,
-              mirror = Nothing
-            }
+withBedWebWith change bed go =
+  withBedConfig bed $ \config ->
     listening $ \(sock, server) ->
-      withAsync (runWebSocket (change (webConfig logger store)) sock) $ \a -> link a >> go server
+      withAsync (runWebSocket (change config) sock) $ \a -> link a >> go server
+
+-- | The configuration of the web server of 'withBedWeb'.
+withBedConfig :: Bed 'BtcRegTest -> (WebConfig 'BtcRegTest -> IO a) -> IO a
+withBedConfig bed go = withTestLog $ \logger _ -> do
+  heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
+  withPublisher $ \pub ->
+    do
+        let store =
+              Store
+                { db = bed.db,
+                  fleet = Just bed.a,
+                  events = pub,
+                  pub = pub,
+                  net = bed.net,
+                  nodeHealth = wellNode heard,
+                  mirror = Nothing
+                }
+      go
+      (webConfig logger store)
   where
     wellNode heard =
       HealthReads

@@ -450,7 +450,8 @@ list is read with helpers only when there are cores for them (`shared` in `Hasko
 - **Small chunks come from one queue.** The request's own thread and its helpers each take the next chunk when they
   are done with the last. A helper that starts late takes fewer, and nothing waits for it to start. Each chunk is
   found, read, decoded and encoded by the thread that took it, and the results are put together in the order of the
-  list.
+  list. A list of fewer than eight transactions is not shared, so it is encoded as it is sent, like any other answer
+  that the server has whole: the compressor then makes room for that answer, and not for a stream of any length.
 - **The request's thread yields once** after it made its helpers: a new thread is on the core of the thread that
   made it, and an idle core gets it only when the scheduler runs. A helper yields after each chunk, so that a request
   that waits for its core gets it.

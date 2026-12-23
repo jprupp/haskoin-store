@@ -29,6 +29,7 @@ import Data.ByteString.Builder qualified as Builder
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
+import Data.Maybe (catMaybes)
 import Data.Text qualified as T
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Address (Address)
@@ -53,7 +54,7 @@ import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
-import Warpy (Stream, streamEncoded)
+import Warpy (Stream, streamEncoded, streamOf)
 import Warpy.Json (Json (encode))
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
@@ -63,9 +64,14 @@ handleTx st p (GetTx txid) =
     C.getTransaction p.query txid >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/transactions?txids=…@: several transactions. The
--- client names them, so they are all read before the answer begins. Each is
--- encoded where it is read, on the cores that are free
+-- client names them, so they are all read before the answer begins. Each of
+-- a list that is shared between cores is encoded where it is read
 -- ('getTransactionsWith').
+--
+-- A list too short to be shared goes out as one body. Encoded as it is
+-- read it would go out as a stream ('encodedList'), and the compressor
+-- makes room for a stream of any length, 132 kB with zstd, for an answer
+-- of one or two ("Warpy.Compression").
 handleTxs ::
   (KnownNetwork n) =>
   WebState n ->
@@ -74,7 +80,11 @@ handleTxs ::
   IO (Stream (Transaction n))
 handleTxs st p (GetTxs txids) = do
   checkNamed st "txids" (length txids)
-  encodedList <$> p.query.getTransactionsWith (strictBytes . fromEncoding . transactionJson.encode) (nubOrd txids)
+  if length ids < fewestShared
+    then streamOf . catMaybes <$> C.getTransactions p.query ids
+    else encodedList <$> p.query.getTransactionsWith (strictBytes . fromEncoding . transactionJson.encode) ids
+  where
+    ids = nubOrd txids
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::

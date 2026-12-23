@@ -72,6 +72,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.Codec (decodeSmall)
+import Haskoin.Store.Common (fewestShared)
 import Haskoin.Store.Cores (Grain (..), shared)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
@@ -121,7 +122,7 @@ chainTxData r txs = withChain r $ \c ->
 -- is shared too.
 chainTxsWith :: (KnownNetwork n) => DatabaseReader n -> (TxHash -> TxData n -> IO b) -> [TxHash] -> IO [(TxHash, b)]
 chainTxsWith r finish hs = withChain r $ \c ->
-  concat <$> shared r.fan Grain {least = 8, size = 4} (someTxs c) hs
+  concat <$> shared r.fan Grain {least = fewestShared, size = 4} (someTxs c) hs
   where
     someTxs c ids = do
       txs <- findTxs c ids
