@@ -37,6 +37,10 @@ module Haskoin.Store.Bootstrap.Blocks
   ( BlockFacts (..),
     putFacts,
     blockTables,
+
+    -- * Into a sediment folder
+    BlockArrays (..),
+    blockArrays,
   )
 where
 
@@ -47,13 +51,23 @@ import Data.ByteString qualified as B
 import Data.Bytewise (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet, runPut)
 import Data.Bytewise qualified as S
 import Data.Functor.Identity (runIdentity)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
 import Data.Vector qualified as V
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
+import Haskoin.Store.Database.Records
+  ( BlockRecord (..),
+    blockRecordSize,
+    encodeBlockRecord,
+    encodeTxNumber,
+    txRecordSize,
+    txidKey,
+  )
 import Haskoin.Store.Database.Rocks.TxSlots (closeTxSlots, noPlace, openTxSlots, syncSlots, writeRecords)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
@@ -66,7 +80,7 @@ import Haskoin.Store.Database.Types
   )
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
 import System.FilePath ((</>))
-import System.IO (IOMode (..), SeekMode (..), hFileSize, hSeek, withBinaryFile)
+import System.IO (Handle, IOMode (..), SeekMode (..), hFileSize, hSeek, withBinaryFile)
 
 -- | What the scan learns of a block, for its rows.
 data BlockFacts = BlockFacts
@@ -82,8 +96,10 @@ data BlockFacts = BlockFacts
     fee :: !Word64,
     -- | the ids of its transactions, in its order, 32 bytes each
     txids :: !ByteString,
-    -- | the places of its transactions, 8 bytes each, as their records in
-    -- the file of the slots hold them ("Haskoin.Store.Database.Rocks.TxSlots")
+    -- | the places of its transactions, 12 bytes each: the records of the
+    -- array @txs@ ('Haskoin.Store.Database.Records.TxRecord'), whose first
+    -- 8 bytes are the records of the file of the slots
+    -- ("Haskoin.Store.Database.Rocks.TxSlots")
     places :: !ByteString
   }
   deriving (Eq, Show)
@@ -113,7 +129,7 @@ getFacts = do
   fee <- getBE @Word64
   count <- fromIntegral <$> getBE @Word32
   txids <- getByteString (32 * count)
-  places <- getByteString (8 * count)
+  places <- getByteString (txRecordSize * count)
   pure BlockFacts {hash, height, size, weight, outputs, fee, txids, places}
 
 -- | Where the facts of a block are: the file and the offset of their
@@ -218,7 +234,7 @@ blockTables net options dir slotsPath chain factFiles = bracket (openTxSlots slo
     -- its id, as they come in the facts
     records genesis f =
       B.concat
-        [ (if genesis then noPlaceBytes else B.take 8 (B.drop (8 * i) f.places)) <> B.take 32 (B.drop (32 * i) f.txids)
+        [ (if genesis then noPlaceBytes else B.take 8 (B.drop (txRecordSize * i) f.places)) <> B.take 32 (B.drop (32 * i) f.txids)
         | i <- [0 .. B.length f.txids `div` 32 - 1]
         ]
     noPlaceBytes = runPut (putBE (fst noPlace) >> putBE (snd noPlace))
@@ -242,3 +258,100 @@ indexFile (number, path) =
               (size, hash) <- either fail pure (runGet ((,) <$> getBE @Word32 <*> S.get) header)
               go (offset + 4 + fromIntegral size) (Found hash number offset : acc)
     go 0 []
+
+-- | The files of a sediment folder that the blocks fill: the arrays
+-- @blocks@, @txs@ and @ids@ ("Haskoin.Store.Database.Schema"), and a file
+-- of the records of the index @txids@ (key, then payload) that
+-- @Sediment.Build.addIndex@ takes.
+data BlockArrays = BlockArrays
+  { blocks :: !FilePath,
+    txs :: !FilePath,
+    ids :: !FilePath,
+    txids :: !FilePath
+  }
+
+-- | Writes the arrays of the blocks and the records of @txids@ from the
+-- facts of the chain, in any order: each record at the place of its
+-- number, as 'Haskoin.Store.Database.Step.blockStep' appends it. The
+-- genesis block has its places in the node's files, as a step of it
+-- has. Takes the number of the first output of each height, then the
+-- count of outputs. Throws t'TableError' for facts of a block that is not
+-- the chain's, or a block that has none.
+blockArrays :: (KnownNetwork n) => Network n -> BlockArrays -> V.Vector ChainBlock -> VS.Vector Word64 -> [FilePath] -> IO ()
+blockArrays net files chain firstOutputs factFiles = do
+  seen <- newIORef (0 :: Int)
+  withBinaryFile files.blocks ReadWriteMode $ \blocks ->
+    withBinaryFile files.txs ReadWriteMode $ \txs ->
+      withBinaryFile files.ids ReadWriteMode $ \ids ->
+        withBinaryFile files.txids WriteMode $ \txids ->
+          forM_ factFiles $ \path -> do
+            bytes <- B.readFile path
+            forM_ (factsIn path bytes) $ \f -> do
+              b <- maybe (throwIO (TableError path "a block of the facts is not in the chain")) pure (chain V.!? fromIntegral f.height)
+              unless (b.block.hash == f.hash) $ throwIO (TableError path "a block of the facts is not that of its height")
+              let h = fromIntegral f.height
+                  first = firsts V.! h
+                  count = B.length f.txids `div` 32
+              unless (B.length f.places == txRecordSize * count && count == b.block.txCount) $
+                throwIO (TableError path "the facts of a block do not have its transactions")
+              putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
+              putAt txs (fromIntegral first * txRecordSize) f.places
+              putAt ids (fromIntegral first * 32) f.txids
+              B.hPut txids . B.concat $
+                [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber (fromIntegral first + fromIntegral i)
+                | i <- [0 .. count - 1]
+                ]
+              modifyIORef' seen (+ 1)
+  done <- readIORef seen
+  unless (done == V.length chain) $
+    throwIO (TableError files.blocks ("facts of " <> show done <> " blocks, for a chain of " <> show (V.length chain)))
+  where
+    works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
+    firsts = V.prescanl' (\n b -> n + fromIntegral b.block.txCount) (0 :: Word64) chain
+    subsidyAt = chainSubsidy net chain
+    putAt :: Handle -> Int -> ByteString -> IO ()
+    putAt h at bytes = hSeek h AbsoluteSeek (fromIntegral at) >> B.hPut h bytes
+    record b f =
+      let h = fromIntegral f.height
+       in BlockRecord
+            { header = b.block.header,
+              hash = b.block.hash,
+              work = works V.! h,
+              size = f.size,
+              weight = f.weight,
+              count = fromIntegral (B.length f.txids `div` 32),
+              first = firsts V.! h,
+              firstOutput = firstOutputs VS.! h,
+              outputCount = fromIntegral (firstOutputs VS.! (h + 1) - firstOutputs VS.! h),
+              outputs = f.outputs,
+              fee = f.fee,
+              subsidy = subsidyAt f.height,
+              block = b.block.place,
+              undo = b.undo
+            }
+
+-- | The facts of the bytes of a file of facts, in their order.
+factsIn :: FilePath -> ByteString -> [BlockFacts]
+factsIn path bytes
+  | B.null bytes = []
+  | B.length bytes < 4 = cut
+  | otherwise =
+      let size = B.foldl' (\a w -> a * 256 + fromIntegral w) (0 :: Int) (B.take 4 bytes)
+          (body, rest) = B.splitAt size (B.drop 4 bytes)
+       in if B.length body < size
+            then cut
+            else either (\e -> error (path <> ": " <> e)) id (runGet getFacts body) : factsIn path rest
+  where
+    cut = error (path <> ": the facts end inside a record")
+
+-- | The subsidy of the block of each height of a chain, with the height at
+-- which Bitcoin Cash switched to one-minute blocks from the times of its
+-- headers.
+chainSubsidy :: (KnownNetwork n) => Network n -> V.Vector ChainBlock -> BlockHeight -> Word64
+chainSubsidy net chain = blockSubsidy net switched
+  where
+    switched
+      | V.null chain = Nothing
+      | otherwise =
+          runIdentity $
+            fasterBlocksHeight net (\h -> pure (chain V.! fromIntegral h).block.header.timestamp) (fromIntegral (V.length chain - 1))

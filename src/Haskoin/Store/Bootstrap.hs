@@ -85,14 +85,22 @@ module Haskoin.Store.Bootstrap
     -- * The build itself
     Build (..),
     build,
+
+    -- * Into a sediment folder
+    Folder (..),
+    addressSeedTag,
+    bootstrapFolder,
+    buildFolder,
   )
 where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (Exception (..), bracket, throwIO)
+import Control.Exception (Exception (..), bracket, onException, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
 import Data.Either (isRight)
 import Data.Foldable (toList)
@@ -102,12 +110,14 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word64)
 import Database.RocksDB (columnFamilies, ingestFilesCF)
 import Database.RocksDB.Query (insertOp, writeBatch)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeight,
+    ChainFamily (..),
     KnownNetwork,
     Net,
     Network,
@@ -118,25 +128,48 @@ import Haskoin
   )
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcConfig, call, getBlockHash, getBlockchainInfo)
 import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader)
-import Haskoin.Store.Bootstrap.Blocks (blockTables)
+import Haskoin.Store.Bootstrap.Blocks (BlockArrays (..), blockArrays, blockTables)
 import Haskoin.Store.Bootstrap.Coins
   ( Extracted (..),
     bucketsFor,
+    coinRecordsOf,
     coinTables,
     extractCoins,
     isBip30Unspendable,
     loadAtOnce,
   )
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
-import Haskoin.Store.Bootstrap.Rows (addressTablesOf, spreadFile, txTables)
+import Haskoin.Store.Bootstrap.Rows
+  ( addressRecordsOf,
+    addressTablesOf,
+    drainKeyBuckets,
+    newKeyBuckets,
+    putKeyed,
+    spreadFile,
+    txTables,
+  )
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
 import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, familyTable, spenderTable)
-import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
+import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps, tokenRecords)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Rocks.BlockIndex (leftForGoodOps, settleBlockMode)
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Database.Rocks.TxSlots (slotsFile)
-import Haskoin.Store.Database.Rocks.Version (checkVersion)
+import Haskoin.Store.Database.Rocks.Version (checkVersion, currentVersion)
+import Haskoin.Store.Database.Schema
+  ( addressesName,
+    blockModeTag,
+    blocksName,
+    coinsName,
+    idsName,
+    leftForGoodTag,
+    spendersName,
+    tokensName,
+    txidsName,
+    txsName,
+    versionTag,
+  )
+import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Types (BestKey (..), BlockMode (..))
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
@@ -167,10 +200,13 @@ import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, spendersFile, unspentFile)
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
+import Sediment.Build (Finish (..), abandon, addIndex, addRun, commit, create, pathOf)
+import Sediment.Schema (StepId (..))
+import Sediment.Seeded (Seed, keyed128, newSeed, seedHex)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
-import System.IO (IOMode (WriteMode), hClose, openBinaryFile)
+import System.IO (IOMode (ReadMode, WriteMode), hClose, hFileSize, openBinaryFile, withBinaryFile)
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
@@ -234,22 +270,12 @@ bootstrap s tell = do
         spanBits = productionSpanBits,
         processors = machine.processors,
         memory = machine.memory,
-        checkCoins = \h at ours -> (>>= agrees h ours) <$> nodeCoinsOf s.rpc at,
+        checkCoins = \h at ours -> (>>= agreesWithNode h ours) <$> nodeCoinsOf s.rpc at,
         tell
       }
     -- The build has let go of its tables and its files: what malloc holds
     -- free goes back to the system before the store follows its node
     <* giveBackFreeMemory
-  where
-    agrees h ours theirs
-      | ours == theirs = Right ()
-      | otherwise =
-          Left $
-            unwords
-              [ "after block " <> show h <> " the block files hold " <> shown ours <> ", and the node says",
-                shown theirs <> ": the files are damaged, or are not those of the node's chain"
-              ]
-    shown (count, amount) = show count <> " coins of " <> show amount <> " satoshis"
 
 -- | What the build is given: what the bootstrap gives it, or a test that
 -- has no node.
@@ -281,15 +307,37 @@ build b = bracket open closeBlockReader (buildWith b)
   where
     open = openNodeReader b.net b.shared.blocks >>= either (failed . displayException) pure
 
--- | The work of @build@, once the node's folder is open.
-buildWith :: forall n. (KnownNetwork n) => Build n -> BlockReader n -> IO Bootstrapped
-buildWith b node = do
+-- | What the scan and the join of a build give the tables.
+data Front (n :: Net) = Front
+  { -- | the tasks that hold a bucket or a block file each, at once
+    atOnce :: !Int,
+    cores :: !Int,
+    memory :: !Int,
+    -- | the buckets of the addresses
+    keyBuckets :: !Int,
+    marker :: !Marker,
+    top :: !BlockHeight,
+    blocks :: !Blocks,
+    -- | the number of the first output and the first transaction of each
+    -- height, then the counts of the chain
+    firstOutputs :: !(VS.Vector Word64),
+    firstTxs :: !(VS.Vector Word64),
+    -- | the chain, with the undo record that the scan settled for a block
+    -- of a doubt
+    chain :: !(V.Vector ChainBlock),
+    endHash :: !BlockHash
+  }
+
+-- | Maps the node's files, scans the chain up to the end into files, and
+-- joins every spend with its output.
+scanFront :: forall n. (KnownNetwork n) => Build n -> BlockReader n -> IO (Front n)
+scanFront b node = do
   when genesisPaysAddress $
     failed "the genesis block of this network pays an address, which the bootstrap does not index"
   removePathForcibly b.buildDir
-  createDirectoryIfMissing True tables
+  createDirectoryIfMissing True (tablesOf b)
   machine <- readMachine b.processors (Just b.memory)
-  let settings = ScanSettings {folders, machine}
+  let settings = ScanSettings {folders = foldersOf b, machine}
       cores = machine.processors
       -- The tasks that hold a bucket or a block file each, at once: the
       -- plan of the scan makes a bucket a share of the memory of one core
@@ -306,19 +354,40 @@ buildWith b node = do
       top = marker.tipHeight
   b.tell "joining every spend with its output"
   _ <- spendersToFiles settings node marker chainMap (\_ -> pure ()) >>= either (failed . describeSpendersFailure) pure
-  blocks <- either failed pure . blocksTable (fromIntegral top + 1) =<< B.readFile (blocksFile folders)
+  blocks <- either failed pure . blocksTable (fromIntegral top + 1) =<< B.readFile (blocksFile (foldersOf b))
   entries <- forM [0 .. top] $ \h -> maybe (failed ("no entry for block " <> show h)) pure (blockAt blocks h)
-  let firstOutputs = VS.fromList (map (.firstOutput) entries <> [fromIntegral marker.outputs])
-      firstTxs = VS.fromList (map (fromIntegral . (.firstTx)) entries <> [fromIntegral marker.transactions])
-      -- the chain, with the undo record that the scan settled for a block
-      -- of a doubt
-      chain = V.fromList [ChainBlock {block = c.block, undo = e.undo} | (c, e) <- zip (chainBlocks chainMap) entries]
-      endHash = (V.last chain :: ChainBlock).block.hash
+  let chain = V.fromList [ChainBlock {block = c.block, undo = e.undo} | (c, e) <- zip (chainBlocks chainMap) entries]
+  pure
+    Front
+      { atOnce,
+        cores,
+        memory = machine.memory,
+        keyBuckets = plan.keyBuckets,
+        marker,
+        top,
+        blocks,
+        firstOutputs = VS.fromList (map (.firstOutput) entries <> [fromIntegral marker.outputs]),
+        firstTxs = VS.fromList (map (fromIntegral . (.firstTx)) entries <> [fromIntegral marker.transactions]),
+        chain,
+        endHash = (V.last chain :: ChainBlock).block.hash
+      }
+  where
+    -- The import writes an output of the genesis block that has an
+    -- address under its address ('Haskoin.Store.Database.Rocks.Logic.addChainTx'), and
+    -- the coins leave out the genesis block, which no node counts. No
+    -- network has one: their genesis blocks pay to a public key.
+    genesisPaysAddress =
+      or [isRight (scriptToAddressBS @n o.script) | tx <- (genesisBlock @n).txs, o <- tx.outputs]
+
+-- | The work of @build@, once the node's folder is open.
+buildWith :: forall n. (KnownNetwork n) => Build n -> BlockReader n -> IO Bootstrapped
+buildWith b node = do
+  Front {atOnce, cores, memory, keyBuckets, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
   b.tell "writing the transactions"
   txFiles <-
     txTables atOnce (options "tx") tables [bucketFile folders Txs n | n <- [0 .. VU.length marker.txCounts - 1]]
   b.tell "writing the history and the balance of each address"
-  addressBuckets <- spread atOnce plan.keyBuckets chain firstOutputs firstTxs
+  addressBuckets <- spreadAddresses b atOnce keyBuckets chain firstOutputs firstTxs
   (addrTxFiles, balanceFiles) <-
     addressTablesOf
       atOnce
@@ -339,11 +408,11 @@ buildWith b node = do
   b.tell "writing the coins and the unspent outputs of each address"
   (coins, unspentFiles, addrOutFiles) <-
     coinTables
-      (loadAtOnce cores machine.memory)
+      (loadAtOnce cores memory)
       b.net
       (options "unspent", options "addr-out")
       b.buildDir
-      (buckets, plan.keyBuckets)
+      (buckets, keyBuckets)
       (\_ _ -> pure ())
   unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
   b.tell "writing the blocks"
@@ -369,64 +438,14 @@ buildWith b node = do
       unless (null these) (ingestFilesCF db.db cf True these)
     tokens <- chainTokens atOnce node blocks top bits
     mapM_ (writeBatch db.db) (chunksOf 20000 (tokenOps db.db tokens))
-    writeBatch
-      db.db
-      [ insertOp BestKey endHash,
-        -- the files that hold no block of the download window of the
-        -- node below the end: the follower never reads them
-        leftForGoodOps $
-          minimum [c.block.place.file | c :: ChainBlock <- toList (V.drop (V.length chain - 1025) chain)]
-      ]
+    writeBatch db.db [insertOp BestKey endHash, leftForGoodOps (leftForGood chain)]
   removePathForcibly b.buildDir
   pure Bootstrapped {height = top, hash = endHash, coins}
   where
-    folders = ScanFolders {index = b.buildDir, build = b.buildDir </> "steps"}
-    tables = b.buildDir </> "tables"
+    folders = foldersOf b
+    tables = tablesOf b
     options :: String -> TableOptions
     options name = maybe (error ("no column family " <> name)) id (familyTable b.cached name)
-    fileNumbers :: V.Vector ChainBlock -> [Int]
-    fileNumbers chain = IntMap.keys (byFile chain)
-    byFile :: V.Vector ChainBlock -> IntMap.IntMap [BlockHeight]
-    byFile chain = IntMap.fromListWith (<>) [(c.block.place.file, [c.block.height]) | c <- toList chain]
-    -- The import writes an output of the genesis block that has an
-    -- address under its address ('Haskoin.Store.Database.Rocks.Logic.addChainTx'), and
-    -- the coins leave out the genesis block, which no node counts. No
-    -- network has one: their genesis blocks pay to a public key.
-    genesisPaysAddress =
-      or [isRight (scriptToAddressBS @n o.script) | tx <- (genesisBlock @n).txs, o <- tx.outputs]
-    -- The fundings of each block file, each with its spender, into the
-    -- buckets of the addresses. The spenders of the outputs of the blocks
-    -- of a file are one range of the file of spenders, read from start to
-    -- end. Gives the paths of the buckets.
-    spread atOnce count chain firstOutputs firstTxs = do
-      let paths = [tables </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
-          -- the earlier of two coinbases with one id, which the later
-          -- one replaced
-          dropped =
-            B.concat
-              [ B.drop 1 (encode (BlockRef c.block.height 0))
-              | c :: ChainBlock <- toList chain,
-                isBip30Unspendable c.block.height c.block.hash
-              ]
-      handles <- forM paths $ \p -> openBinaryFile p WriteMode >>= newMVar
-      _ <- pooled atOnce (IntMap.toList (byFile chain)) $ \(file, heights) -> do
-        let first = firstOutputs VS.! fromIntegral (minimum heights)
-            outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
-        withFd (spendersFile folders) ReadOnly $ \fd -> withMemory (8 * outputs) $ \part -> do
-          readAt (spendersFile folders) fd (8 * fromIntegral first) part (8 * outputs)
-          let it =
-                Spread
-                  { partFirst = first,
-                    part,
-                    partOutputs = fromIntegral outputs,
-                    firstOutputs,
-                    firstTxs,
-                    dropped,
-                    buckets = fromIntegral count
-                  }
-          spreadFile it handles (fundingsFile folders file)
-      forM_ handles (`withMVar` hClose)
-      pure paths
     -- The spenders of each range of heights of the scan, from the part of
     -- the range in the file of spenders and the places of its
     -- transactions.
@@ -454,6 +473,241 @@ buildWith b node = do
               readAt (txsFile folders) tfd (8 * fromIntegral (firstTxs VS.! fromIntegral low)) places (8 * txCount)
               spenderTable (options "spender") path part low txs outputs places firstTxs
         pure [path | rows > 0]
+
+-- | The folders of the scan of a build.
+foldersOf :: Build n -> ScanFolders
+foldersOf b = ScanFolders {index = b.buildDir, build = b.buildDir </> "steps"}
+
+-- | The folder of the tables and buckets of a build.
+tablesOf :: Build n -> FilePath
+tablesOf b = b.buildDir </> "tables"
+
+-- | The numbers of the block files that hold the chain.
+fileNumbers :: V.Vector ChainBlock -> [Int]
+fileNumbers chain = IntMap.keys (byFile chain)
+
+-- | The heights of the chain in each block file.
+byFile :: V.Vector ChainBlock -> IntMap.IntMap [BlockHeight]
+byFile chain = IntMap.fromListWith (<>) [(c.block.place.file, [c.block.height]) | c <- toList chain]
+
+-- | The first block file that holds a block of the download window of
+-- the node below the end: the files below it hold none, and the
+-- follower never reads them.
+leftForGood :: V.Vector ChainBlock -> Int
+leftForGood chain = minimum [c.block.place.file | c :: ChainBlock <- toList (V.drop (V.length chain - 1025) chain)]
+
+-- | The fundings of each block file, each with its spender, into the
+-- buckets of the addresses. The spenders of the outputs of the blocks of
+-- a file are one range of the file of spenders, read from start to end.
+-- Gives the paths of the buckets.
+spreadAddresses :: Build n -> Int -> Int -> V.Vector ChainBlock -> VS.Vector Word64 -> VS.Vector Word64 -> IO [FilePath]
+spreadAddresses b atOnce count chain firstOutputs firstTxs = do
+  let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
+      folders = foldersOf b
+      -- the earlier of two coinbases with one id, which the later one
+      -- replaced
+      dropped =
+        B.concat
+          [ B.drop 1 (encode (BlockRef c.block.height 0))
+          | c :: ChainBlock <- toList chain,
+            isBip30Unspendable c.block.height c.block.hash
+          ]
+  handles <- forM paths $ \p -> openBinaryFile p WriteMode >>= newMVar
+  _ <- pooled atOnce (IntMap.toList (byFile chain)) $ \(file, heights) -> do
+    let first = firstOutputs VS.! fromIntegral (minimum heights)
+        outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
+    withFd (spendersFile folders) ReadOnly $ \fd -> withMemory (8 * outputs) $ \part -> do
+      readAt (spendersFile folders) fd (8 * fromIntegral first) part (8 * outputs)
+      let it =
+            Spread
+              { partFirst = first,
+                part,
+                partOutputs = fromIntegral outputs,
+                firstOutputs,
+                firstTxs,
+                dropped,
+                buckets = fromIntegral count
+              }
+      spreadFile it handles (fundingsFile folders file)
+  forM_ handles (`withMVar` hClose)
+  pure paths
+
+-------------------------------------------------------------------------------
+-- Into a sediment folder
+-------------------------------------------------------------------------------
+
+-- | What the build of a sediment folder takes beyond a t'Build', whose
+-- @dbDir@ is the folder.
+data Folder = Folder
+  { -- | the seed of the address keys, kept in the tag 'addressSeedTag'
+    seed :: !Seed,
+    -- | the steps that a fold leaves in the recent layer: the @keep@ of
+    -- the options that the store opens the folder with
+    keep :: !Int
+  }
+
+-- | The tag of the manifest that holds the seed of the address keys, in
+-- hex ('Sediment.Seeded.seedHex'). The bootstrap makes a seed of its own:
+-- the builder of the folder does not tell the seed that it made.
+addressSeedTag :: ByteString
+addressSeedTag = "address-seed"
+
+-- | Like 'bootstrap', into a sediment folder (@dbDir@, which has no
+-- manifest), up to 100 blocks below the node's best block, so that the
+-- follower takes the last ones as steps that it can take back, with a
+-- new seed.
+bootstrapFolder :: (KnownNetwork n) => Int -> Settings n -> (Text -> IO ()) -> IO Bootstrapped
+bootstrapFolder keep s tell = do
+  best <- (.blocks) <$> (call s.rpc getBlockchainInfo >>= either (failed . ("getblockchaininfo: " <>) . show) pure)
+  when (best <= 100) $ failed "the node's chain has 100 blocks or fewer, and gives a bootstrap nothing to build"
+  hash <- call s.rpc (getBlockHash (best - 100)) >>= either (failed . ("getblockhash: " <>) . show) pure
+  nodeFlush s.rpc >>= either (failed . ("the node did not flush its files: " <>)) pure
+  machine <- readMachine s.processors Nothing
+  seed <- newSeed
+  buildFolder
+    Folder {seed, keep}
+    Build
+      { net = s.net,
+        shared = s.shared,
+        end = hash,
+        dbDir = s.dbDir,
+        buildDir = s.buildDir,
+        cached = s.cached,
+        spanBits = productionSpanBits,
+        processors = machine.processors,
+        memory = machine.memory,
+        checkCoins = \h at ours -> (>>= agreesWithNode h ours) <$> nodeCoinsOf s.rpc at,
+        tell
+      }
+    <* giveBackFreeMemory
+
+-- | Builds a sediment folder ("Haskoin.Store.Database.Schema") as the
+-- steps of the blocks up to the end leave it, folded: the arrays of the
+-- blocks, the transactions and their ids, the index of the ids, the
+-- spenders, and the runs of the addresses, the coins and, on Bitcoin
+-- Cash, the tokens. The coins are checked before the commit, which
+-- writes the manifest of generation 0 at the end block; a build that
+-- fails leaves no manifest.
+buildFolder :: (KnownNetwork n) => Folder -> Build n -> IO Bootstrapped
+buildFolder f b = bracket open closeBlockReader (folderWith f b)
+  where
+    open = openNodeReader b.net b.shared.blocks >>= either (failed . displayException) pure
+
+-- | The work of 'buildFolder', once the node's folder is open.
+folderWith :: forall n. (KnownNetwork n) => Folder -> Build n -> BlockReader n -> IO Bootstrapped
+folderWith f b node = do
+  Front {atOnce, keyBuckets, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
+  let txCount = fromIntegral marker.transactions :: Word64
+      outputCount = fromIntegral marker.outputs :: Word64
+      cashTokens = b.net.chain == BitcoinCash
+  createDirectoryIfMissing True b.dbDir
+  builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
+  flip onException (abandon builder) $ do
+    b.tell "writing the blocks"
+    let txidsPath = tables </> "txids.dat"
+    blockArrays
+      b.net
+      BlockArrays
+        { blocks = pathOf builder blocksName,
+          txs = pathOf builder txsName,
+          ids = pathOf builder idsName,
+          txids = txidsPath
+        }
+      chain
+      firstOutputs
+      (map (factsFile folders) (fileNumbers chain))
+    addIndex builder txidsName [txidsPath]
+    b.tell "writing the spender of each output"
+    spenderSlots (spendersFile folders) (pathOf builder spendersName) outputCount
+    b.tell "writing the history and the balance of each address"
+    addressBuckets <- spreadAddresses b atOnce keyBuckets chain firstOutputs firstTxs
+    fees <- B.readFile (feesFile folders)
+    addresses <- newKeyBuckets tables "address-records"
+    addressRecordsOf atOnce keyed fees firstTxs b.spanBits addresses addressBuckets
+    _ <- intoRun builder addressesName (drainKeyBuckets addresses)
+    b.tell "reading the coins"
+    bits <- B.readFile (unspentFile folders)
+    let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
+    found <- extractCoins atOnce node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
+    b.tell "writing the coins"
+    coinRecords <- newKeyBuckets tables "coin-records"
+    coins <- coinRecordsOf atOnce b.net keyed firstTxs b.buildDir buckets (putKeyed coinRecords)
+    unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
+    _ <- intoRun builder coinsName (drainKeyBuckets coinRecords)
+    when cashTokens $ do
+      b.tell "writing the tokens"
+      tokens <- chainTokens atOnce node blocks top bits
+      records <- either failed pure (tokenRecords keyed firstTxs tokens)
+      _ <- intoRun builder tokensName (\put -> mapM_ (uncurry put) records >> pure (length records))
+      pure ()
+    b.tell "checking the coins with the node"
+    b.checkCoins top endHash (found.coins, found.amount) >>= either failed pure
+    b.tell "writing the manifest"
+    commit
+      builder
+      Finish
+        { step = StepId {height = top, hash = encode endHash},
+          keep = f.keep,
+          counts =
+            [ (blocksName, fromIntegral top + 1),
+              (txsName, txCount),
+              (idsName, txCount),
+              (spendersName, outputCount)
+            ],
+          bounds = [(spendersName, txCount)],
+          tags =
+            [ (versionTag, B8.pack (show currentVersion)),
+              (blockModeTag, hexOf (encode (SharedFilesMode b.shared.blocks b.shared.index))),
+              (leftForGoodTag, B8.pack (show (leftForGood chain))),
+              (addressSeedTag, seedHex f.seed)
+            ]
+        }
+      >>= either (failed . ("the folder: " <>) . show) pure
+    removePathForcibly b.buildDir
+    pure Bootstrapped {height = top, hash = endHash, coins}
+  where
+    folders = foldersOf b
+    tables = tablesOf b
+    keyed = keyed128 f.seed
+    hexOf = B8.pack . concatMap (printf "%02x") . B.unpack
+    -- the records of a run, given in the order of their keys
+    intoRun builder name fill = do
+      (put, end) <- addRun builder name
+      fill put <* end
+
+-- | The table of the spenders of a folder from the file of the join: each
+-- record with its numbers most significant byte first
+-- ('Haskoin.Store.Database.Records.encodeSpender'), and an output that
+-- nothing spends an empty slot, all @ff@. A million records at a time.
+spenderSlots :: FilePath -> FilePath -> Word64 -> IO ()
+spenderSlots from to count =
+  withBinaryFile from ReadMode $ \input -> withBinaryFile to WriteMode $ \output -> do
+    size <- hFileSize input
+    unless (size == 8 * fromIntegral count) $
+      failed ("the file of the spenders has " <> show size <> " bytes, for " <> show count <> " outputs")
+    let go = do
+          chunk <- B.hGet input (8 * 1024 * 1024)
+          unless (B.null chunk) $ do
+            B.hPut output (B.concat [turn (B.take 8 (B.drop at chunk)) | at <- [0, 8 .. B.length chunk - 8]])
+            go
+    go
+  where
+    turn r
+      | B.take 4 r == B.replicate 4 0xff = B.replicate 8 0xff
+      | otherwise = B.reverse (B.take 4 r) <> B.reverse (B.drop 4 r)
+
+-- | Whether the coins of the block files are the node's.
+agreesWithNode :: BlockHeight -> (Int, Integer) -> (Int, Integer) -> Either String ()
+agreesWithNode h ours theirs
+  | ours == theirs = Right ()
+  | otherwise =
+      Left $
+        unwords
+          [ "after block " <> show h <> " the block files hold " <> shown ours <> ", and the node says",
+            shown theirs <> ": the files are damaged, or are not those of the node's chain"
+          ]
+  where
+    shown (count, amount) = show count <> " coins of " <> show amount <> " satoshis"
 
 -- | A list in pieces of so many.
 chunksOf :: Int -> [a] -> [[a]]

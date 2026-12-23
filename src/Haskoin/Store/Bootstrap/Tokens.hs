@@ -63,6 +63,9 @@ module Haskoin.Store.Bootstrap.Tokens
 
     -- * Into the database
     tokenOps,
+
+    -- * Into a sediment folder
+    tokenRecords,
   )
 where
 
@@ -73,6 +76,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word64)
 import Database.RocksDB (BatchOp, DB)
 import Database.RocksDB.Query (insertOpCF)
@@ -98,6 +102,15 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), scriptTokens)
+import Haskoin.Store.Database.Records
+  ( TokensKey (..),
+    addressBytes,
+    addressKey,
+    catTxMarker,
+    encodeOutVal,
+    encodeTokBal,
+    tokensKey,
+  )
 import Haskoin.Store.Database.Rocks.Reader (catOutCF, catTxCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
   ( CatOutKey (..),
@@ -250,3 +263,27 @@ firstTokenHeight net = case net.name of
   "bchchip" -> 121957
   "bchreg" -> 1
   _ -> 0
+
+-- | The records of the run @tokens@ of a sediment folder, in the order of
+-- their keys, as the steps of the blocks leave them: each category at
+-- each address, by its key and by its bytes ('TokBalOf', 'HolderOf'),
+-- the transactions of each category ('CatTxOf') and its unspent outputs
+-- ('CatOutOf'), the transactions by tx number. Takes the keyed hash of the
+-- folder's seed and the number of the first transaction of each height.
+-- 'Left' for a place outside the chain.
+tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> VS.Vector Word64 -> Tokens n -> Either String [(ByteString, ByteString)]
+tokenRecords keyed firsts tokens = do
+  txs <- sequence [(\n -> (tokensKey (CatTxOf c n), catTxMarker)) <$> numberOf ref.block | (c, ref) <- Set.toList tokens.txs]
+  outs <- sequence [(\n -> (tokensKey (CatOutOf c n o.index), encodeOutVal v)) <$> numberOf b | (c, b, o, v) <- tokens.outputs]
+  let balances =
+        concat
+          [ [(tokensKey (TokBalOf (addressKey keyed a) c), encodeTokBal v), (tokensKey (HolderOf c (addressBytes a)), encodeTokBal v)]
+          | ((a, c), v) <- Map.toList tokens.balances
+          ]
+  pure (Map.toList (Map.fromList (txs <> outs <> balances)))
+  where
+    numberOf = \case
+      BlockRef {height, position} -> case firsts VS.!? fromIntegral height of
+        Just first -> Right (fromIntegral (first + fromIntegral position))
+        Nothing -> Left ("a token place at height " <> show height <> ", outside the chain")
+      _ -> Left "a token place in the mempool"
