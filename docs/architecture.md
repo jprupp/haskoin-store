@@ -358,7 +358,7 @@ flowchart TD
   port -- "nothing listens" --> err4["stop: no Redis, say what to set"]
   useit --> prep{"the database"}
   prep -- "has data" --> run["follow from its best block"]
-  prep -- "bootstrap marker" --> wipe["delete it"] --> empty
+  prep -- "marker of a bootstrap or a rebuild" --> wipe["delete it"] --> empty
   prep -- "older version, --replace-old-database" --> wipe
   prep -- "other version" --> err5["stop: say the version and what to do"]
   prep -- "empty" --> empty{"the node's state"}
@@ -373,7 +373,7 @@ flowchart TD
 
 Words of the diagram: `bitcoin-cli`, the node's own command-line client, whose settings (data directory, port,
 cookie) say where a local node listens; `DIR/NETWORK`, the store's folder for one network, locked so that two
-stores never share it; a **marker**, an empty file in that folder that a previous run left to say what the next
+stores never share it; a **marker**, a small file in that folder that a previous run left to say what the next
 start must do; **initial download**, the node's first download of the whole chain; **genesis**, the first block;
 **regtest**, a private test network with a short chain. **coinstatsindex** (`coinstatsindex=1`) is an index of the
 node that counts its unspent outputs at any past height (`gettxoutsetinfo`): the bootstrap checks its own count
