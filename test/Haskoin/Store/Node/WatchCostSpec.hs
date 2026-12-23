@@ -68,7 +68,7 @@ spec :: Spec
 spec =
   describe "following the node's files" $ do
     forM_ [64 * 1024, 16 * 1024 * 1024] $ \size ->
-      it ("does work linear in the blocks that no flush covers, in files of " <> show (size `div` 1024) <> " KiB") . withMadeFolder size $ \writer folder -> do
+      it (linearIn size) . withMadeFolder size $ \writer folder -> do
         watch0 <- orFail =<< startWatch folder 0
         let half = count `div` 2
             (first, second) = splitAt half (take count (chainFrom genesis.header 1))
@@ -113,6 +113,11 @@ spec =
   where
     genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
     count = 3000
+    linearIn :: Int -> String
+    linearIn size =
+      "does work linear in the blocks that no flush covers, in files of "
+        <> show (size `div` 1024)
+        <> " KiB"
     -- about fourteen: the new records, the block located, the index
     readsPerBlock = 20
     -- the header and the whole of the block, and as much of its undo record

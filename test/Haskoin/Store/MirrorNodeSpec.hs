@@ -209,7 +209,8 @@ noReadingAtBlock kind bed = do
             show (read1 - read0),
             "times after the block, and lost",
             show (lost1 - lost0),
-            "messages: each loss owes one reading, and the block none. The end of its log says why:"
+            "messages: each loss owes one reading, and the block none.",
+            "The end of its log says why:"
           ]
           : said
   where
