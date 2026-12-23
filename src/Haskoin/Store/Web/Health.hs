@@ -12,8 +12,8 @@
 -- it answers from, and @\/dbstats@.
 --
 -- A check is made in two steps: 'gatherHealth' reads what the store keeps
--- into a t'HealthReport', one record of haskoin-core for each check, and
--- 'reportHealth' judges them with haskoin-core's functions
+-- into a t'HealthReport', one record of haskoin-client for each check, and
+-- 'reportHealth' judges them with haskoin-client's functions
 -- ('Haskoin.Store.Data.nodeCheck' and the others) into the answer. The
 -- web server's own loop reads the report too: whether the member of the
 -- fleet may take its turns depends on the record of the blocks alone
@@ -295,7 +295,7 @@ gatherHealth cfg feeds priced = do
   return HealthReport {..}
 
 -- | The answer of @\/health@ from a report: each check judged by
--- haskoin-core, in the order of the report.
+-- haskoin-client, in the order of the report.
 reportHealth :: HealthReport -> Health
 reportHealth r =
   healthOf $

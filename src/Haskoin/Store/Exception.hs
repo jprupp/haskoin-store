@@ -31,7 +31,7 @@
 --   'Control.Exception.finally' runs with asynchronous exceptions masked,
 --   but a second one still gets in where the cleanup waits for something,
 --   and the rest of the cleanup is then skipped: a snapshot of the database
---   is not released, an iterator stays open, a gauge is left one too
+--   is not given back, a gauge is left one too
 --   high for good. 'bracket', 'bracket_', 'finally' and 'onException' here
 --   run the cleanup under 'uninterruptibleMask_', so that it runs to its
 --   end. And if the cleanup fails as well, the exception of the body is the

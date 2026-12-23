@@ -34,7 +34,7 @@ applies to every session.
   runs with `-checkmempool=0 -checkblockindex=0`.
 - A new call of the node's RPC: a typed method, added to `followMethods`
   and to the README's whitelist.
-- A change of what the import writes (`Haskoin.Store.Logic`) is a change of
+- A change of what the import writes (`Haskoin.Store.Database.Logic`) is a change of
   the bootstrap too: run `haskell-dev test Bootstrap`.
 - The web server's routes are the endpoint values of haskoin-client; a path,
   parameter or answer changes there, never here.
@@ -70,7 +70,9 @@ build there. Keys, decisions, Lua and member tests:
 
 A release after 3.0.0 that changes `storeVersion` comes with a migration
 from earlier Store 3 databases; none from Store 2 or older layouts, ever
-(the owner, 2026-12-08). Details: `docs/claude/release-and-style.md`.
+(the owner, 2026-12-08). Exception: 4.0.0 has a new database format and
+ships no migration; a database of 3.0.0 is refused and rebuilt (the owner).
+Details: `docs/claude/release-and-style.md`.
 
 ## Documentation
 

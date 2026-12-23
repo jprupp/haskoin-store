@@ -31,6 +31,8 @@ owner, 2026-12-08). In practice:
 - No migration from a database of Store 2, nor from any layout older than
   that of 3.0.0, ever: such a database is built again from the node's
   files.
+- Exception, the owner's decision: 4.0.0 has a new database format and
+  ships no migration; a database of 3.0.0 is refused and built again.
 
 ## Keep the documentation up to date with every change
 

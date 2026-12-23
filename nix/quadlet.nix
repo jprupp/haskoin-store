@@ -122,7 +122,7 @@ let
     # the node's files (docs/pod.md)
     Environment=REPLACE_OLD_DATABASE=true
     Exec=haskoin-store --net ${net}
-    # ready once it has accepted its database, before any migration
+    # ready once it has accepted its database
     Notify=true
 
     [Service]

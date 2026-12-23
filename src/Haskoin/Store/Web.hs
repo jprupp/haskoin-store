@@ -11,7 +11,7 @@
 --
 -- REST API server of Haskoin Store, on warpy-server, WAI and Warp.
 --
--- 'runWebSocket' serves the endpoints of "Haskoin.Store.Api" of haskoin-core and
+-- 'runWebSocket' serves the endpoints of "Haskoin.Store.Api" of haskoin-client and
 -- a set of endpoints compatible with the Blockchain.info API under
 -- @\/blockchain\/@. Responses are JSON. The routes are made of those
 -- endpoint values (@webRoutes@), the same values that the Haskell client
@@ -20,7 +20,7 @@
 -- them: no path, parameter or parser is written here, and the server, the
 -- client and the reference cannot disagree.
 --
--- The handlers are in modules by area, as the endpoints of haskoin-core
+-- The handlers are in modules by area, as the endpoints of haskoin-client
 -- are: "Haskoin.Store.Web.Blocks", "Haskoin.Store.Web.Transactions",
 -- "Haskoin.Store.Web.Mempool", "Haskoin.Store.Web.Addresses",
 -- "Haskoin.Store.Web.XPubs", "Haskoin.Store.Web.Binfo" and
@@ -349,7 +349,7 @@ runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
 
 -- | Run the web server with a function of Warp that serves an application
 -- with the settings given. The application is made by warpy-server of the
--- endpoint values of haskoin-core (@webRoutes@), behind the middleware for
+-- endpoint values of haskoin-client (@webRoutes@), behind the middleware for
 -- logs, the date, compression, the header that lets any origin make
 -- requests, and the counts of answers. The settings are Warp's defaults,
 -- with connections that end with the server (@ownedConnections@) and the
@@ -1466,7 +1466,7 @@ guardChoice ctx make =
 withAction :: W.Action (Ctx n) -> W.Route (Ctx n) m -> W.Route (Ctx n) m
 withAction a r = r {W.action = a}
 
--- | The routes of the API, made of the endpoint values of haskoin-core
+-- | The routes of the API, made of the endpoint values of haskoin-client
 -- ("Haskoin.Store.Api"), each with its cost and its handler. A handler
 -- gets the request parsed, and answers from the state that 'W.around'
 -- gives it; answers in pages are read up to so many pages ahead.
