@@ -24,10 +24,7 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Data.Time.Clock.System (SystemTime (..))
-import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word32, Word64)
+import Data.Word (Word64)
 import GHC.Conc (BlockReason (..), ThreadStatus (..))
 import Haskoin
   ( Address (..),
@@ -144,8 +141,7 @@ import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (choose, forAll, listOf1)
-import Text.Read (readMaybe)
+import Test.QuickCheck (choose, forAll)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy

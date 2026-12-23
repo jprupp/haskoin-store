@@ -175,7 +175,7 @@ import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Set (Set)
