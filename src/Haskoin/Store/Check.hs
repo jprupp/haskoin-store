@@ -85,7 +85,8 @@ reportOf folder = \case
                <> folder
                <> ": "
                <> show (length damaged)
-               <> " damaged files. It must be built again: stop the store, delete the folder "
+               <> (if length damaged == 1 then " damaged file" else " damaged files")
+               <> ". It must be built again: stop the store, delete the folder "
                <> folder
                <> ", and start the store, which builds the database again from the node's files."
            ],

@@ -51,6 +51,7 @@ import Haskoin.Store
 import Haskoin.Store.Check (checkDatabase, databasesOf)
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
+import Haskoin.Store.Database.Version (folderRefusal)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, logWarn, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
@@ -638,8 +639,8 @@ main = handle startupError $ do
     -- EX_CONFIG of sysexits: the units do not restart it
     -- (RestartPreventExitStatus=78), since only the operator can settle it
     startupError e
-      | Just (s :: DatabaseRefused) <- fromException e = do
-          hPutStrLn stderr ("haskoin-store: " <> displayException s)
+      | Just why <- refusedOf e = do
+          hPutStrLn stderr ("haskoin-store: " <> why)
           exitWith (ExitFailure 78)
     -- EX_TEMPFAIL of sysexits: a reorganisation deeper than the store
     -- keeps left the marker @rebuild@, and the next start builds the
@@ -654,6 +655,13 @@ main = handle startupError $ do
         hPutStrLn stderr ("haskoin-store: " <> msg)
         exitWith (ExitFailure 1)
       Nothing -> throwIO e
+    -- a folder found damaged while the store runs stops it from the
+    -- thread of the folds, which is linked to this one
+    refusedOf :: SomeException -> Maybe String
+    refusedOf e
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = refusedOf inner
+      | Just (s :: DatabaseRefused) <- fromException e = Just (displayException s)
+      | otherwise = fromException e >>= folderRefusal
     rebuildOf :: SomeException -> Maybe RebuildNeeded
     rebuildOf e
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner

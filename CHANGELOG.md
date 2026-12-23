@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   must be built again), and exits 0 when all are sound, 1 otherwise. It
   starts no node, Redis or web server and is safe beside a running store.
   It does not cover files that are changed in place (arrays, slots, the
-  undo list).
+  undo list). A running store checks a file before it merges it with
+  others, and stops with 78 if it is damaged.
 - **A count of lost messages of the mempool**, the StatsD counter
   `store.mempool_lost`: each gap in the node's ZeroMQ messages that the
   mempool mirror hears, which makes it read the node's whole mempool again.

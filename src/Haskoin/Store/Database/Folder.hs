@@ -189,7 +189,8 @@ data FolderFailure
     BrokenBlocks !String
   | -- | the tag of the mended places does not decode
     BrokenMended !String
-  | -- | a fold or a join failed: the folder is as its manifest says
+  | -- | a fold or a join failed, or found a damaged file: the folder is as
+    -- its manifest says
     FoldFailed !S.FoldFailure
   deriving (Show)
 
@@ -207,6 +208,7 @@ instance Exception FolderFailure where
     BrokenBlocks e -> "The blocks of the folder are broken: " <> e
     BrokenMended e -> "The mended places of the folder are broken: " <> e
     FoldFailed (S.FoldFailure e) -> "A fold of the folder failed: " <> e
+    FoldFailed (S.FileDamaged why) -> "A file of the database is damaged: " <> why
 
 -- | Open the folder in a directory, made empty if it has none, run an
 -- action with it, and close it. The folds run in a thread meanwhile; one

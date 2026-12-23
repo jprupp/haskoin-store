@@ -182,6 +182,10 @@ checked, or that the database must be built again. It exits 0 when every file is
 node, Redis or web server and needs none of their settings; it only reads, so it is safe beside a running store.
 Give `--dir` and, for one network, `--net`; without `--net` it checks the database of each network in `--dir`.
 
+A running store makes the same comparison only when it merges files: each file is checked before it is read to be
+written anew. If one is damaged, the store writes nothing, says which file it is, and stops with status 78, which
+systemd does not start again. It checks nothing when it starts or answers a request.
+
 A damaged file is not repaired. Stop the store, delete the `db` folder of the network, and start the store, which
 builds the database again from the node's files, as above.
 
