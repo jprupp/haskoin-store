@@ -1575,6 +1575,14 @@ fleetQuery m pin r pool = do
           ([x], [t]) -> modifyIORef' kept (HashMap.insert x t)
           _ -> return ()
         return w
+      -- the members of the join of transactions and what the pages of the
+      -- keys leave out: one address alone has no tree to read and no total
+      members want xs as = case (xs, as) of
+        ([], [a]) ->
+          pool.postings [a] >>= \case
+            [(_, ps)] -> return ([poolPart (a, Loose) ps | not (null ps)] <> [loosePart a], [])
+            _ -> throwIO (userError "Not one answer of the pool for one address")
+        _ -> (\w -> (w.parts, w.more)) <$> wallet want xs as
       txs xs as limits = case (xs, as, limits.start) of
         ([x], [], Nothing)
           | limits.offset > 0 && m.config.xpubCache ->
@@ -1595,9 +1603,9 @@ fleetQuery m pin r pool = do
             joinFrom r pool limits.start >>= \case
               Nothing -> return []
               Just (_, start) -> do
-                w <- wallet (T.Newest (most limits) (above start)) xs as
+                (parts, more) <- members (T.Newest (most limits) (above start)) xs as
                 gs <-
-                  withJoin r start (fromIntegral limits.offset) w.parts w.more $ \c ->
+                  withJoin r start (fromIntegral limits.offset) parts more $ \c ->
                     runConduit (c .| applyLimitC limits.limit .| sinkList)
                 groupRefs r gs
       -- 'txsJoined' in pages: the join is read as the pages are asked
@@ -1609,8 +1617,8 @@ fleetQuery m pin r pool = do
             joinFrom r pool limits.start >>= \case
               Nothing -> return (RefLists (onePage []))
               Just (_, start) -> do
-                w <- wallet (T.Newest (most limits) (above start)) xs as
-                case (w.parts, w.more) of
+                (parts, more) <- members (T.Newest (most limits) (above start)) xs as
+                case (parts, more) of
                   -- one address in the chain alone: its history read page
                   -- by page in strict loops, with no join
                   ([p], []) | null p.posted -> do
@@ -1627,7 +1635,7 @@ fleetQuery m pin r pool = do
                         pageItems
                         (Q.refPage r)
                   _ -> do
-                    source <- joinSource r start (fromIntegral limits.offset) w.parts w.more
+                    source <- joinSource r start (fromIntegral limits.offset) parts more
                     RefLists <$> conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
