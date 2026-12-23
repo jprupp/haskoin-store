@@ -10,9 +10,11 @@
 -- ("Haskoin.Store.Database.Reader"): each is the read of
 -- "Haskoin.Store.Database.Chain" of the same name, on the view of the
 -- reader, or on the newest view of the folder for one call of a 'Haskoin.Store.Database.Reader.Live'
--- reader. The streams need a reader of one view ('Haskoin.Store.Database.Reader.withFixed'), and refuse
+-- reader. Some need a reader of one view ('Haskoin.Store.Database.Reader.withFixed'), and refuse
 -- a 'Haskoin.Store.Database.Reader.Live' one, which throws
--- t'Haskoin.Store.Database.Reader.LiveStream'.
+-- t'Haskoin.Store.Database.Reader.LiveStream': the streams and the pages, which are read after the
+-- call returns, and the queries that take or give tx numbers, which mean
+-- nothing in another view.
 module Haskoin.Store.Database.Query
   ( -- * Blocks
     getBestBlock,
@@ -149,7 +151,7 @@ rowEntries r a sp bytes = withChain r (\c -> C.rowEntries c a sp bytes)
 -- | Run an action with the finder of the blocks of numbers, of the view of
 -- the reader.
 withPlaces :: DatabaseReader n -> (Places -> IO a) -> IO a
-withPlaces r f = withChain r (`C.withPlaces` f)
+withPlaces r = C.withPlaces (fixedChain "withPlaces" r)
 
 -- | The places of the history of an address, newest first, with their
 -- numbers.
@@ -158,7 +160,7 @@ chainPlacesC r = C.chainPlacesC (fixedChain "chainPlacesC" r)
 
 -- | The first number of a place in the chain.
 startNumber :: DatabaseReader n -> BlockRef -> IO (Maybe Word64)
-startNumber r ref = withChain r (`C.startNumber` ref)
+startNumber r = C.startNumber (fixedChain "startNumber" r)
 
 -- | The history of an address, newest first, from a number down.
 historyC :: (KnownNetwork n) => DatabaseReader n -> Address n -> Maybe Word64 -> ConduitT i Entry IO ()
@@ -179,7 +181,7 @@ historyPages ::
   Int ->
   (VU.Vector Word64 -> IO [b]) ->
   IO (Pages b)
-historyPages r a start skip most size make = withChain r (\c -> C.historyPages c a start skip most size make)
+historyPages r = C.historyPages (fixedChain "historyPages" r)
 
 -- | The places of the history of an address, newest first.
 chainRefsC :: (KnownNetwork n) => DatabaseReader n -> Places -> Address n -> Maybe Word64 -> ConduitT i BlockRef IO ()
@@ -208,7 +210,7 @@ getTxIdsAt r refs = withChain r (`C.getTxIdsAt` refs)
 
 -- | The ids of the transactions of numbers.
 getTxIdsIn :: DatabaseReader n -> [(Word64, BlockRef)] -> IO [TxHash]
-getTxIdsIn r refs = withChain r (`C.getTxIdsIn` refs)
+getTxIdsIn r = C.getTxIdsIn (fixedChain "getTxIdsIn" r)
 
 -- | Whether the records of the transactions are those of the blocks.
 checkSlots :: DatabaseReader n -> IO (Either String ())
@@ -260,7 +262,7 @@ unspentsPast r from a skip most = withChain r (\c -> C.unspentsPast c from a ski
 
 -- | The confirmed unspent outputs of an address in pages.
 unspentPages :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
-unspentPages r from a skip most size make = withChain r (\c -> C.unspentPages c from a skip most size make)
+unspentPages r = C.unspentPages (fixedChain "unspentPages" r)
 
 -- | The balance of an address in tokens of a category.
 getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (Maybe TokBalVal)
@@ -301,7 +303,7 @@ getEntryHeads r n as = withChain r (\c -> C.getEntryHeads c n as)
 
 -- | The entries of the histories of addresses from a number up.
 getEntriesFrom :: (KnownNetwork n) => DatabaseReader n -> Word64 -> [Address n] -> IO [[Entry]]
-getEntriesFrom r lo as = withChain r (\c -> C.getEntriesFrom c lo as)
+getEntriesFrom r = C.getEntriesFrom (fixedChain "getEntriesFrom" r)
 
 -- | The entries of a span of the histories of address keys.
 getSpanEntries :: (KnownNetwork n) => DatabaseReader n -> Word32 -> [ByteString] -> IO [[Entry]]

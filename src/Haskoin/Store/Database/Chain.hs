@@ -140,6 +140,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Common (Pages (..), orderedPages)
+import Haskoin.Store.Cores (onAllCores)
 import Haskoin.Store.Data
   ( Balance,
     BlockData,
@@ -439,28 +440,32 @@ txIdPages c b n = [txIdsFrom c b start k | (start, k) <- spans]
 
 -- | The ids of so many transactions of a block from a position, given its
 -- head ('getBlockHead'): one read of @ids@, or those kept of a block taken
--- back.
+-- back. The head may be of another view: where the block is in this one is
+-- looked up by its hash, so the ids are never those of another block.
 txIdsFrom :: Chain n -> BlockHead -> Int -> Int -> IO [TxHash]
 txIdsFrom c b start n
   | n <= 0 = return []
-  | b.main = do
-      let from = b.first + fromIntegral start
+  | Just r <- recordAt c =<< Blocks.heightOf c.blocks h = do
+      let from = r.first + fromIntegral start
       bytes <- c.view.element idsName from n
       unless (BS.length bytes == n * 32) $ throwIO (TxIdsMissing from n)
       orFail "ids" (mapM decodeTxId (records 32 bytes))
-  | otherwise = case leftBlock c (headerHash b.header) of
-      Just l
-        | ids <- take n (drop start l.txids), length ids == n -> return ids
-      _ -> throwIO (LeftBlockUnknown (headerHash b.header))
+  | Just l <- leftBlock c h,
+    ids <- take n (drop start l.txids),
+    length ids == n =
+      return ids
+  | otherwise = throwIO (LeftBlockUnknown h)
+  where
+    h = headerHash b.header
 
--- | A block taken back that the view does not hold with all the ids
--- asked.
+-- | A block that the view does not hold with all the ids asked, neither in
+-- the main chain nor among those taken back.
 newtype LeftBlockUnknown = LeftBlockUnknown BlockHash
   deriving (Eq, Show)
 
 instance Exception LeftBlockUnknown where
   displayException (LeftBlockUnknown h) =
-    "The view does not hold the ids asked of the transactions of the block " <> show h <> ", which is off the main chain"
+    "The view does not hold the ids asked of the transactions of the block " <> show h
 
 -------------------------------------------------------------------------------
 -- Histories
@@ -771,10 +776,11 @@ getTxRef c th = do
   count c $ \s -> incrementCounter s.dataTxCount 1
   txNumberOf c th >>= mapM (refOf c)
 
--- | Where each of some transactions is in the chain, in their order.
+-- | Where each of some transactions is in the chain, in their order, read
+-- on all cores if they are many (@lookups@).
 getTxRefs :: Chain n -> [TxHash] -> IO [Maybe BlockRef]
 getTxRefs c ths = do
-  found <- mapM (\th -> txNumberOf c th >>= mapM (refOf c)) ths
+  found <- lookups (\th -> txNumberOf c th >>= mapM (refOf c)) ths
   count c $ \s -> incrementCounter s.dataTxCount (length [() | Just _ <- found])
   return found
 
@@ -1000,13 +1006,13 @@ balanceOf c a =
   c.view.find addressesName (balanceKey (keyOf c a))
     >>= mapM (fmap (valToBalance a) . orFail ("the balance of " <> show a) . decodeBalance)
 
--- | Balances of addresses, in the same order. Addresses never used get a
--- zero balance.
+-- | Balances of addresses, in the same order, read on all cores if they
+-- are many (@lookups@). Addresses never used get a zero balance.
 getBalances :: (KnownNetwork n) => Chain n -> [Address n] -> IO [Balance n]
 getBalances _ [] = return []
 getBalances c as = do
   count c $ \s -> incrementCounter s.dataBalanceCount (length as)
-  mapM (\a -> maybe (zeroBalance a) id <$> balanceOf c a) as
+  lookups (\a -> maybe (zeroBalance a) id <$> balanceOf c a) as
 
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
@@ -1037,6 +1043,12 @@ getUnspent c body p =
                     [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
                 _ -> return Nothing
         _ -> return Nothing
+
+-- | Look each of some keys up, in their order. Each lookup is a read of its
+-- own at a random place of the files, so many of them are spread over the
+-- cores; a few stay on the thread of the caller.
+lookups :: (a -> IO b) -> [a] -> IO [b]
+lookups one keys = concat <$> onAllCores 1 64 (mapM one) keys
 
 -- | Batches of a stream, of at most so many.
 batchesC :: Int -> ConduitT a [a] IO ()

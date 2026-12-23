@@ -311,7 +311,8 @@ chainRead r =
       getBlocksAtHeight = \h -> one (\q -> q.getBlocksAtHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
-      -- each page on a view of its own, as the other queries
+      -- each page on a view of its own, as the other queries, but always
+      -- of the block asked ('Haskoin.Store.Database.Chain.txIdsFrom')
       getBlockTxIds = \size b ->
         [ withSnapshotReader r (\s -> Q.txIdsFrom s b start n)
         | (start, n) <- pageSpans size b.count
