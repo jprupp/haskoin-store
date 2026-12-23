@@ -129,8 +129,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.List qualified as List
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, maybeToList)
-import Data.Ord (Down (..))
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Foreign.Marshal.Utils (copyBytes)
@@ -176,7 +176,7 @@ import Haskoin.Store.Database.Records
     OutVal (..),
     TokBalVal,
     TokensKey (..),
-    TxPlace (..),
+    TxRecord (..),
     addressKey,
     addressKeyBytes,
     addressKeyFrom,
@@ -201,8 +201,7 @@ import Haskoin.Store.Database.Records
     decodeTokensKey,
     decodeTxId,
     decodeTxNumber,
-    decodeTxPlace,
-    encodeTxId,
+    decodeTxRecord,
     holderPrefix,
     newestEntries,
     recordHead,
@@ -213,7 +212,6 @@ import Haskoin.Store.Database.Records
     tokensKey,
     txRecordSize,
     txidKey,
-    txidKeyIn,
     txidKeyOfIndex,
     valToBalance,
   )
@@ -817,30 +815,25 @@ getSpanEntries c sp = mapM entries
 -- Transactions
 -------------------------------------------------------------------------------
 
--- | A transaction of the main chain, with what its record in @txs@ says
--- of its place in its block.
+-- | A transaction of the main chain, with its record in @txs@.
 data Placed = Placed
   { number :: !Word64,
     ref :: !BlockRef,
-    place :: !TxPlace,
-    -- | the place of the next transaction of its block: 'Nothing' for the
+    record :: !TxRecord,
+    -- | the record of the next transaction of its block: 'Nothing' for the
     -- last
-    next :: !(Maybe TxPlace)
+    next :: !(Maybe TxRecord)
   }
 
--- | A transaction of the main chain by its id: the highest of the
--- candidates of @txids@ whose record in @txs@ has the id, since the chain
--- has some txids twice (BIP 30). The record says where it is too. The
--- candidates are read from the highest down, and none below the one found.
+-- | A transaction of the main chain by its id: the candidates of @txids@,
+-- each confirmed by its record in @txs@, which says where it is too; the
+-- highest of a txid that the chain has twice (BIP 30).
 findTx :: Chain n -> TxHash -> IO (Maybe Placed)
-findTx c th = candidatesOf c (txidKeyIn asked) >>= confirm . List.sortOn Down
-  where
-    asked = encodeTxId th
-    confirm [] = return Nothing
-    confirm (n : lower) =
-      twoRecords c n >>= \case
-        recs@(one : _) | BS.take 32 one == asked -> Just <$> placed c n recs
-        _ -> confirm lower
+findTx c th = do
+  numbers <- candidatesOf c (txidKey th)
+  candidates <- mapM (\n -> (n,) <$> twoRecords c n) numbers
+  let confirmed = Map.fromList [(n, recs) | (n, recs@(t : _)) <- candidates, t.txid == th]
+  mapM (uncurry (placed c)) (Map.lookupMax confirmed)
 
 -- | Those of some transactions that the main chain has, in their order.
 findTxs :: Chain n -> [TxHash] -> IO [(TxHash, Placed)]
@@ -857,23 +850,20 @@ placedAt c ref = do
 
 -- | The records in @txs@ of a number and of the next one, where @txs@
 -- holds them, in one read.
-twoRecords :: Chain n -> Word64 -> IO [ByteString]
-twoRecords c n = records txRecordSize <$> c.view.element txsName n 2
+twoRecords :: Chain n -> Word64 -> IO [TxRecord]
+twoRecords c n = c.view.element txsName n 2 >>= orFail "txs" . mapM decodeTxRecord . records txRecordSize
 
 -- | The transaction of a number, given its record and the next one.
-placed :: Chain n -> Word64 -> [ByteString] -> IO Placed
+placed :: Chain n -> Word64 -> [TxRecord] -> IO Placed
 placed c n recs = case (Blocks.blockOfNumber c.blocks n, recs) of
   (Nothing, _) -> throwIO (NumberUnknown n)
   (Just b, t : rest)
-    | n + 1 == b.end -> made b t Nothing
-    | u : _ <- rest -> made b t (Just u)
+    | n + 1 == b.end -> return (made b t Nothing)
+    | u : _ <- rest -> return (made b t (Just u))
   _ -> throwIO (TxIdsMissing n 2)
   where
-    made b t u = do
-      place <- placeIn t
-      next <- mapM placeIn u
-      return Placed {number = n, ref = BlockRef {height = b.height, position = fromIntegral (n - b.first)}, place, next}
-    placeIn = orFail "txs" . decodeTxPlace
+    made b record next =
+      Placed {number = n, ref = BlockRef {height = b.height, position = fromIntegral (n - b.first)}, record, next}
 
 -- | The tx numbers that @txids@ gives for a key, each once: to be confirmed.
 candidatesOf :: Chain n -> ByteString -> IO [Word64]
@@ -912,15 +902,11 @@ getTxIdsIn c refs = idsOfNumbers c (map fst refs)
 
 -- | The ids of transactions by their numbers, as 'getTxIdsIn' reads them.
 idsOfNumbers :: Chain n -> [Word64] -> IO [TxHash]
-idsOfNumbers c asked
-  | and (zipWith (<) numbers (drop 1 numbers)) = map snd <$> rising numbers
-  | otherwise = do
-      found <- IntMap.fromDistinctAscList <$> rising (IntSet.toAscList (IntSet.fromList numbers))
-      return (map (found IntMap.!) numbers)
+idsOfNumbers c asked = do
+  found <- IntMap.fromDistinctAscList . concat <$> mapM ofRun (runs (IntSet.toAscList (IntSet.fromList numbers)))
+  mapM (\n -> maybe (throwIO (TxIdsMissing (fromIntegral n) 1)) return (IntMap.lookup n found)) numbers
   where
     numbers = map fromIntegral asked
-    -- the ids of numbers that rise, each with its number
-    rising ns = concat <$> mapM ofRun (runs ns)
     runs [] = []
     runs (lo : more) = let (run, rest) = close lo lo more in (lo, lo : run) : runs rest
     close lo before (n : more)
@@ -928,11 +914,8 @@ idsOfNumbers c asked
     close _ _ more = ([], more)
     ofRun (lo, run) = do
       bytes <- c.view.element txsName (fromIntegral lo) (last run - lo + 1)
-      forM run $ \n -> do
-        let at = (n - lo) * txRecordSize
-        when (BS.length bytes < at + txRecordSize) $ throwIO (TxIdsMissing (fromIntegral n) 1)
-        !h <- orFail "txs" (idIn (BS.drop at bytes))
-        return (n, h)
+      forM [(n, BS.drop ((n - lo) * txRecordSize) bytes) | n <- run, BS.length bytes >= (n - lo + 1) * txRecordSize] $
+        \(n, one) -> orFail "txs" (idIn one) >>= \ !h -> return (n, h)
 
 -- | The transactions of numbers, in the order given: the numbers of a
 -- history, newest first, read as 'getTxIdsIn' reads them, but with no
@@ -1002,7 +985,7 @@ outputsOf :: Chain n -> Placed -> IO (Word64, Word32)
 outputsOf c t = case Blocks.rowAt c.blocks t.ref.height of
   Nothing -> throwIO (PlaceUnknown t.ref)
   Just r ->
-    let first = t.place.firstOutput
+    let first = t.record.firstOutput
      in return (r.firstOutput + fromIntegral first, maybe r.outputCount (.firstOutput) t.next - first)
 
 -- | The input of a block that spends an output, if one does: the slot of
@@ -1104,7 +1087,7 @@ spendersAt c places = do
     spread [] _ = []
     spread (outs : more) ids =
       let (these, rest) = splitAt (length outs) ids
-       in IntMap.fromDistinctAscList [(i, Spender {txid = h, index = s.input}) | ((i, s), h) <- zip outs these] : spread more rest
+       in IntMap.fromList [(i, Spender {txid = h, index = s.input}) | ((i, s), h) <- zip outs these] : spread more rest
     runs [] = []
     runs ((o, k) : more) = let (counts, rest) = follow (o + fromIntegral k) more in (o, k : counts) : runs rest
     follow end ((o, k) : more)

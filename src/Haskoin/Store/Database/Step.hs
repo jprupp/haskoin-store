@@ -99,7 +99,6 @@ import Haskoin.Store.Database.Records
     OutVal (..),
     TokBalVal (..),
     TokensKey (..),
-    TxPlace (..),
     TxRecord (..),
     addBalVal,
     addTokBalVal,
@@ -282,7 +281,7 @@ blockStep inp pb node = do
             undo = inp.places.undo
           }
       txRecords =
-        [ encodeTxRecord TxRecord {txid = t.prepared.txid, place = TxPlace {offset, coins = c, firstOutput = t.firstOut}}
+        [ encodeTxRecord TxRecord {txid = t.prepared.txid, offset, coins = c, firstOutput = t.firstOut}
         | (t, (offset, c)) <- zip placed places'
         ]
   return
