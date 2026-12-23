@@ -36,6 +36,7 @@ module Haskoin.Store.Database.Blocks
     -- * Reading
     at,
     hashAt,
+    fileAt,
     newest,
     heightOf,
     heightOfNumber,
@@ -158,6 +159,14 @@ at b height
 hashAt :: Blocks -> BlockHeight -> Maybe BlockHash
 hashAt b height
   | inside b height = Just (hashIn b (fromIntegral height))
+  | otherwise = Nothing
+
+-- | The number of the node's file that the record of the block at a height
+-- names, if the chain has the block: four bytes of the record, and nothing
+-- else of it is decoded.
+fileAt :: Blocks -> BlockHeight -> Maybe Int
+fileAt b height
+  | inside b height = Just (fromIntegral (word64At (recordIn b (fromIntegral height)) 200 `shiftR` 32))
   | otherwise = Nothing
 
 inside :: Blocks -> BlockHeight -> Bool

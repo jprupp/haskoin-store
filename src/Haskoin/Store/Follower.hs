@@ -150,7 +150,6 @@ import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
-import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
@@ -179,10 +178,9 @@ import Haskoin.Store.BlockStore.Import
   )
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, movesKept, noteChecked, noteMended, raiseLeftForGood)
+import Haskoin.Store.Database.BlockIndex (MainPlaces (..), getBlockFileVal, mainPlaces, movesKept, noteChecked, noteMended, raiseLeftForGood)
 import Haskoin.Store.Database.Logic (TakeBackFailure (..))
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow
@@ -216,7 +214,6 @@ import Haskoin.Store.Node.Shared
     startsSeen,
   )
 import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
-import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepare (RebuildNeeded (..), markRebuild, rebuildMarker)
 import Haskoin.Store.Prepared (ImportException (..))
 
@@ -377,8 +374,8 @@ withFollower config action = do
             highest
           }
   startImporter importer
-  (_, _, total) <- checkSpan self config.shared
-  atomically (writeTVar checkTotal total)
+  first <- checkSpan self config.shared
+  atomically (writeTVar checkTotal first.total)
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
 -- | Wake the follower: the node may have moved.
@@ -643,9 +640,10 @@ checkChain :: forall n. (KnownNetwork n) => Follower n -> Shared n -> IO ()
 checkChain self shared = do
   since <- startsSeen shared
   first <- not <$> isChecked shared
-  (tip, from, total) <- checkSpan self shared
+  Span {chain, from, total} <- checkSpan self shared
+  let top = chain.height
   atomically (writeTVar self.checking (Just (0, total)) >> writeTVar self.checkTotal total)
-  held <- hashesAt self.config.link [from .. tip.height]
+  held <- hashesAt self.config.link [from .. top]
   started <- getCurrentTime
   when first $ do
     say self LevelInfo . T.pack . unwords $
@@ -654,8 +652,8 @@ checkChain self shared = do
         "blocks of the store's chain from height",
         show from
       ]
-  forM_ (zip3 [1 :: Int ..] [from .. tip.height] (map Just held <> repeat Nothing)) $ \(n, height, nodes) -> do
-    look since tip height nodes
+  forM_ (zip3 [1 :: Int ..] [from .. top] (map Just held <> repeat Nothing)) $ \(n, height, nodes) -> do
+    look since chain height nodes
     when (first && n `mod` progressEvery == 0 && n < total) $ do
       atomically (writeTVar self.checking (Just (n, total)))
       say self LevelInfo . T.pack . unwords $
@@ -674,14 +672,13 @@ checkChain self shared = do
   where
     db = self.importer.config.db
     progressEvery = 500
-    look since tip height nodes =
-      mainAt db height >>= \case
-        Nothing -> throwIO (FilesBroken tip.hash tip.height (lacks height))
-        Just h | nodes /= Just h -> return ()
-        Just h -> do
-          recorded <- getBlockFileVal db h
-          checkRecorded shared since h recorded >>= \case
-            Holds -> mapM_ (noteChecked db h) recorded
+    look since chain height nodes =
+      case chain.placesAt height of
+        Nothing -> throwIO (FilesBroken chain.newest chain.height (lacks height))
+        Just (h, _) | nodes /= Just h -> return ()
+        Just (h, recorded) ->
+          checkRecorded shared since h (Just recorded) >>= \case
+            Holds -> noteChecked db h recorded
             Unrecorded located -> mend h height located $ \placed ->
               say self LevelInfo . T.pack . unwords $
                 [ "Block",
@@ -717,41 +714,37 @@ checkChain self shared = do
       noteMended db h val
       tell (describePlaces located.block located.undo)
 
--- | What a check of the store's chain looks at: the store's tip, the
--- lowest height to check, and how many blocks that is.
---
--- The lowest height to check: down from the tip, until the places of a
+-- | What a check of the store's chain looks at: the chain, the lowest
+-- height to check, and how many blocks that is.
+data Span = Span
+  { chain :: !MainPlaces,
+    from :: !BlockHeight,
+    total :: !Int
+  }
+
+-- | The lowest height to check: down from the tip, until the places of a
 -- whole download window of blocks are below the first file that is not
 -- left for good. A node writes the blocks of its window in the order they
 -- come, not of their heights (@BLOCK_DOWNLOAD_WINDOW@, 1024 in both
 -- nodes), so a block lower than one in a file left for good may still be
--- in a later file, but not a window lower.
-checkSpan :: Follower n -> Shared n -> IO (Tip, BlockHeight, Int)
+-- in a later file, but not a window lower. It looks at one number of each
+-- block, in memory.
+checkSpan :: Follower n -> Shared n -> IO Span
 checkSpan self shared = do
-  tip <- storeTip self
+  chain <- mainPlaces self.importer.config.db >>= maybe (throwIO noBest) return
   low <- leftForGoodNow shared
-  from <- firstToCheck low tip.height
-  return (tip, from, fromIntegral (tip.height - from) + 1)
-  where
-    db = self.importer.config.db
-    firstToCheck low top = go top (0 :: Int)
-      where
-        go height below
-          | below >= 1024 || height == 0 = return height
-          | otherwise =
-              mainAt db height >>= \case
-                Nothing -> return height
-                Just h -> do
-                  recorded <- getBlockFileVal db h
-                  let durable = maybe False (\v -> v.block.file < low) recorded
-                  go (height - 1) (if durable then below + 1 else 0)
+  let firstToCheck :: Int -> BlockHeight -> BlockHeight
+      firstToCheck below height
+        | below >= 1024 || height == 0 = height
+        | maybe False (< low) (chain.fileAt height) = firstToCheck (below + 1) (height - 1)
+        | otherwise = firstToCheck 0 (height - 1)
+      from = firstToCheck 0 chain.height
+  return Span {chain, from, total = fromIntegral (chain.height - from) + 1}
 
--- | The block of the store's chain at a height, if the database has one.
-mainAt :: DatabaseReader n -> BlockHeight -> IO (Maybe BlockHash)
-mainAt db height = do
-  hs <- Q.getBlocksAtHeight db height
-  bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
-  return (listToMaybe [h | Just (h, bd) <- bds, bd.main])
+-- | The database of a follower always has a block: the genesis block is
+-- there before it runs.
+noBest :: IOError
+noBest = userError "The database of the store has no best block"
 
 -- | Stop following, and say why, once for each new reason; for a stop of
 -- kind 'Walked', with what the walk that stopped saw when it began.
@@ -851,7 +844,7 @@ storeTip :: Follower n -> IO Tip
 storeTip self = do
   let db = self.importer.config.db
   Q.getBestBlock db >>= \case
-    Nothing -> throwIO (userError "The database of the store has no best block")
+    Nothing -> throwIO noBest
     Just h ->
       Q.getBlock db h >>= \case
         Nothing ->

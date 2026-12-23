@@ -40,6 +40,8 @@ module Haskoin.Store.Database.BlockIndex
   ( -- * Places
     getBlockFileVal,
     placesOf,
+    MainPlaces (..),
+    mainPlaces,
     getRawBlock,
     holdsBlock,
     noteMoved,
@@ -69,11 +71,12 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (decode, encode)
 import Data.Char (isHexDigit)
+import Data.Functor ((<&>))
 import Data.IORef (readIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, headerHash)
+import Haskoin (BlockHash, BlockHeight, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock, recordAt)
@@ -84,6 +87,7 @@ import Haskoin.Store.Database.Folder
     mendPlaces,
     mendedOver,
     movePlaces,
+    movedNow,
     movedPlaces,
     ownTag,
     setTag,
@@ -92,6 +96,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChai
 import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Numeric (readHex)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
@@ -117,6 +122,37 @@ getBlockFileVal r h =
 -- such block any more.
 placesOf :: DatabaseReader n -> BlockRecord -> IO BlockFileVal
 placesOf r b = fromMaybe (placesIn b) <$> movedPlaces (readerFolder r) b.hash
+
+-- | The places of the blocks of the main chain, as one view has them. They
+-- are in memory: a look at one costs no view and no read of the folder.
+data MainPlaces = MainPlaces
+  { -- | the newest block, and its height
+    newest :: !BlockHash,
+    height :: !BlockHeight,
+    -- | the block at a height and its places ('getBlockFileVal')
+    placesAt :: BlockHeight -> Maybe (BlockHash, BlockFileVal),
+    -- | the number of the node's file that holds the block at a height, at
+    -- less cost than its places
+    fileAt :: BlockHeight -> Maybe Int
+  }
+
+-- | The places of the blocks of the main chain now, or 'Nothing' for a
+-- folder with no block.
+mainPlaces :: DatabaseReader n -> IO (Maybe MainPlaces)
+mainPlaces r = do
+  blocks <- withChain r (return . (.blocks))
+  moved <- movedNow (readerFolder r)
+  let placesAt h = Blocks.at blocks h <&> \b -> (b.hash, fromMaybe (placesIn b) (moved >>= ($ b.hash)))
+  return $
+    Blocks.newest blocks <&> \b ->
+      MainPlaces
+        { newest = b.hash,
+          height = fromIntegral (Blocks.size blocks - 1),
+          placesAt,
+          fileAt = case moved of
+            Nothing -> Blocks.fileAt blocks
+            Just _ -> fmap (\(_, places) -> places.block.file) . placesAt
+        }
 
 -- | The places in the record of a block.
 placesIn :: BlockRecord -> BlockFileVal

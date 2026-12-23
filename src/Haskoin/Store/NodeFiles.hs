@@ -119,7 +119,6 @@ module Haskoin.Store.NodeFiles
     checksumHead,
     checksumSize,
     bufferedFile,
-    upTo,
     recordsUpTo,
 
     -- * The first record
@@ -233,30 +232,49 @@ data File m = File
     range :: Int -> Int -> m ByteString
   }
 
--- | A file read through a buffer of so many bytes: a range inside the
--- bytes of the last read is taken from them, and any other is read with
--- at least that many bytes from its offset. A walk asks for a few dozen
--- bytes at each record, one after the other: read one by one, each costs
--- two calls of the system (a seek and a read), and a walk of the undo
--- file of a chain of small blocks, half a million records, a million
--- calls. Each range is still one read of the file, as it was, so a walk of
--- a file that the node is writing sees each record as it was at one
--- moment. The bytes given are copies: they do not keep the buffer alive.
-bufferedFile :: Int -> File IO -> IO (File IO)
-bufferedFile chunk file = do
-  held <- newIORef (0, B.empty)
+-- | A file as if it ended at an offset, if one is given, read through a
+-- buffer: a range inside the bytes of the last read is taken from them,
+-- and any other is read from its offset with more bytes than it asks for,
+-- never past that end. A walk asks for a few dozen bytes at each record,
+-- one after the other. The first read is of 4 KiB, and each that goes on
+-- from the last one is of twice as many bytes as that one, up to a
+-- megabyte: the walk of the undo file of a chain of small blocks, half a
+-- million records of 41 bytes, takes a few dozen calls of the system. A
+-- read further on, past a block that the walk skips, is of 4 KiB again: a
+-- walk of large blocks reads their headers and not the blocks, and the
+-- walk of the one record that ends at a known offset reads no more than
+-- that record. Each range is still one read of the file, so a walk of a
+-- file that the node is writing sees each record as it was at one moment.
+-- The bytes given are copies: they do not keep the buffer alive.
+bufferedFile :: Maybe Int -> File IO -> IO (File IO)
+bufferedFile stop file = do
+  held <- newIORef Buffer {start = 0, bytes = B.empty, ahead = 0}
   pure
     File
-      { size = file.size,
-        range = \offset count -> do
-          (start, bytes) <- readIORef held
-          if offset >= start && offset + count <= start + B.length bytes
-            then pure (B.copy (B.take count (B.drop (offset - start) bytes)))
+      { size = maybe id min stop <$> file.size,
+        range = \offset asked -> do
+          buffer <- readIORef held
+          let count = clip offset asked
+              from = offset - buffer.start
+              goesOn = from >= 0 && from <= B.length buffer.bytes
+          if goesOn && from + count <= B.length buffer.bytes
+            then pure (B.copy (B.take count (B.drop from buffer.bytes)))
             else do
-              fresh <- file.range offset (max count chunk)
-              writeIORef held (offset, fresh)
-              pure (B.copy (B.take count fresh))
+              let ahead = if goesOn then max 4096 (min 1048576 (2 * buffer.ahead)) else 4096
+              bytes <- file.range offset (clip offset (max count ahead))
+              writeIORef held Buffer {start = offset, bytes, ahead}
+              pure (B.copy (B.take count bytes))
       }
+  where
+    clip offset = maybe id (\end -> max 0 . min (end - offset)) stop
+
+-- | What 'bufferedFile' holds: the bytes of its last read, their offset,
+-- and how many the read was to get ahead.
+data Buffer = Buffer
+  { start :: !Int,
+    bytes :: !ByteString,
+    ahead :: !Int
+  }
 
 -- | Where a block, or the undo data of a block, is: the number of its file
 -- (12 for @blk00012.dat@ and @rev00012.dat@), the offset of its first byte

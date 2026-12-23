@@ -82,6 +82,7 @@ module Haskoin.Store.Database.Folder
     mendPlaces,
     mendNoted,
     movedPlaces,
+    movedNow,
     mendedOver,
   )
 where
@@ -452,6 +453,17 @@ mendNoted folder h v = atomically $ do
 movedPlaces :: Folder -> BlockHash -> IO (Maybe BlockFileVal)
 movedPlaces folder h =
   atomically $ (<|>) <$> (Map.lookup h <$> readTVar folder.moved) <*> (Mended.mendedPlace h <$> readTVar folder.mended)
+
+-- | 'movedPlaces' of every block, as they are now: 'Nothing' if no block
+-- has moved.
+movedNow :: Folder -> IO (Maybe (BlockHash -> Maybe BlockFileVal))
+movedNow folder = atomically $ do
+  moved <- readTVar folder.moved
+  mended <- readTVar folder.mended
+  return $
+    if Map.null moved && Mended.mendedCount mended == 0
+      then Nothing
+      else Just (\h -> Map.lookup h moved <|> Mended.mendedPlace h mended)
 
 -- | Whether a mended block found no room in the steps ('Haskoin.Store.Database.Mended.maxMended'):
 -- the files left for good must then stay as they are, until a restart.
