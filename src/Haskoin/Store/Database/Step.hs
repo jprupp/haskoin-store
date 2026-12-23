@@ -330,9 +330,9 @@ data Effects n = Effects
   { balances :: !(Map (Address n) BalVal),
     -- | entries of each address and span, by tx number
     rows :: !(Map (Address n, Word32) (Map Word64 Entry)),
-    -- | unspent outputs made: (address, tx number, index) to amount and
-    -- script
-    made :: !(Map (Address n, Word32, Word32) (Word64, ByteString)),
+    -- | unspent outputs made: (address, tx number, index) to txid, amount
+    -- and script
+    made :: !(Map (Address n, Word32, Word32) (TxHash, Word64, ByteString)),
     -- | unspent outputs spent: (address, tx number, index)
     taken :: !(S.Set (Address n, Word32, Word32)),
     tokBals :: !(Map (Address n, TxHash) TokBalVal),
@@ -384,7 +384,7 @@ addTx inp e t =
       [(a, balance 0 0 1 0) | a <- M.keys amounts]
         <> [(a, balance o.value.get 1 0 o.value.get) | (_, o, Just a) <- outs]
         <> [(a, balance (negate out.value.get) (negate 1) 0 0) | (_, _, out, Just a) <- ins]
-    coinsMade = [((a, n, i), (o.value.get, o.script)) | (i, o, Just a) <- outs]
+    coinsMade = [((a, n, i), (p.txid, o.value.get, o.script)) | (i, o, Just a) <- outs]
     coinsTaken = [(a, s.number, o.index) | (o, s, _, Just a) <- ins]
     spentTokens = [(a, tk, o, s) | (o, s, out, a) <- ins, Just tk <- [tokensOf out.script]]
     madeTokens = [(a, tk, i, o) | ((i, o, a), Just tk) <- zip outs p.tokens]
@@ -435,8 +435,8 @@ addressRecords inp e =
 coinRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
 coinRecords inp e =
   M.toList . M.fromList $
-    [ (coinKey (key inp a) n i, encodeCoin a v script)
-    | (k@(a, n, i), (v, script)) <- M.toList e.made,
+    [ (coinKey (key inp a) n i, encodeCoin a txid v script)
+    | (k@(a, n, i), (txid, v, script)) <- M.toList e.made,
       not (S.member k e.taken)
     ]
       <> [(coinKey (key inp a) n i, B.empty) | k@(a, n, i) <- S.toList e.taken, not (M.member k e.made)]

@@ -329,7 +329,7 @@ fromRocks net db blocks = do
                T.AddrTxKey a sp <- [decodeOr @(T.AddrTxKey n) "row key" k]
              ]
       coins =
-        [ (R.coinKey (key a) (number br) op.index, R.encodeCoin a amount s)
+        [ (R.coinKey (key a) (number br) op.index, R.encodeCoin a op.hash amount s)
         | (k, v) <- outs,
           T.AddrOutKey a br op <- [decodeOr @(T.AddrOutKey n) "output key" k],
           let R.OutVal amount s = decodeOr "output" v

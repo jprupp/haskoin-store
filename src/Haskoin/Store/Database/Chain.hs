@@ -103,19 +103,18 @@ import Conduit
     await,
     concatC,
     concatMapC,
-    dropC,
     liftIO,
-    mapC,
     mapMC,
     runConduit,
     sinkList,
     takeC,
     takeWhileC,
     yield,
+    yieldMany,
     (.|),
   )
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (filterM, foldM, forM, unless)
+import Control.Monad (filterM, foldM, forM, unless, when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -142,7 +141,7 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
-import Haskoin.Store.Common (Pages (..), conduitPages, orderedPages)
+import Haskoin.Store.Common (Pages (..), orderedPages)
 import Haskoin.Store.Data
   ( Balance,
     BlockData,
@@ -514,20 +513,19 @@ placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
 placeAt (Places blocks last') n =
   readIORef last' >>= \case
     Found first end height | n >= first && n < end -> return (at first height, n)
-    _ -> case Blocks.heightOfNumber blocks n of
-      Just height | Just r <- Blocks.at blocks height -> do
-        writeIORef last' (Found r.first (r.first + fromIntegral r.count) height)
-        return (at r.first height, n)
-      _ -> throwIO (NumberUnknown n)
+    _ -> case Blocks.blockOfNumber blocks n of
+      Just b -> do
+        writeIORef last' (Found b.first b.end b.height)
+        return (at b.first b.height, n)
+      Nothing -> throwIO (NumberUnknown n)
   where
     at first height = BlockRef {height, position = fromIntegral (n - first)}
 
 -- | The place of a number, without a t'Places'.
 refOf :: Chain n -> Word64 -> IO BlockRef
-refOf c n = case Blocks.heightOfNumber c.blocks n of
-  Just height
-    | Just r <- recordAt c height -> return BlockRef {height, position = fromIntegral (n - r.first)}
-  _ -> throwIO (NumberUnknown n)
+refOf c n = case Blocks.blockOfNumber c.blocks n of
+  Just b -> return BlockRef {height = b.height, position = fromIntegral (n - b.first)}
+  Nothing -> throwIO (NumberUnknown n)
 
 -- | A number that no block of the main chain holds: the folder
 -- contradicts itself.
@@ -544,10 +542,10 @@ instance Exception NumberUnknown where
 -- number.
 startNumber :: Chain n -> BlockRef -> IO (Maybe Word64)
 startNumber c = \case
-  BlockRef {height, position} -> return $ case recordAt c height of
-    Just r
-      | r.count > 0 -> Just (r.first + fromIntegral (min position (r.count - 1)))
-      | otherwise -> Just r.first
+  BlockRef {height, position} -> return $ case Blocks.numbersAt c.blocks height of
+    Just b
+      | b.end > b.first -> Just (min (b.first + fromIntegral position) (b.end - 1))
+      | otherwise -> Just b.first
     Nothing -> Nothing
   MemRef {} -> return Nothing
 
@@ -826,9 +824,9 @@ getTxIdsAt c refs = mapM (numberAt c) refs >>= idsOfNumbers c
 numberAt :: Chain n -> BlockRef -> IO Word64
 numberAt c ref = case ref of
   BlockRef {height, position}
-    | Just r <- recordAt c height,
-      position < r.count ->
-        return (r.first + fromIntegral position)
+    | Just b <- Blocks.numbersAt c.blocks height,
+      b.first + fromIntegral position < b.end ->
+        return (b.first + fromIntegral position)
   _ -> throwIO (PlaceUnknown ref)
 
 -- | Whether @ids@ and @txs@ hold the records of the best block. The words
@@ -948,19 +946,14 @@ withChainSpenders c tds = do
 
 -- | The inputs of blocks that spend the outputs of each transaction, by
 -- output, in the order of the transactions: the slots of its outputs in
--- @spenders@, one read a transaction, and the ids of all the spenders in
--- one more read. A transaction of the pool has no spender in the chain.
+-- @spenders@, and the ids of all the spenders in one more read.
+-- Transactions given in the order of their block, one after the other, as
+-- in a page of a block, share one read of the slots, since the outputs of
+-- a block follow each other there. A transaction of the pool has no
+-- spender in the chain.
 chainSpendersOf :: Chain n -> [TxData n] -> IO [IntMap.IntMap Spender]
 chainSpendersOf c tds = do
-  found <- forM tds $ \td -> case td.block of
-    MemRef {} -> return []
-    ref -> do
-      n <- numberAt c ref
-      r <- maybe (throwIO (PlaceUnknown ref)) return (recordAt c ref.height)
-      (o, _) <- outputsOf c r n
-      slots <- c.view.slot spendersName o (length td.tx.outputs)
-      forM [(i, bytes) | (i, Just bytes) <- zip [0 :: Int ..] slots] $ \(i, bytes) ->
-        (i,) <$> orFail "spenders" (decodeSpender bytes)
+  found <- concat <$> mapM ofRun (runs tds)
   ids <- idsOfNumbers c [fromIntegral s.tx | outs <- found, (_, s) <- outs]
   return (spread found ids)
   where
@@ -968,6 +961,30 @@ chainSpendersOf c tds = do
     spread (outs : more) ids =
       let (these, rest) = splitAt (length outs) ids
        in IntMap.fromList [(i, Spender {txid = h, index = s.input}) | ((i, s), h) <- zip outs these] : spread more rest
+    -- the transactions from a place of a block on
+    runs [] = []
+    runs (td : more) =
+      let (next, rest) = follow td.block more
+       in (td.block, td : next) : runs rest
+    follow (BlockRef height position) (td : more)
+      | td.block == BlockRef height (position + 1) =
+          let (next, rest) = follow td.block more
+           in (td : next, rest)
+    follow _ more = ([], more)
+    ofRun (MemRef {}, these) = return (map (const []) these)
+    ofRun (ref, these) = do
+      n <- numberAt c ref
+      r <- maybe (throwIO (PlaceUnknown ref)) return (recordAt c ref.height)
+      (o, _) <- outputsOf c r n
+      let counts = [length td.tx.outputs | td <- these]
+      slots <- c.view.slot spendersName o (sum counts)
+      mapM spendersIn (cut counts slots)
+    cut counts slots = case counts of
+      [] -> []
+      k : more -> let (these, rest) = splitAt k slots in these : cut more rest
+    spendersIn slots =
+      forM [(i, bytes) | (i, Just bytes) <- zip [0 :: Int ..] slots] $ \(i, bytes) ->
+        (i,) <$> orFail "spenders" (decodeSpender bytes)
 
 -------------------------------------------------------------------------------
 -- Addresses
@@ -1048,42 +1065,76 @@ chainUnspentsC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> 
 chainUnspentsC c from a = chainUnspentsPastC c from a 0
 
 -- | The unspent outputs of 'chainUnspentsC' after so many, which are
--- passed over without being decoded. Each has the address given, the
--- txid from @ids@ and the place from the blocks; the ids of a batch of
--- outputs are read together.
-chainUnspentsPastC :: forall n i. (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> ConduitT i (Unspent n) IO ()
-chainUnspentsPastC c from a skip = do
-  start <- liftIO (startOf c from)
-  let key = maybe (padded coinsKeySize prefix) (\n -> coinKey ak (fromIntegral n) 0) start
-  prefixC c.view coinsName prefix key .| (dropC skip >> mapC id) .| batchesC 32 .| mapMC batch .| concatC
+-- passed over without being decoded.
+chainUnspentsPastC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> ConduitT i (Unspent n) IO ()
+chainUnspentsPastC c from a skip = liftIO (coinRows c from a skip) >>= go
+  where
+    go rows = do
+      page <- liftIO (rows 32)
+      liftIO (unspentsOf c a page) >>= yieldMany
+      unless (length page < 32) (go rows)
+
+-- | The rows of the unspent outputs of an address after so many: each
+-- call gives the next ones, as many as it asks for, fewer at the end.
+coinRows :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> IO (Int -> IO [(ByteString, ByteString)])
+coinRows c from a skip = do
+  start <- startOf c from
+  pull <- c.view.range coinsName (maybe (padded coinsKeySize prefix) (\n -> coinKey ak (fromIntegral n) 0) start)
+  ended <- newIORef False
+  let next =
+        pull >>= \case
+          Just row@(k, _) | prefix `BS.isPrefixOf` k -> return (Just row)
+          _ -> writeIORef ended True >> return Nothing
+      rows acc n
+        | n <= 0 = return (reverse acc)
+        | otherwise = next >>= maybe (return (reverse acc)) (\row -> rows (row : acc) (n - 1))
+      pass n = when (n > 0) (next >>= mapM_ (const (pass (n - 1))))
+  pass skip
+  return $ \n -> readIORef ended >>= \e -> if e then return [] else rows [] n
   where
     ak = keyOf c a
     prefix = coinPrefix ak
-    batch rows = do
-      coins <- forM rows $ \(k, v) -> do
-        (_, n, i) <- orFail "a key of coins" (decodeCoinKey k)
-        (amount, script) <- orFail ("an unspent output of " <> show a) (decodeCoin a v)
-        ref <- refOf c (fromIntegral n)
-        return (fromIntegral n, ref, i, amount, script)
-      ids <- idsOfNumbers c [n | (n, _, _, _, _) <- coins]
-      return
-        [ Unspent {block = ref, outpoint = OutPoint h i, value = Satoshi amount, script, address = Just a}
-        | ((_, ref, i, amount, script), h) <- zip coins ids
-        ]
+
+-- | Unspent outputs of an address from their rows ('coinRows'): each has
+-- the address given and the place of its number, from the blocks.
+unspentsOf :: Chain n -> Address n -> [(ByteString, ByteString)] -> IO [Unspent n]
+unspentsOf c a rows = withPlaces c $ \places -> forM rows $ \(k, v) -> do
+  (_, n, index) <- orFail "a key of coins" (decodeCoinKey k)
+  (hash, amount, script) <- orFail ("an unspent output of " <> show a) (coinOf v)
+  ref <- placeOf places (fromIntegral n)
+  return Unspent {block = ref, outpoint = OutPoint {hash, index}, value = Satoshi amount, script, address = Just a}
+  where
+    coinOf = decodeCoin a
 
 -- | The unspent outputs of an address in the chain after so many, at most
 -- so many (none for no limit), as a list: what @Query.Pooled.coinsPast@
 -- gives for one address that the pool does not touch.
 unspentsPast :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> Int -> IO [Unspent n]
-unspentsPast c from a skip most =
-  runConduit (chainUnspentsPastC c from a skip .| (if most <= 0 then mapC id else takeC most) .| sinkList)
+unspentsPast c from a skip most = do
+  rows <- coinRows c from a skip
+  rows (if most <= 0 then maxBound else most) >>= unspentsOf c a
 
 -- | The outputs of 'unspentsPast' in pages of so many, each made by a
 -- function: what @Query.Pooled.coinPagesOf@ gives for one address that
--- the pool does not touch.
+-- the pool does not touch. A page takes its rows in its turn, and reads
+-- the ids of its transactions after it: pages asked for at once share
+-- that work.
 unspentPages :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
-unspentPages c from a skip most size make =
-  conduitPages size (chainUnspentsPastC c from a skip .| (if most <= 0 then mapC id else takeC most) .| mapC make) return
+unspentPages c from a skip most size make = do
+  rows <- coinRows c from a skip
+  let page left = do
+        let want = min size left
+        these <- rows want
+        return (these, if length these < want || want == left then Nothing else Just (left - want))
+      step left =
+        page left >>= \case
+          ([], _) -> return Nothing
+          (these, next) -> return (Just (items these, next))
+  (these, next) <- page (if most <= 0 then maxBound else most)
+  first <- items these
+  maybe (return (Pages first [])) (\left -> Pages first <$> orderedPages left step) next
+  where
+    items these = map make <$> unspentsOf c a these
 
 -------------------------------------------------------------------------------
 -- Tokens of Bitcoin Cash
@@ -1139,7 +1190,7 @@ chainCatTxsC c from cat =
       (CatTxOf _ n, _) -> Just (fromIntegral n :: Word64)
       _ -> Nothing
     refs ns = do
-      places <- mapM (refOf c) ns
+      places <- withPlaces c $ \p -> mapM (placeOf p) ns
       ids <- idsOfNumbers c ns
       return (zipWith (\block txid -> TxRef {block, txid}) places ids)
 
@@ -1152,10 +1203,10 @@ chainCatUnspentsC c from cat =
     output = \case
       (CatOutOf _ n i, v) -> Just (fromIntegral n :: Word64, i, v)
       _ -> Nothing
-    outs rows = do
+    outs rows = withPlaces c $ \places -> do
       decoded <- forM rows $ \(n, i, v) -> do
         OutVal value script <- orFail "an unspent output of a category" (decodeOutVal v)
-        ref <- refOf c n
+        ref <- placeOf places n
         return (ref, i, value, script)
       ids <- idsOfNumbers c [n | (n, _, _) <- rows]
       return

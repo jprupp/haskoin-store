@@ -47,6 +47,10 @@ checks blocks seeds = do
   (Blocks.newest blocks >>= Blocks.heightOf blocks . (.hash)) `shouldBe` Just (fromIntegral n - 1)
   map (Blocks.heightOfNumber blocks) (concat [[firstOf h, firstOf h + 2] | h <- heights]) `shouldBe` concat [[Just h, Just h] | h <- heights]
   Blocks.heightOfNumber blocks (firstOf (fromIntegral n)) `shouldBe` Nothing
+  let numbers = [Blocks.Numbers {height = h, first = firstOf h, end = firstOf (h + 1)} | h <- heights]
+  map (Blocks.numbersAt blocks) heights `shouldBe` map Just numbers
+  map (Blocks.blockOfNumber blocks . (.first)) numbers `shouldBe` map Just numbers
+  Blocks.numbersAt blocks (fromIntegral n) `shouldBe` Nothing
   Blocks.at blocks (fromIntegral n) `shouldBe` Nothing
 
 added :: [Word32] -> Blocks.Blocks

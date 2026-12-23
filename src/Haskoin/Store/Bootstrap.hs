@@ -204,7 +204,7 @@ import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Database.Rocks.BlockIndex (leftForGoodOps, settleBlockMode)
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Database.Rocks.TxSlots (slotsFile)
-import Haskoin.Store.Database.Rocks.Version (checkVersion, currentVersion)
+import Haskoin.Store.Database.Rocks.Version (checkVersion)
 import Haskoin.Store.Database.Schema
   ( addressesKeySize,
     addressesName,
@@ -746,7 +746,7 @@ folderWith f b node = do
             ],
           bounds = [(spendersName, txCount)],
           tags =
-            [ (versionTag, B8.pack (show currentVersion)),
+            [ (versionTag, B8.pack (show Schema.storeVersion)),
               (blockModeTag, hexOf (encode (SharedFilesMode b.shared.blocks b.shared.index))),
               (leftForGoodTag, B8.pack (show (leftForGood chain)))
             ]

@@ -80,14 +80,14 @@ spec = describe "the records of the sediment folder" $ do
       forAll ((,,) <$> arbitraryTxHash <*> genHolderAddress <*> genHolderAddress) $ \(c, a, b) ->
         compare (tokensKey (HolderOf c a)) (tokensKey (HolderOf c b)) === compare a b
     prop "values of the runs" $
-      forAll ((,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number) $ \(b, t, address, amount) ->
+      forAll ((,,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number <*> arbitraryTxHash) $ \(b, t, address, amount, txid) ->
         conjoin
           [ decodeBalance (encodeBalance b) === Right b,
             decodeTokBal (encodeTokBal t) === Right t,
             decodeOutVal (encodeOutVal (OutVal amount "\x6a\x01")) === Right (OutVal amount "\x6a\x01"),
-            decodeCoin address (encodeCoin address amount "\x6a") === Right (amount, "\x6a"),
+            decodeCoin address (encodeCoin address txid amount "\x6a") === Right (txid, amount, "\x6a"),
             case addressToScriptBS address of
-              Just script -> decodeCoin address (encodeCoin address amount script) === Right (amount, script)
+              Just script -> decodeCoin address (encodeCoin address txid amount script) === Right (txid, amount, script)
               Nothing -> property True
           ]
     it "refuses records of another size and a balance with bytes after it" $ do
@@ -214,12 +214,16 @@ goldens =
     ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff8", "02000000", zeros 25]),
     ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
     ("a row", rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0], ["2345030111700203e8", "2344500102030405"]),
-    ("a coin of a standard script", encodeCoin p2pkh 0x0102 p2pkhScript, ["0000000000000102"]),
-    ("a coin of another script", encodeCoin p2pkh 0x0102 "\x6a", ["0000000000000102", "6a"]),
+    ("a coin of a standard script", encodeCoin p2pkh coinTxid 0x0102 p2pkhScript, ["0000000000000102", T.replicate 32 "07"]),
+    ("a coin of another script", encodeCoin p2pkh coinTxid 0x0102 "\x6a", ["0000000000000102", T.replicate 32 "07", "6a"]),
     ("a token balance", encodeTokBal (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]),
     ("a transaction of a category", catTxMarker, ["01"]),
     ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
   ]
+
+-- | The txid of the coins above.
+coinTxid :: TxHash
+coinTxid = either error id (decodeTxId (BS.replicate 32 7))
 
 -- | The first 212 bytes of 'block0', up to its undo place: header, hash,
 -- chain work, then the numbers, all most significant byte first.

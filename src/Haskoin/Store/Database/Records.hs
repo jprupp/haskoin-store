@@ -86,6 +86,7 @@ module Haskoin.Store.Database.Records
     blockRecordSize,
     encodeBlockRecord,
     decodeBlockRecord,
+    word64At,
     recordHead,
 
     -- * Transactions
@@ -196,9 +197,10 @@ import Data.Bytewise
   )
 import Data.Hashable (Hashable)
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word32, Word64, Word8, byteSwap64)
 import Foreign.Ptr (Ptr, plusPtr)
-import Foreign.Storable (pokeByteOff)
+import Foreign.Storable (peekByteOff, pokeByteOff)
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Generics (Generic)
 import Haskoin
   ( Address,
@@ -216,6 +218,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (Balance (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -------------------------------------------------------------------------------
 -- Numbers in few bytes
@@ -304,8 +307,9 @@ addressKey keyed address
 data BlockRecord = BlockRecord
   { header :: !BlockHeader,
     hash :: !BlockHash,
-    -- | chain work up to and with this block
-    work :: !Integer,
+    -- | chain work up to and with this block. Lazy: most reads of a
+    -- record do not want it, and a large number is slow to make.
+    work :: Integer,
     size :: !Word32,
     weight :: !Word32,
     -- | transactions of the block
@@ -417,7 +421,16 @@ workBytes w
 
 -- | Chain work from its 32 bytes.
 workOf :: ByteString -> Integer
-workOf = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0
+workOf bytes = foldl' (\acc at -> acc `shiftL` 64 .|. fromIntegral (word64At bytes at)) 0 [0, 8, 16, 24]
+
+-- | The 8 bytes at an offset of some bytes, which must have them, as a number, most
+-- significant byte first.
+word64At :: ByteString -> Int -> Word64
+word64At bytes offset = case targetByteOrder of
+  LittleEndian -> byteSwap64 word
+  BigEndian -> word
+  where
+    word = unsafeDupablePerformIO (BU.unsafeUseAsCString bytes (`peekByteOff` offset))
 
 -- | A number of a place in 4 bytes, or an error.
 word32 :: String -> Int -> Word32
@@ -729,27 +742,34 @@ decodeBalance bytes = do
     else Left ("a balance with " <> show (BS.length bytes - e) <> " bytes after it")
 
 -- | An unspent output of an address in @coins@: its amount (8 bytes, most
--- significant first), then its script only if it is not the script that
--- haskoin-core makes of the address (pay to a public key, outputs with
--- tokens).
-encodeCoin :: Address n -> Word64 -> ByteString -> ByteString
-encodeCoin address amount script
-  | addressToScriptBS address == Just script = amountBytes
-  | otherwise = amountBytes <> script
+-- significant first), its txid (32 bytes), then its script only if it is
+-- not the script that haskoin-core makes of the address (pay to a public
+-- key, outputs with tokens). The txid is in @ids@ too, under the tx number
+-- of the key: here a list of unspent outputs reads it with the row, and
+-- not once more for each output.
+encodeCoin :: Address n -> TxHash -> Word64 -> ByteString -> ByteString
+encodeCoin address txid amount script
+  | addressToScriptBS address == Just script = fixed
+  | otherwise = fixed <> script
   where
-    amountBytes = runPut (putBE @Word64 amount)
+    fixed = runPut (putBE @Word64 amount) <> encodeTxId txid
 
--- | The amount and script of an unspent output of an address, from its
+-- | The txid, amount and script of an unspent output of an address, from its
 -- bytes in @coins@.
-decodeCoin :: Address n -> ByteString -> Either String (Word64, ByteString)
-decodeCoin address bytes
-  | BS.length bytes < 8 = Left ("an unspent output of " <> show (BS.length bytes) <> " bytes")
-  | BS.length bytes > 8 = Right (amount, BS.drop 8 bytes)
-  | otherwise = case addressToScriptBS address of
-      Just script -> Right (amount, script)
-      Nothing -> Left "an unspent output without its script, of an address that has none"
+decodeCoin :: Address n -> ByteString -> Either String (TxHash, Word64, ByteString)
+decodeCoin address = coin
   where
-    amount = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 8 bytes)
+    -- made once for all the outputs that one application to an address decodes
+    own = addressToScriptBS address
+    coin bytes
+      | BS.length bytes < 40 = Left ("an unspent output of " <> show (BS.length bytes) <> " bytes")
+      | otherwise = do
+          txid <- decodeTxId (BS.take 32 (BS.drop 8 bytes))
+          script <- case own of
+            _ | BS.length bytes > 40 -> Right (BS.drop 40 bytes)
+            Just script -> Right script
+            Nothing -> Left "an unspent output without its script, of an address that has none"
+          Right (txid, word64At bytes 0, script)
 
 -- | A token balance in @tokens@ (kind 13): the 40 bytes of RocksDB.
 encodeTokBal :: TokBalVal -> ByteString

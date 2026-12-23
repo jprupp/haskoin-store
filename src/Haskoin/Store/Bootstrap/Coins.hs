@@ -736,7 +736,8 @@ coinRecordsOf atOnce _ keyed firsts build buckets out =
   where
     record path put c = forM_ (scriptToAddressBS c.script) $ \(address :: Address n) -> do
       number <- either (throwIO . TableError path) pure (placeNumber firsts c.height c.position)
-      put (R.coinKey (addressKey keyed address) number (be32At c.key 32)) (encodeCoin address c.value c.script)
+      txid <- either (throwIO . TableError path) pure (R.decodeTxId (B.take 32 c.key))
+      put (R.coinKey (addressKey keyed address) number (be32At c.key 32)) (encodeCoin address txid c.value c.script)
 
 -- | The memory, in bytes, that a task of 'coinRecordsOf' is planned with:
 -- a bucket of 40 MB, the two buffers of its writer, and room for a bucket

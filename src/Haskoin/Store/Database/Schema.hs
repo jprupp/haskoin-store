@@ -28,7 +28,7 @@
 -- | @addresses@| sorted run | address key · sub (16 bytes)    | balance or history row  |
 -- +------------+------------+---------------------------------+-------------------------+
 -- | @coins@    | sorted run | address key · ~tx number ·      | unspent output of an    |
--- |            |            | output index (20 bytes)         | address                 |
+-- |            |            | output index (20 bytes)         | address, with its txid  |
 -- +------------+------------+---------------------------------+-------------------------+
 -- | @tokens@   | sorted run | kind · 65 bytes (66 bytes)      | CashTokens tables, on   |
 -- |            |            |                                 | Bitcoin Cash only       |
@@ -190,7 +190,7 @@ tokensKeySize = tokensKeyLength
 -- Raised when a change of the tables makes older folders unreadable, or
 -- wrong ("Haskoin.Store.Database.Version").
 storeVersion :: Word32
-storeVersion = 34
+storeVersion = 35
 
 -- | The tag of the version of the store's data: was @VersionKey@.
 versionTag :: ByteString

@@ -84,13 +84,14 @@ spec = do
         coinAt index height position = CoinRecord (B.replicate 32 5 <> runPut (putBE (index :: Word32))) height position 70
         address n = either error id (scriptToAddressBS (paying n)) :: Address 'BtcRegTest
         keyOf n = R.coinKey (R.addressKey hashOf (address n))
+        fives = either error id (R.decodeTxId (B.replicate 32 5))
     it "have the address, the tx number and the index as their key, and leave out a coin with no address" $ do
       let coins = [coinAt 9 2 1 (paying 200), coinAt 1 1 2 (paying 3), coinAt 0 1 0 "\x51", coinAt 0 1 2 (paying 3)]
       recordsOf (encoded coins)
         `shouldReturn` ( 4,
-                         [ (keyOf 3 3 0, R.encodeCoin (address 3) 70 (paying 3)),
-                           (keyOf 3 3 1, R.encodeCoin (address 3) 70 (paying 3)),
-                           (keyOf 200 5 9, R.encodeCoin (address 200) 70 (paying 200))
+                         [ (keyOf 3 3 0, R.encodeCoin (address 3) fives 70 (paying 3)),
+                           (keyOf 3 3 1, R.encodeCoin (address 3) fives 70 (paying 3)),
+                           (keyOf 200 5 9, R.encodeCoin (address 200) fives 70 (paying 200))
                          ]
                        )
       recordsOf "" `shouldReturn` (0, [])

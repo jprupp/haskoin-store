@@ -442,7 +442,7 @@ viewOf db blockTxs = do
     AddrTxKey a sp -> return (rowKey (ak a) sp, bytes)
     other -> fail ("a key of addr-tx: " <> show other)
   coins <- rows db addrOutCF $ \k (OutVal amount script) -> case k :: AddrOutKey n of
-    AddrOutKey a ref p -> return (coinKey (ak a) (fromIntegral (numberOf ref)) p.index, encodeCoin a amount script)
+    AddrOutKey a ref p -> return (coinKey (ak a) (fromIntegral (numberOf ref)) p.index, encodeCoin a p.hash amount script)
     other -> fail ("a key of addr-out: " <> show other)
   tokBals <- rows db tokBalCF $ \k (v :: TokBalVal) -> case k :: TokBalKey n of
     TokBalKey a c -> return (tokensKey (TokBalOf (ak a) c), encodeTokBal v)
@@ -587,6 +587,7 @@ compareReads db chain made = do
         same "txids in slots" <$> Q.getTxIdsIn db [(s, r) | (r, s) <- oldPlaces] <*> C.getTxIdsIn chain [(s, r) | (r, s) <- newPlaces],
         same "spenders" <$> mapM (Q.getChainSpender db) outpoints <*> mapM (C.getChainSpender chain) outpoints,
         same "spenders of transactions" <$> Q.chainSpendersOf db oldTds <*> C.chainSpendersOf chain newTds,
+        same "spenders of transactions, the last first" <$> Q.chainSpendersOf db (reverse oldTds) <*> C.chainSpendersOf chain (reverse newTds),
         same "transactions with spenders"
           <$> (map (IntMap.toList . (.spenders)) <$> Q.withChainSpenders db [(txHash td.tx, td) | td <- oldTds])
           <*> (map (IntMap.toList . (.spenders)) <$> C.withChainSpenders chain [(txHash td.tx, td) | td <- newTds]),

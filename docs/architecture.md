@@ -229,7 +229,7 @@ changes, and a request reads one view.
 | `txids` | The tx number of an id. A hash index, with a seed that belongs to the folder. | txid |
 | `spenders` | The transaction and input that spend each output; all ones if nothing does. 8 bytes. | output number |
 | `addresses` | For each address: its balance, and its history, in rows of one span each. | address key, then a number of 4 bytes |
-| `coins` | The unspent outputs of each address: amount, and the script if it is not the usual script of the address. | address key, transaction number, output index |
+| `coins` | The unspent outputs of each address: amount, the id of the transaction, and the script if it is not the usual script of the address. | address key, transaction number, output index |
 | `tokens` | The CashTokens records (below). Bitcoin Cash only. | kind, then 65 bytes |
 
 A **tx number** is the count of transactions before a transaction in the main chain, in 4 bytes; an **output number**

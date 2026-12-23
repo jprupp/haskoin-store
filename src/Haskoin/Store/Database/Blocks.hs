@@ -41,10 +41,13 @@ module Haskoin.Store.Database.Blocks
     newest,
     heightOf,
     heightOfNumber,
+    Numbers (..),
+    blockOfNumber,
+    numbersAt,
   )
 where
 
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BU
@@ -57,7 +60,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Haskoin (BlockHash, BlockHeight)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
-import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, decodeBlockRecord)
+import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, decodeBlockRecord, word64At)
 import Prelude hiding (truncate)
 
 -- | The blocks of the main chain from the genesis block up to a block.
@@ -65,6 +68,8 @@ data Blocks = Blocks
   { rows :: !Int,
     -- | the records, @chunkRows@ a chunk; the last chunk holds the rest
     chunks :: !(V.Vector ByteString),
+    -- | the first tx number of each chunk
+    starts :: !(VU.Vector Word64),
     -- | the start of the hash and the height of the blocks up to some
     -- height, in order
     sorted :: !(VU.Vector (Int, Int)),
@@ -78,7 +83,7 @@ chunkRows = 256
 
 -- | No blocks: those of an empty folder.
 noBlocks :: Blocks
-noBlocks = Blocks {rows = 0, chunks = V.empty, sorted = VU.empty, added = IntMap.empty}
+noBlocks = Blocks {rows = 0, chunks = V.empty, starts = VU.empty, sorted = VU.empty, added = IntMap.empty}
 
 -- | How many blocks: the height of the newest, plus one.
 size :: Blocks -> Int
@@ -96,11 +101,13 @@ append bytes b
       let (whole, lastChunk) = case V.unsnoc b.chunks of
             Just (before, c) | BS.length c < chunkRows * blockRecordSize -> (before, c)
             _ -> (b.chunks, BS.empty)
+          chunks = whole <> V.fromList (split (lastChunk <> bytes))
       return $
         settle
           Blocks
             { rows = b.rows + new,
-              chunks = whole <> V.fromList (split (lastChunk <> bytes)),
+              chunks,
+              starts = startsOf chunks,
               sorted = b.sorted,
               added = foldl' (\m (k, h) -> IntMap.insertWith (<>) k [h] m) b.added entries
             }
@@ -133,7 +140,12 @@ truncate n b
       let (whole, rest) = n `divMod` chunkRows
           kept = V.take whole b.chunks
           part = BS.take (rest * blockRecordSize) (b.chunks V.! whole)
-       in b {rows = n, chunks = if rest == 0 then kept else V.snoc kept part}
+          chunks = if rest == 0 then kept else V.snoc kept part
+       in b {rows = n, chunks, starts = startsOf chunks}
+
+-- | The first tx number of each chunk. No chunk is empty.
+startsOf :: V.Vector ByteString -> VU.Vector Word64
+startsOf = VU.convert . V.map (`firstOf` 0)
 
 -- | The record of the block at a height, if the chain has one.
 at :: Blocks -> BlockHeight -> Maybe BlockRecord
@@ -175,18 +187,55 @@ heightOf b hash = fromIntegral <$> find isIt (IntMap.findWithDefault [] prefix b
 
 -- | The height of the block of the main chain that holds a tx number.
 heightOfNumber :: Blocks -> Word64 -> Maybe BlockHeight
-heightOfNumber b n
-  | b.rows == 0 || firstIn b 0 > n = Nothing
-  | otherwise =
-      let h = go 0 (b.rows - 1)
-       in if n < firstIn b h + countIn b h then Just (fromIntegral h) else Nothing
+heightOfNumber b n = (.height) <$> blockOfNumber b n
+
+-- | A block as the search for a tx number finds it.
+data Numbers = Numbers
+  { height :: !BlockHeight,
+    -- | the number of its first transaction
+    first :: !Word64,
+    -- | the number after that of its last
+    end :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | The tx numbers of the block at a height, if the chain has one.
+numbersAt :: Blocks -> BlockHeight -> Maybe Numbers
+numbersAt b height
+  | inside b height =
+      let (c, row) = fromIntegral height `divMod` chunkRows
+          chunk = b.chunks V.! c
+          first = firstOf chunk row
+       in Just Numbers {height, first, end = first + countOf chunk row}
+  | otherwise = Nothing
+
+-- | The block of the main chain that holds a tx number: a search for its
+-- chunk, then one inside the chunk. It reads two numbers of a record and
+-- decodes nothing else: every row of a history or of a list of unspent
+-- outputs asks for it.
+blockOfNumber :: Blocks -> Word64 -> Maybe Numbers
+blockOfNumber b n
+  | b.rows == 0 || VU.unsafeIndex b.starts 0 > n = Nothing
+  | n < end = Just Numbers {height = fromIntegral (c * chunkRows + row), first, end}
+  | otherwise = Nothing
   where
-    -- the highest block whose first number is not above n
-    go lo hi
-      | lo >= hi = lo
-      | otherwise =
-          let mid = (lo + hi + 1) `div` 2
-           in if firstIn b mid <= n then go mid hi else go lo (mid - 1)
+    c = highest (VU.unsafeIndex b.starts) (VU.length b.starts - 1)
+    chunk = V.unsafeIndex b.chunks c
+    row = highest (firstOf chunk) (BS.length chunk `div` blockRecordSize - 1)
+    first = firstOf chunk row
+    end = first + countOf chunk row
+    -- the highest of the places from 0 whose number is not above n: that
+    -- of 0 is not
+    highest :: (Int -> Word64) -> Int -> Int
+    highest numberOf = go 0
+      where
+        go !lo !hi
+          | lo >= hi = lo
+          | numberOf mid <= n = go mid hi
+          | otherwise = go lo (mid - 1)
+          where
+            mid = (lo + hi + 1) `div` 2
+    {-# INLINE highest #-}
 
 -- | The bytes of the record at a height below 'Haskoin.Store.Database.Blocks.size'.
 recordIn :: Blocks -> Int -> ByteString
@@ -200,15 +249,17 @@ hashIn b h = case decodeSmall (BS.take 32 (BS.drop 80 (recordIn b h))) of
   Right hash -> hash
   Left e -> error ("hash of the block at height " <> show h <> ": " <> e)
 
--- | The first tx number in a record: after the header, the hash, the work
--- and three numbers of 4 bytes.
-firstIn :: Blocks -> Int -> Word64
-firstIn b h = number (BS.take 8 (BS.drop 156 (recordIn b h)))
+-- | The first tx number in the record at a row of a chunk: after the
+-- header, the hash, the work and three numbers of 4 bytes.
+firstOf :: ByteString -> Int -> Word64
+firstOf chunk row = word64At chunk (row * blockRecordSize + 156)
+{-# INLINE firstOf #-}
 
--- | How many transactions a record says its block has: the 4 bytes before
--- its first tx number.
-countIn :: Blocks -> Int -> Word64
-countIn b h = number (BS.take 4 (BS.drop 152 (recordIn b h)))
+-- | How many transactions the record at a row of a chunk says its block
+-- has: the 4 bytes before its first tx number.
+countOf :: ByteString -> Int -> Word64
+countOf chunk row = word64At chunk (row * blockRecordSize + 152) `shiftR` 32
+{-# INLINE countOf #-}
 
 -- | A number, most significant byte first.
 number :: ByteString -> Word64
