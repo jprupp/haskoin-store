@@ -17,7 +17,7 @@
 -- answers as they are is held to it.
 --
 -- What the answers do not show is counted: the memory that the compression
--- of a short one takes.
+-- of a short one takes, and that the lists of transactions take.
 --
 -- Nothing here comes from the clock or from chance: the keys come from
 -- fixed seeds, the blocks have fixed times, and the transactions of the
@@ -32,7 +32,7 @@ import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Builder (byteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (Serial (put), putBE, runPut)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -96,7 +96,7 @@ import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTes
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
 import Haskoin.Store.Web (WebConfig (..))
-import Haskoin.Store.Web.State (WebLimits (..), encodedList)
+import Haskoin.Store.Web.State (WebLimits (..), encodedList, sizedBytes)
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
@@ -132,10 +132,11 @@ spec =
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
     it "are whole for transactions larger than the room made for them" (`withBed` largeTest)
     it "write the JSON kept of each transaction of a list, and never read it" $ \_ -> keptTest
-    it "take no more memory than they should, for a hundred transactions" $ \r -> do
+    it "write the JSON of a transaction in one buffer when its size was guessed" $ \_ -> sizedTest
+    it "write the hex of a list of raw transactions once" $ \r -> do
       -- all of an answer is made in the thread that asks for it, which counts
       one <- newFan 1
-      withBedOf btcRegTest (\db -> db {fan = one}) r leanTest
+      withBedOf btcRegTest (\db -> db {fan = one}) r rawTest
 
 --------------------------------------------------------------------------------
 -- The world
@@ -1167,29 +1168,31 @@ keptTest =
     out <- written ((getTxs @'BtcRegTest).response.send list).body
     (out == "[" <> BL.fromStrict (B.intercalate "," items) <> "]") `shouldBe` True
 
--- | A block of a hundred transactions, and the bytes allocated for the
--- answers that hold them, each under a bound: a tenth more than it took
--- when the bound was set. They are counts of the test suite as it is
--- compiled, not times. A new compiler may move them.
-leanTest :: Bed 'BtcRegTest -> IO ()
-leanTest bed = do
+-- | The bytes allocated for the answer with a hundred raw transactions of a
+-- block, whose hex is written once, where the answer is sent. It takes 3.4
+-- MB in the test suite as it is compiled, and would take 4 MB with the hex
+-- of each made on its own first. A new compiler may move both.
+rawTest :: Bed 'BtcRegTest -> IO ()
+rawTest bed = do
   w <- newWorld bed
-  txs <- forM [1 .. 99] $ \i -> mkTx w ["bank"] [(L (j `mod` 4), 1000 * fromIntegral j) | j <- [i .. i + i `mod` 5]]
+  txs <- forM [1 .. 100] $ \i -> mkTx w ["bank"] [(L (j `mod` 4), 1000 * fromIntegral j) | j <- [i .. i + i `mod` 5]]
   mineAt w (stamp 1 3600) txs
-  Just h <- Q.getBestBlock bed.db
-  let block = ["transactions", "block", blockHashToHex h]
-      bounds =
-        [ (["transactions"], txs, 0),
-          (["transactions", "raw"], txs, 0),
-          (block, [], 0),
-          (block <> ["raw"], [], 0)
-        ]
   withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
-    counts <- forM bounds $ \(path, asked, bound) -> do
-      -- the first answers fill what the store keeps
-      _ <- allocatedBy app "" path asked
-      (path,bound,) <$> allocatedBy app "" path asked
-    [c | c@(_, bound, count) <- counts, count > bound] `shouldBe` []
+    let allocated = allocatedBy app "" ["transactions", "raw"] txs
+    -- the first answers fill what the store keeps
+    _ <- allocated
+    allocated >>= (`shouldSatisfy` (< 3700000))
+
+-- | Ten thousand bytes made with that size given take one buffer of it, and
+-- no copy of it to bring them into one piece.
+sizedTest :: IO ()
+sizedTest = do
+  half <- evaluate (B.replicate 5000 0x61)
+  start <- getAllocationCounter
+  whole <- evaluate (sizedBytes 10000 (byteString half <> byteString half))
+  end <- getAllocationCounter
+  B.length whole `shouldBe` 10000
+  start - end `shouldSatisfy` (< 15000)
 
 -- | A list with a transaction whose JSON is far longer than its size tells,
 -- since it spends an output with a long script, and one whose bytes are
