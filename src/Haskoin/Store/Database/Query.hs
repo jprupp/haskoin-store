@@ -308,7 +308,7 @@ getSpanEntries :: (KnownNetwork n) => DatabaseReader n -> Word32 -> [ByteString]
 getSpanEntries r sp ks = withChain r (\c -> C.getSpanEntries c sp ks)
 
 -- | Where an output of the main chain was made, and where it is spent
--- ('C.outputPlaces').
+-- ('Haskoin.Store.Database.Chain.outputPlaces').
 outputPlaces :: DatabaseReader n -> OutPoint -> IO (Maybe (BlockRef, Maybe BlockRef))
 outputPlaces r p = withChain r (\c -> C.outputPlaces c p)
 
