@@ -41,7 +41,9 @@ store again. Where they are:
   100 items when no `limit` is given (`defaultListItems`).
   `Haskoin.Store.Web`: the admission control's minimum of two long requests
   a core (`minRequestsPerCore`), target of 25 ms (`targetDelay`), line of
-  64 (`requestQueue`) and wait of a second (`requestWait`)
+  64 (`requestQueue`) and wait of a second (`requestWait`), and the turns
+  for lists of more than 5,000 entries (`hugeItems`,
+  `hugeTurnsPerCore`, `hugePlacesPerCore`, `hugeWait`, `hugeKeep`)
   ([Overload](monitoring.md#overload)), and a warning in the log for a request of 5
   seconds (`slowRequest`). `tickerRefresh` of `Haskoin.Store.Web.Binfo`,
   prices every 90 seconds. `socketMode` of `Haskoin.Store.Web.Listen`,
