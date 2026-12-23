@@ -414,8 +414,9 @@ to ask takes a new one.
 
 ## The web server
 
-The web server answers each request in a thread of its own, which other threads help with a long list. What those
-threads share:
+The web server answers each request in the thread of its connection, or in a thread apart if it is long
+([congestion-control.md](congestion-control.md#which-thread-answers)), and other threads help with a long list. What
+those threads share:
 
 | Protocol | Machine | Rule |
 | --- | --- | --- |

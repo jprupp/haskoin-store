@@ -15,8 +15,8 @@
 -- (CoDel). @docs\/congestion-control.md@ explains the design for a reader
 -- new to congestion control.
 --
--- The web server answers each request in a thread of its own, and GHC gives
--- every thread a turn, with no priorities. A server that is asked for more
+-- The web server answers requests in many threads, and GHC gives every
+-- thread a turn, with no priorities. A server that is asked for more
 -- than its cores can do therefore slows down for everyone at once: each
 -- request takes longer, so more of them are in flight, so each gets fewer
 -- turns. Then @\/health@, which only reads memory, takes as long as a path

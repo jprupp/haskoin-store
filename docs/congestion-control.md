@@ -66,14 +66,39 @@ probes while nothing is admitted. After a step of the controller in which no lon
 the probes and the controller stop, and wait for the next long request to take a slot or wait for one: an event,
 not a timer.
 
-It rises only when the cores have more to do than they can. A thread that waits for the disk in a safe foreign
-call is not in the queue, so it does not raise it. The pauses of GHC's collector are taken out: they stop idle
+It rises when the cores have more to do than they can, and when a thread that is held on a core computes for long
+there ([Which thread answers](#which-thread-answers)). A thread that waits for the disk in a safe foreign call is
+not in the queue, so it does not raise it. The pauses of GHC's collector are taken out: they stop idle
 cores as much as busy ones, and fewer slots would not shorten them.
 
 Every half second the controller takes the 90th percentile of the lateness, weighted by time so that every
 capability counts alike. That is the delay.
 
 The latency of the requests is not the signal: a slow request may just be a big one.
+
+## Which thread answers
+
+Each connection has a thread, held on one core: the first connection on the first core, the second on the next, and
+so on in turn. A thread that is not held is moved to an idle core nearly each time that the network wakes it, and
+each request then wakes a second core for nothing.
+
+The price is that a held thread cannot go to an idle core. While one computes, the other connections of its core
+wait for up to two of GHC's time slices, 40 ms. So nothing may compute for long on the thread of a connection:
+
+| Request | Who answers it |
+| --- | --- |
+| **Light**, **Short** | The thread of the connection. They read one thing. |
+| **Long** | A thread **apart**, which no core holds. The thread of the connection asks for the slot or the turn, and then sleeps until the last byte is sent. |
+| A stream of events, a WebSocket | The thread of the connection: it sleeps between events. The addresses of an xpub that a client watches are derived apart. |
+
+The probes are held as the connections are, so the signal is what a request really waits. If long requests computed
+on held threads, one of them could put the delay over the target while the other cores are idle: the limit would
+stay where it is, and CoDel would refuse requests that those cores could answer.
+
+A connection that is stopped, by its timeout or because the server ends, stops the thread apart and waits for it. A
+slot, a turn or a view of the database is thus free only once the work that used it has ended.
+
+Over HTTP/2 the library answers each request on threads of its own, which no core holds.
 
 ## The controller
 
