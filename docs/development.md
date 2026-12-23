@@ -94,6 +94,12 @@ Pointing `extra-deps` at a sibling checkout such as `../haskoin-core` is fine
 for local testing, but CI rejects it (`check-stack-paths`). A change to the
 wire format is made in haskoin-client, released, and then picked up here.
 
+A dependency whose release has a defect that no release has fixed yet is
+copied into `vendor/`, laid out by Ormolu, with the fix and no other change to
+the code; `stack.yaml` and `flake.nix` both build the copy.
+[vendor/README.md](../vendor/README.md) says what differs and when each
+copy goes.
+
 ## Releasing
 
 `haskell-release` makes a release, once the version in `package.yaml` is

@@ -65,7 +65,8 @@
 -- ('Haskoin.Store.Follow.InSync') tells it ('onSynced'): the member of
 -- the fleet takes no turn before the first, so that a store that starts
 -- behind what it last reported does not speak for old blocks
--- ('Haskoin.Store.Fleet.turn').
+-- ('Haskoin.Store.Fleet.turn'). Right before the first, the follower does
+-- once what was put off to after the start ('afterStart').
 --
 -- = While it reorganises
 --
@@ -148,7 +149,7 @@ import Control.Concurrent.STM
 import Control.Exception (Exception (..), SomeException, finally, fromException, onException, throwIO)
 import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -235,6 +236,11 @@ data FollowerConfig (n :: Net) = FollowerConfig
     -- | the folder of the network, where the marker @rebuild@ goes
     -- ('Haskoin.Store.Prepare.rebuildMarker')
     folder :: !FilePath,
+    -- | done once, by the follower's thread, at the end of the first walk
+    -- that ends with the store at its node's best block, before
+    -- 'onSynced': nothing is imported meanwhile, and the member of the
+    -- fleet takes no turn yet
+    afterStart :: !(IO ()),
     -- | told at the end of each walk that ends with the store at its
     -- node's best block: the member of the fleet takes no turn before the
     -- first ('Haskoin.Store.Fleet.Member.noteSynced')
@@ -327,7 +333,9 @@ data Follower (n :: Net) = Follower
     -- follower started: how deep a reorganisation goes is counted from it
     -- ('Haskoin.Store.Follow.tooDeep'). Each walk raises it to the tip
     -- that it reads, so 0 before the first is the same as the tip
-    highest :: !(IORef BlockHeight)
+    highest :: !(IORef BlockHeight),
+    -- | whether 'afterStart' was done
+    settled :: !(IORef Bool)
   }
 
 -- | An import that failed: the walk stops, for good.
@@ -360,6 +368,7 @@ withFollower config action = do
   checking <- newTVarIO Nothing
   checkTotal <- newTVarIO 0
   highest <- newIORef 0
+  settled <- newIORef False
   let self =
         Follower
           { config,
@@ -374,7 +383,8 @@ withFollower config action = do
             walkedFrom,
             checking,
             checkTotal,
-            highest
+            highest,
+            settled
           }
   startImporter importer
   (_, _, total) <- checkSpan self config.shared
@@ -462,6 +472,7 @@ follow self = do
         >>= \r ->
           reopen >> case r of
             Right (Followed back on) -> do
+              settle
               atomically self.config.onSynced
               clear
               when (back > 0 || on > 1) . say self LevelInfo . T.pack . unwords $
@@ -477,6 +488,10 @@ follow self = do
               | otherwise ->
                   say self LevelWarn $
                     "Could not follow the node, and will at the next event: " <> T.pack (show (e :: SomeException))
+    settle =
+      readIORef self.settled >>= \done -> unless done $ do
+        self.config.afterStart
+        writeIORef self.settled True
     -- the end of a reorganisation
     reopen =
       readTVarIO self.reorganising >>= \shut -> when shut $ do
