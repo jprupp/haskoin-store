@@ -112,6 +112,7 @@ main = do
           checkCoins = \h at (count, amount) -> do
             say . T.pack $
               printf "coins after block %d %s: %d coins of %d satoshis (not checked: no node)" h (T.unpack (hex at)) count amount
+            mapM_ (say . T.pack) (excluded count amount)
             pure (Right ()),
           tell = say . ("step: " <>)
         }
@@ -142,6 +143,24 @@ endOf o say = do
     _ -> pure ()
   say ("building to block " <> T.pack (show height) <> " " <> hex hash)
   pure hash
+
+-- | What of the coins a node leaves out of @gettxoutsetinfo@, and the count
+-- to compare with it. The store's coins are already those of a node's set
+-- ("Haskoin.Store.Bootstrap.Coins", @blockCoins@): they leave out the
+-- genesis block, outputs that can never be spent (@isCoin@: a script that
+-- starts with @OP_RETURN@ or is over 10,000 bytes) and the coinbases of
+-- blocks 91722 and 91812, which those of 91880 and 91842 replaced
+-- (@isBip30Unspendable@). So nothing is subtracted again, and the store
+-- does not count what it leaves out.
+excluded :: Int -> Integer -> [String]
+excluded count amount =
+  [ printf "store's total: %d coins of %d satoshis, already without the coins below" count amount,
+    "excluded already, not counted: the genesis coinbase (height 0)",
+    "excluded already, not counted: outputs whose script starts with OP_RETURN (0x6a)",
+    "excluded already, not counted: scripts over 10,000 bytes",
+    "excluded already, not counted: the coinbases of blocks 91722 and 91812 (BIP30)",
+    printf "comparable to gettxoutsetinfo: %d coins of %d satoshis" count amount
+  ]
 
 hex :: BlockHash -> Text
 hex = blockHashToHex
