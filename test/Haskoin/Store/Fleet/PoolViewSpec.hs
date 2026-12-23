@@ -40,6 +40,9 @@ spec = do
     it "holds nothing after the pool was emptied" $ do
       let (v, _) = follow [Wrote (batch 1 ["a1"] ["t1"] ["s1"]), Moved 2 "tip" True]
       (mayHoldAddress v "a1", mayHoldTx v "t1", maySpendFrom v "s1") `shouldBe` (False, False, False)
+    it "asks for no bytes while it holds nothing" $ do
+      let unread = error "The bytes were asked for"
+      (mayHoldAddress start unread, mayHoldTx start unread, maySpendFrom start unread) `shouldBe` (False, False, False)
     it "does not take an entry after a gap" $
       isNothing (applyNews start "2-0" (News 2 "w" (Published 5))) `shouldBe` True
     it "does not take an entry of another word" $
