@@ -79,6 +79,7 @@ module Haskoin.Store.Fleet.Member
     answeringAt,
     answeringWith,
     answeringFrom,
+    viewedPool,
     TipMoved (..),
 
     -- * Extended public keys
@@ -1531,8 +1532,8 @@ answeringWith m = answeringFrom m Nothing
 -- | 'answeringWith', or, given a view of the pool in memory
 -- ("Haskoin.Store.Fleet.PoolView"), at its tip and version: the request
 -- asks Redis nothing to confirm them, and reads of the pool that the
--- view's sets say find nothing are answered without Redis. The tip must
--- be the view's.
+-- view's sets say find nothing are answered without Redis ('viewedPool').
+-- The tip must be the view's.
 --
 -- Without a view, each read of Redis that takes a state raises the mark
 -- of the store, so that no later request answers from an older view.
@@ -1541,28 +1542,29 @@ answeringFrom ::
   Member n -> Maybe PoolView -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
 answeringFrom m given tip action = case decodeSmall tip of
   Left _ -> return Nothing
-  Right block -> withViewAt m.views block $ \r -> do
-    -- whether a read of Redis since the request began found the tip
-    -- there, or the view gave it
-    checked <- newIORef (isJust given)
-    pin <- case given of
-      Just v -> pinAt tip (v.word, v.version)
-      Nothing -> newPinTelling tip (raiseMark m.viewing)
-    -- a read of the pool that pinned its version found the tip too
-    let confirm =
-          readIORef checked >>= \case
-            True -> return ()
-            False ->
-              readMVar pin.taken >>= \case
-                Just _ -> writeIORef checked True
-                Nothing ->
-                  fleetState m.redis m.keys >>= \case
-                    (Just now, word, version) | now == tip -> do
-                      raiseMark m.viewing (word, version)
-                      writeIORef checked True
-                    _ -> throwIO TipMoved
-        found = writeIORef checked True
-    action pin r (viewedPool given (redisPool m.db.net m.redis m.keys pin found)) confirm
+  Right block -> withViewAt m.views block $ \r -> case given of
+    Just v -> do
+      pin <- pinAt tip (v.word, v.version)
+      action pin r (viewedPool v (redisPool m.db.net m.redis m.keys pin (return ()))) (return ())
+    Nothing -> do
+      -- whether a read of Redis since the request began found the tip
+      -- there
+      checked <- newIORef False
+      pin <- newPinTelling tip (raiseMark m.viewing)
+      -- a read of the pool that pinned its version found the tip too
+      let confirm =
+            readIORef checked >>= \case
+              True -> return ()
+              False ->
+                readMVar pin.taken >>= \case
+                  Just _ -> writeIORef checked True
+                  Nothing ->
+                    fleetState m.redis m.keys >>= \case
+                      (Just now, word, version) | now == tip -> do
+                        raiseMark m.viewing (word, version)
+                        writeIORef checked True
+                      _ -> throwIO TipMoved
+      action pin r (redisPool m.db.net m.redis m.keys pin (writeIORef checked True)) confirm
 
 -------------------------------------------------------------------------------
 -- Extended public keys
@@ -2668,23 +2670,32 @@ redisPool net conn keys pin checked =
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decodeSmall t)
 
--- | The reads of the pool through a view in memory, if there is one
--- ("Haskoin.Store.Fleet.PoolView"): what its sets say that the pool does
--- not hold at its version is answered empty, with no read of Redis, and
--- the rest is read, at the same version. The pin of the reads must be
+-- | The reads of the pool in Redis through a view of it in memory
+-- ("Haskoin.Store.Fleet.PoolView"): what the view's sets say that the pool
+-- does not hold at its version is answered empty, with no read of Redis,
+-- and the rest is read, at the same version. The pin of the reads must be
 -- the view's own, so that the sets and the reads are of one version.
-viewedPool :: forall n. (KnownNetwork n) => Maybe PoolView -> PoolReads n -> PoolReads n
-viewedPool Nothing pool = pool
-viewedPool (Just v) pool =
-  pool
-    { summaries = some address pool.summaries Nothing,
-      postings = some address pool.postings (Nothing, []),
+--
+-- The record of the reads of Redis is made only for a read that the sets
+-- do not answer, so every field is written out here: an update of that
+-- record would make it for each request.
+viewedPool :: forall n. (KnownNetwork n) => PoolView -> PoolReads n -> PoolReads n
+viewedPool v pool =
+  PoolReads
+    { summaries = \as -> some address pool.summaries Nothing as,
+      postings = \as -> some address pool.postings (Nothing, []) as,
       addressTxs = \a start n -> if address a then pool.addressTxs a start n else return [],
       addressOuts = \a start n -> if address a then pool.addressOuts a start n else return [],
       spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),
-      bodies = some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty),
-      spenders = some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing,
-      addressTokens = \a -> if address a then pool.addressTokens a else return []
+      bodies = \hs -> some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty) hs,
+      spenders = \ps -> some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing ps,
+      page = \offset limit -> pool.page offset limit,
+      startingWith = \start -> pool.startingWith start,
+      addressTokens = \a -> if address a then pool.addressTokens a else return [],
+      categoryHolders = \c -> pool.categoryHolders c,
+      categorySummary = \c -> pool.categorySummary c,
+      categoryTxs = \c start n -> pool.categoryTxs c start n,
+      categoryOuts = \c start n -> pool.categoryOuts c start n
     }
   where
     address :: Address n -> Bool
@@ -2692,9 +2703,9 @@ viewedPool (Just v) pool =
     -- read only those that the pool may hold, and answer the others with
     -- what the pool gives for nothing, each in its place
     some :: (a -> Bool) -> ([a] -> IO [b]) -> b -> [a] -> IO [b]
-    some may get none xs = case [x | (x, True) <- marked] of
-      [] -> return (map (const none) xs)
-      held -> place marked <$> get held
+    some may get none xs
+      | not (any may xs) = return (none <$ xs)
+      | otherwise = place marked <$> get [x | (x, True) <- marked]
       where
         marked = [(x, may x) | x <- xs]
         place ((_, False) : more) got = none : place more got

@@ -172,8 +172,8 @@ than the mark:
 - Its `Pin` is made already taken at `(view.word, view.version)`. So every read of the pool that it makes is at that
   version, and `confirm` asks Redis nothing.
 - `viewedPool` lays the sets of that same value of the view over the reads of `redisPool`, and answers from them
-  what they can, with no read of Redis. The sets are used only with the pin that comes from the same value: a pin
-  taken from Redis may be newer than the sets.
+  what they can, with no read of Redis. The record of `redisPool` is made only when a read goes to Redis. The sets
+  are used only with the pin that comes from the same value: a pin taken from Redis may be newer than the sets.
   - `summaries`, `postings`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose
     hash is not in `addrs`: no postings;
   - `bodies`, for an id in neither `txs` nor `spent`: not in the pool, and no output spent there;

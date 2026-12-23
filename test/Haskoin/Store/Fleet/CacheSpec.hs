@@ -342,15 +342,21 @@ listsOf q as = do
       RefArrays (Pages first more) -> (refPageList first <>) . concat <$> mapM (fmap (maybe [] refPageList)) more
   (refs,) <$> q.getAddressesUnspents as defaultLimits
 
--- | With a view of the pool, the transactions and the unspent outputs of
--- addresses that the pool does not touch are read with no call to Redis,
--- and those of others with one call for each list; without a view, with one
--- call for each list whatever the addresses. The answers are those of the
--- scan.
+-- | With a view of the pool, the transactions, the unspent outputs and the
+-- balances of addresses that the pool does not touch are read with no call
+-- to Redis, and those of others with one call for each list and for each
+-- balance read alone; without a view, with as many calls whatever the
+-- addresses. The answers are those of the scan.
 viewCallsTest :: Bed 'BtcRegTest -> IO ()
 viewCallsTest bed = do
   (quiet, busy) <- quietAndBusy bed
-  let cases = [([quiet], 0), ([busy], 2), ([quiet, busy], 2), ([busy, quiet, busy, quiet], 2), ([quiet, quiet], 0)]
+  let cases = [[quiet], [busy], [quiet, busy], [busy, quiet, busy, quiet], [quiet, quiet]]
+      counted :: IO a -> IO (a, Integer)
+      counted act = do
+        ran <- commandsRun bed
+        got <- act
+        done <- commandsRun bed
+        return (got, done - ran)
       read' view tip as =
         answeringFrom
           bed.a
@@ -358,20 +364,19 @@ viewCallsTest bed = do
           tip
           ( \pin r pool _ -> do
               q <- fleetQuery bed.a pin r pool
-              ran <- commandsRun bed
-              got <- listsOf q as
-              done <- commandsRun bed
-              return (got, done - ran)
+              (,,) <$> counted (listsOf q as) <*> counted (q.getBalances as) <*> counted (mapM q.getBalance as)
           )
           >>= maybe (fail "No view of the fleet tip") return
   withAsync (memberListen bed.a) $ \listener -> do
     link listener
     v <- viewNow bed
-    forM_ cases $ \(as, calls) -> do
-      want <- atTip bed (\q -> listsOf q (nub as))
-      length (fst want) `shouldBe` (if busy `elem` as then 2 else 1)
-      read' (Just v) v.tip as `shouldReturn` (want, calls)
-      read' Nothing v.tip as `shouldReturn` (want, 2)
+    forM_ cases $ \as -> do
+      lists <- atTip bed (\q -> listsOf q (nub as))
+      length (fst lists) `shouldBe` (if busy `elem` as then 2 else 1)
+      bals <- atTip bed (\q -> q.getBalances as)
+      let asked held = ((lists, 2 * min 1 held), (bals, min 1 held), (map Just bals, held))
+      read' (Just v) v.tip as `shouldReturn` asked (fromIntegral (length (filter (== busy) as)))
+      read' Nothing v.tip as `shouldReturn` asked (fromIntegral (length as))
 
 -- | A request that took a view answers every read at its version and its
 -- block. Two addresses, of which the pool touches one in that view, are

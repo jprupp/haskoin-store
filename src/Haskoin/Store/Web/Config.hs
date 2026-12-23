@@ -113,8 +113,9 @@ laggingBlocks = 3
 -- They are a record of their own only for 'wrapReads', so that a test can
 -- wrap them at this boundary, below the queries that combine them.
 data Reads (n :: Net) = Reads
-  { -- | the pool, at the version of the pin
-    pool :: !(PoolReads n),
+  { -- | the pool, at the version of the pin. Lazy: a route that reads none
+    -- of it makes no record of its reads.
+    pool :: PoolReads n,
     -- | the double-spend proofs
     proofs :: !ProofReads
   }

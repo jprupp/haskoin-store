@@ -4,8 +4,12 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (atomicModifyIORef', readIORef)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Clock (getMonotonicTimeNSec)
+import Haskoin (Address (..), Net (..), OutPoint (..), nullOutPoint, ripemd160)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
+import Haskoin.Store.Fleet.Member (viewedPool)
 import Haskoin.Store.Fleet.Pool.News (Batch (..), News (..), Told (..), newsFields, readNews)
 import Haskoin.Store.Fleet.PoolView
 import Test.Hspec
@@ -45,6 +49,19 @@ spec = do
     it "keeps its version after a batch that does not publish" $
       fmap (.version) (applyNews start "1-0" (News 1 "w" (Wrote (batch 9 [] [] []) {publishes = False})))
         `shouldBe` Just 3
+    it "answers what it does not hold before the record of the reads of Redis is made" $ do
+      let (v, _) = follow [Wrote (batch 1 ["a1"] ["t1"] ["s1"])]
+          pool = viewedPool v (error "The record of the reads of Redis was made") :: PoolReads 'BtcRegTest
+          h = nullOutPoint.hash
+          address = PubKeyAddress (ripemd160 ("" :: ByteString)) :: Address 'BtcRegTest
+      pool.summaries [address, address] `shouldReturn` [Nothing, Nothing]
+      (map (fmap length) <$> pool.postings [address]) `shouldReturn` [(Nothing, 0)]
+      pool.addressTxs address Nothing 10 `shouldReturn` []
+      pool.addressOuts address Nothing 10 `shouldReturn` []
+      pool.spentOutputs address [nullOutPoint] `shouldReturn` [False]
+      pool.bodies [h] `shouldReturn` [(Nothing, IntMap.empty)]
+      pool.spenders [nullOutPoint] `shouldReturn` [Nothing]
+      pool.addressTokens address `shouldReturn` []
   describe "the view that a request takes" $ do
     it "is none before the listener read the pool" $ do
       w <- newViewing
