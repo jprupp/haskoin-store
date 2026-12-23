@@ -50,7 +50,8 @@ spec = describe "the version of the folder" $ do
           FolderNotOpened "d" (BadManifest "why"),
           FolderNotOpened "d" (OtherKeep 100 50),
           FolderNotOpened "d" (OtherSchema "why"),
-          OtherStoreVersion "d" "four"
+          OtherStoreVersion "d" "four",
+          BrokenMended "why"
         ]
       $ \e -> folderRefusal e `shouldSatisfy` maybe False (isInfixOf "Nothing was changed")
     it "leaves to a restart what can pass by itself, or is not about the folder's contents"

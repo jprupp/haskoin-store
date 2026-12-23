@@ -225,7 +225,8 @@ storedManifest dir = do
 -- store, now or at any later start, unless the operator changes
 -- something: the manifest is of another format or unreadable, the folder
 -- is of another version, schema or count of steps, or it holds the files
--- of a table and no manifest. 'Nothing' for what can pass by itself, or is
+-- of a table and no manifest, or its tag of moved blocks does not decode.
+-- 'Nothing' for what can pass by itself, or is
 -- not about the folder's contents: the lock is held, the lock file or the
 -- folder cannot be made (permissions, the drive), files that the manifest
 -- names cannot be read, or the schema of the program is itself wrong.
@@ -254,6 +255,7 @@ folderRefusal = \case
     OtherSchema why ->
       Just . refuse dir $ "its tables are not those of this release: " <> why <> "."
   e@(OtherStoreVersion _ _) -> Just (displayException e <> " " <> action)
+  e@(BrokenMended _) -> Just (displayException e <> " Nothing was changed. " <> action)
   BrokenBlocks _ -> Nothing
   FoldFailed _ -> Nothing
   where
