@@ -416,9 +416,9 @@ rollbackTo folder target dropped = mask_ $ do
 -- | Set a tag of the folder that no block makes: the first block file left
 -- for good, the mode of the places. Every step that 'pushStep' puts from
 -- now on carries its newest value, so the tag stays when a reorganisation
--- drops the step that carried it first. It is lost if the process stops
--- before a fold wrote such a step, as the step itself is; the caller sets
--- it again then.
+-- drops the step that carried it first. It is lost in a crash before a
+-- fold wrote such a step, as the step itself is; the caller sets it again
+-- then.
 setTag :: Folder -> ByteString -> ByteString -> IO ()
 setTag folder k v = atomically (modifyTVar' folder.ownTags (Map.insert k v))
 

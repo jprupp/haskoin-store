@@ -98,7 +98,7 @@ started, and its blocks are within the lag allowed of that block (`memberWell`;
 [concurrency.md](concurrency.md#the-members-own-state)). A store that is not fit takes no turn, so its lease runs
 out. A second condition holds a store back once, after each start: its follower must first have been in sync with
 its node (`noteSynced` of `Haskoin.Store.Fleet.Member`, `turn` of `Haskoin.Store.Fleet`). Until then the store
-reports, votes and keeps nothing, and holds no lease. A store that starts again replays the blocks above what it
+reports, votes and keeps nothing, and holds no lease. After a crash a store replays the blocks above what it
 kept, and may be far below what it last reported; a lone store that took the keeping during the replay would move
 the tip back to an old block. Without this test, a store that started far behind its node could take the keeping of an empty Redis and set
 the tip at its old best block, and the next move would go over more blocks than a move can (fifty, `farthest`).

@@ -221,6 +221,11 @@ files of a table as one. The store folds and joins in a thread of its own, when 
 new block (an event, not a clock). A **view** is the files of one manifest and the layer at one step. It never
 changes, and a request reads one view.
 
+An orderly stop (`SIGTERM` or `SIGINT`) writes the steps of the recent layer to the file `layer` of the folder, and
+the next start puts them back instead of importing their blocks again (`Haskoin.Store.Database.Layer`). The file
+serves one start: its name is removed before anything in it is used. After a crash there is none, and the store
+imports the blocks again from the node's files.
+
 | Table | What it is | Its key or index |
 | --- | --- | --- |
 | `blocks` | One record for each block of the main chain, of 224 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
@@ -491,7 +496,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
   in the folder, newest first, which keeps response times flat as the chain grows.
 - **Never half-write.** The folder changes only when a manifest is renamed into place, and each change of the shared
   pool is one step of Redis. A crash leaves the folder at its last manifest; the store replays the blocks above it from
-  the node's files before it takes part in the fleet, and every file that no manifest names is deleted.
+  the node's files before it takes part in the fleet, and every table file that no manifest names is deleted.
 - **Unconfirmed transactions matter.** The mempool is one pool in Redis that every store of a fleet shares, the
   mirror of the node's mempool, indexed by address and ordered before confirmed history. A wallet sees a payment
   the moment the node takes it.

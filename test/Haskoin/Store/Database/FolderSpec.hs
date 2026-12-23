@@ -3,7 +3,19 @@
 -- the taking back of a block. The folds are run here, not waited for. A
 -- crash is the folder closed and opened again: closing writes nothing, so
 -- the steps that were not folded are lost.
-module Haskoin.Store.Database.FolderSpec (spec) where
+module Haskoin.Store.Database.FolderSpec
+  ( spec,
+
+    -- * Blocks of coinbases alone
+    grow,
+    growAt,
+    placeIn,
+    hashOf,
+    fold,
+    best,
+    back,
+  )
+where
 
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad (foldM, forM_)

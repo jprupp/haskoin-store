@@ -106,6 +106,7 @@ library
       Haskoin.Store.Database.Chain
       Haskoin.Store.Database.Derived
       Haskoin.Store.Database.Folder
+      Haskoin.Store.Database.Layer
       Haskoin.Store.Database.Logic
       Haskoin.Store.Database.Mended
       Haskoin.Store.Database.Metrics
@@ -430,6 +431,7 @@ test-suite spec
       Haskoin.Store.Database.GoldenChains
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
+      Haskoin.Store.Database.LayerSpec
       Haskoin.Store.Database.MendedSpec
       Haskoin.Store.Database.PlainChain
       Haskoin.Store.Database.StatsSpec

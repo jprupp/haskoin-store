@@ -37,7 +37,8 @@ import Control.Monad (guard)
 import Data.Text qualified as T
 import Haskoin (KnownNetwork, Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
-import Haskoin.Store.Database.BlockIndex (MainPlaces (..), databaseName, firstToCheck, getLeftForGood, mainPlaces)
+import Haskoin.Store.Database.BlockIndex (MainPlaces (..), databaseName, firstToCheck, getLeftForGood, mainPlaces, readerFolder)
+import Haskoin.Store.Database.Folder (settledStep)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
 import Haskoin.Store.Exception (tryAny)
@@ -56,6 +57,7 @@ import Haskoin.Store.Node.Shared (Shared, openShared)
 import Haskoin.Store.Node.Spends (storeSpends)
 import Haskoin.Store.Node.Watch (Known (..), RecordedPlaces (..), describeWatchFailure, openWatchFolder)
 import Haskoin.Store.Startup (StartupError (..))
+import Sediment (StepId (..))
 import System.Directory (canonicalizePath)
 
 -- | What the database records of the node's folder.
@@ -140,15 +142,18 @@ startShared net networkFolder shared db = do
 -- from the first block file that may not be left for good, with the
 -- instance of the node in which they were checked: 'Nothing' if the
 -- folder of the network does not say it of this database
--- ("Haskoin.Store.Node.Checked").
+-- ("Haskoin.Store.Node.Checked"). What it says is of a step of the files:
+-- where these are older, it was written after what they hold.
 knownPlaces :: FilePath -> Int -> DatabaseReader n -> IO (Maybe Known)
 knownPlaces networkFolder low db = do
   said <- readChecked networkFolder
   chain <- mainPlaces db
+  settled <- settledStep (readerFolder db)
   return $ do
     checked <- said
     main <- chain
+    files <- settled
     (hash, _) <- main.placesAt checked.height
-    guard (checked.database == databaseName db && checked.hash == hash)
+    guard (checked.database == databaseName db && checked.hash == hash && checked.height <= files.height)
     places <- mapM main.placesAt [firstToCheck main low .. main.height]
     return Known {run = checked.run, places = [RecordedPlaces {block = v.block, undo = v.undo} | (_, v) <- places]}

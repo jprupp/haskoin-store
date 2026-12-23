@@ -38,8 +38,9 @@ import Database.Redis qualified as Redis
 import Haskoin (BlockHash, ChainFamily (BitcoinCash), KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
-import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
+import Haskoin.Store.Database.BlockIndex (ModeChanged, readerFolder, settleBlockMode)
 import Haskoin.Store.Database.Folder (FolderOptions (..), storeOptions)
+import Haskoin.Store.Database.Layer (keepingLayer)
 import Haskoin.Store.Database.Metrics (createDataMetrics)
 import Haskoin.Store.Database.Query (checkSlots)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
@@ -222,7 +223,7 @@ connectDB cfg files f = do
     ReplaceDatabase v -> refuse (versionRefusal False v)
   -- a folder that is made here carries the marker of a database being made
   -- until it is open ('creatingDatabase')
-  let opened =
+  let opened run =
         withStoreReader
           cfg.net
           (cfg.net.chain == BitcoinCash)
@@ -230,6 +231,7 @@ connectDB cfg files f = do
           cfg.db
           FolderOptions {keep = fromIntegral cfg.keep, foldEvery = storeOptions.foldEvery, joinAbove = storeOptions.joinAbove}
           stats
+          $ \db -> keepingLayer (withSource "Database" cfg.logger) cfg.db (readerFolder db) (run db)
   creatingDatabase (takeDirectory cfg.db) opened $ \db0 -> do
     let db = db0 {maxAddrs = cfg.maxAddresses}
     checkSlots db >>= either refuse return

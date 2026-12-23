@@ -183,8 +183,9 @@ firstToCheck chain low = go 0 chain.height
 
 -- | The newest block that the files of the folder hold, with its height,
 -- if they also hold the place now of every block up to it: 'Nothing' while
--- one that moved waits for the next fold, or if they hold no block. A block above it is lost
--- with its places when the process stops, and is taken in again.
+-- one that moved waits for the next fold, or if they hold no block. A
+-- block above it is put back at the next start with the place that it has
+-- now ("Haskoin.Store.Database.Layer"), or is imported again.
 settledPlaces :: DatabaseReader n -> IO (Maybe (BlockHeight, BlockHash))
 settledPlaces r =
   unsettledMoves (readerFolder r) >>= \case

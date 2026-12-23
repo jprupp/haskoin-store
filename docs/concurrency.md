@@ -353,8 +353,8 @@ of blocks, writes, evictions and reads gives a request balances of another block
    during a turn wakes the next. A member starts unwell and owing a turn, and is fit for turns only once the web
    server says so.
 2. A member takes no turn, so no report, no vote and no keeping, before its follower's first walk that ends in sync
-   (`InSync`) since the store started. A store that starts again may be behind what it last reported, and replays
-   the blocks above what it kept; meanwhile it may be within the lag allowed and 50 blocks of its node (fit), and
+   (`InSync`) since the store started. A store that starts again after a crash may be behind what it last reported,
+   and replays the blocks above what it kept; meanwhile it may be within the lag allowed and 50 blocks of its node (fit), and
    a lone store that took the keeping then would move the fleet tip back. This is not enough alone, since the node
    may have lost its newest blocks too: a store in sync with such a node is kept from the keeping by the work of the
    last keeper's next block ([keeper.md](keeper.md#the-rules), rule 6). Once in sync it stays so for its life:

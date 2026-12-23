@@ -207,9 +207,9 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
     [path | (path, (status, _)) <- zip paths first, status /= 200] `shouldBe` []
     waitChecked cfg store
     return (top, paths, first)
-  -- started again, the store reads its files, takes the newest blocks from
-  -- the node once more, and gives the same answers. The node then leaves
-  -- more blocks than the store keeps: it stops, to be built again
+  -- started again, the store reads its files, the newest blocks from the one
+  -- that it left when it stopped, and gives the same answers. The node then
+  -- leaves more blocks than the store keeps: it stops, to be built again
   let marker = rebuildMarker cfg.folder
       ofThePlaces = ["Checking where the node's files hold the", "the node has not started again since"]
       -- what the log says of the places of the store's blocks at a start
@@ -221,6 +221,8 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
           again <- mapM (answer server) paths
           [path | (path, a, b) <- zip3 paths first again, a /= b] `shouldBe` []
         later <- drop earlier <$> logged
+        -- no block is imported again
+        filter ("Best block: " `C.isInfixOf`) later `shouldBe` []
         return [said | said <- ofThePlaces, any (said `C.isInfixOf`) later]
   -- it checks the places of its blocks only if the node started since
   startsAgain `shouldReturn` drop 1 ofThePlaces
