@@ -44,6 +44,7 @@ module Haskoin.Store.Database.Query
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
+    refPage,
     checkSlots,
     getChainSpender,
     outputPlaces,
@@ -99,6 +100,7 @@ import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Metrics (DataMetrics)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), fixedChain, withChain)
 import Haskoin.Store.Database.Records (Entry, TokBalVal)
+import Haskoin.Store.Database.RefPage (RefPage)
 
 -------------------------------------------------------------------------------
 -- Blocks
@@ -205,6 +207,10 @@ getTxIdsAt r refs = withChain r (`C.getTxIdsAt` refs)
 -- | The ids of the transactions of numbers.
 getTxIdsIn :: DatabaseReader n -> [(Word64, BlockRef)] -> IO [TxHash]
 getTxIdsIn r = C.getTxIdsIn (fixedChain "getTxIdsIn" r)
+
+-- | The transactions of numbers, newest first, in arrays.
+refPage :: DatabaseReader n -> VU.Vector Word64 -> IO RefPage
+refPage r = C.refPage (fixedChain "refPage" r)
 
 -- | Whether the records of the transactions are those of the blocks.
 checkSlots :: DatabaseReader n -> IO (Either String ())

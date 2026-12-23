@@ -12,6 +12,7 @@ import Data.ByteString qualified as B
 import Data.Bytewise (putBE, runPut)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin
   ( Address,
@@ -107,6 +108,7 @@ spec = describe "The reads of the chain" $ do
       refused "historyPages" (void (Q.historyPages db addr Nothing 0 10 10 (\_ -> return [()])))
       refused "unspentPages" (void (Q.unspentPages db Nothing addr 0 10 10 (const ())))
       refused "getTxIdsIn" (void (Q.getTxIdsIn db [(0, BlockRef 0 0)]))
+      refused "refPage" (void (Q.refPage db (VU.singleton 0)))
       refused "startNumber" (void (Q.startNumber db (BlockRef 0 0) >>= evaluate))
       refused "getEntriesFrom" (void (Q.getEntriesFrom db 0 [addr]))
       refused "withPlaces" (Q.withPlaces db (\places -> void (Q.placeAt places 0)))

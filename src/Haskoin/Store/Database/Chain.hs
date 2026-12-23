@@ -66,6 +66,7 @@ module Haskoin.Store.Database.Chain
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
+    refPage,
     checkSlots,
     getChainSpender,
     outputSource,
@@ -114,10 +115,12 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Unsafe qualified as BU
 import Data.Bytewise (decode)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
@@ -128,6 +131,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (castPtr, plusPtr)
 import Haskoin
   ( Address,
     BlockHash,
@@ -206,6 +211,7 @@ import Haskoin.Store.Database.Records
     txidKeyOfIndex,
     valToBalance,
   )
+import Haskoin.Store.Database.RefPage (RefPage (..))
 import Haskoin.Store.Database.Schema
   ( Name,
     addressesName,
@@ -852,6 +858,36 @@ idsOfNumbers c asked = do
       bytes <- c.view.element txsName (fromIntegral lo) (last run - lo + 1)
       forM [(n, BS.drop ((n - lo) * txRecordSize) bytes) | n <- run, BS.length bytes >= (n - lo + 1) * txRecordSize] $
         \(n, one) -> orFail "txs" (idIn one) >>= \ !h -> return (n, h)
+
+-- | The transactions of numbers, in the order given: the numbers of a
+-- history, newest first, read as 'getTxIdsIn' reads them, but with no
+-- value made for any one of them. A read takes the numbers that go down
+-- from the one before by at most 100, to less than 1,024 below its first;
+-- a number above the one before it starts another.
+refPage :: Chain n -> VU.Vector Word64 -> IO RefPage
+refPage c numbers = do
+  places <- either (throwIO . NumberUnknown) return (Blocks.placesOf c.blocks numbers)
+  ids <- BI.create (32 * total) (`readFrom` 0)
+  return RefPage {ids, places}
+  where
+    total = VU.length numbers
+    number = VU.unsafeIndex numbers
+    readFrom out start = when (start < total) $ do
+      let end = runEnd (number start) (start + 1)
+          lowest = number (end - 1)
+          recordOf i = fromIntegral (number i - lowest) * txRecordSize
+      bytes <- c.view.element txsName lowest (fromIntegral (number start - lowest) + 1)
+      -- the first number is the highest, whose record is the last
+      when (BS.length bytes < recordOf start + txRecordSize) $ throwIO (TxIdsMissing (number start) 1)
+      BU.unsafeUseAsCString bytes $ \from ->
+        forM_ [start .. end - 1] $ \i ->
+          -- a record starts with the id
+          copyBytes (out `plusPtr` (32 * i)) (castPtr from `plusPtr` recordOf i) 32
+      readFrom out end
+    -- the differences wrap for a number that is not below the one before
+    runEnd highest i
+      | i < total, number (i - 1) - number i <= 100, highest - number i < 1024 = runEnd highest (i + 1)
+      | otherwise = i
 
 -- | The id in a record of @txs@, which it starts.
 idIn :: ByteString -> Either String TxHash
