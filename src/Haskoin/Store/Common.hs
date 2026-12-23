@@ -40,7 +40,7 @@ module Haskoin.Store.Common
     onePage,
     orderedPages,
     conduitPages,
-    listPages,
+    pagesInHand,
     Origin (..),
     Touch (..),
     GroupAt (..),
@@ -249,16 +249,16 @@ conduitPages size source make = do
         [] -> Nothing
         _ -> Just (make xs, if length xs < size then Nothing else Just sealed')
 
--- | A list in hand in the pages that 'conduitPages' gives of a conduit of
--- its items.
-listPages :: Int -> [a] -> Pages a
-listPages size xs
-  | length first < size = Pages first []
-  | otherwise = Pages first (map (return . Just) (chunks rest) <> [return Nothing])
-  where
-    (first, rest) = splitAt size xs
-    chunks [] = []
-    chunks ys = let (page, more) = splitAt size ys in page : chunks more
+-- | The pages that 'conduitPages' gives of so many items, for items that are
+-- in hand: each page of so many is made by an action from the place of its
+-- first item, from 0.
+pagesInHand :: Int -> Int -> (Int -> IO p) -> IO (PagesOf p)
+pagesInHand size total page = do
+  first <- page 0
+  return . Pages first $
+    if total < size
+      then []
+      else [Just <$> page at | at <- [size, 2 * size .. total - 1]] <> [return Nothing]
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain

@@ -37,6 +37,7 @@ module Haskoin.Store.Database.Query
     historyC,
     historySkipC,
     historyPages,
+    numbersTogether,
     chainRefsC,
 
     -- * Transactions
@@ -183,6 +184,11 @@ historyPages ::
   (VU.Vector Word64 -> IO p) ->
   IO (PagesOf p)
 historyPages r = C.historyPages (fixedChain "historyPages" r)
+
+-- | The numbers of the transactions of several addresses, newest first and
+-- each once.
+numbersTogether :: (KnownNetwork n) => DatabaseReader n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether r = C.numbersTogether r.fan (fixedChain "numbersTogether" r)
 
 -- | The places of the history of an address, newest first.
 chainRefsC :: (KnownNetwork n) => DatabaseReader n -> Places -> Address n -> Maybe Word64 -> ConduitT i BlockRef IO ()

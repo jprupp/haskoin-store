@@ -50,6 +50,7 @@ module Haskoin.Store.Database.Chain
     historyC,
     historySkipC,
     historyPages,
+    numbersTogether,
     chainRefsC,
     getTxHeads,
     getEntryHeads,
@@ -626,6 +627,37 @@ historySkipC c a start skip = historyRowsC c a start .| go skip
           | otherwise = yield e >> each es 0
     keep :: Entry -> Bool
     keep e = maybe True (e.number <=) start
+
+-- | The numbers of the transactions of several addresses, newest first and
+-- each once: those known, each list newest first, and those of the history
+-- of each address asked for, from a number down, so many at most. The
+-- histories are read with the help of the cores that are free, each one's
+-- numbers at once.
+numbersTogether :: (KnownNetwork n) => Fan -> Chain n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether fan c known asked = do
+  found <- shared fan Grain {least = 16, size = 4} (fmap union . mapM numbers) asked
+  return (union (known <> found))
+  where
+    numbers (a, from, most) = do
+      Pages ns _ <- historyPages c a from 0 most maxBound return
+      return ns
+    union = \case
+      [] -> VU.empty
+      [ns] -> ns
+      nss -> union (pairs nss)
+    pairs = \case
+      a : b : more -> merge a b : pairs more
+      one -> one
+    merge a b = VU.unfoldrN (VU.length a + VU.length b) (next a b) (0, 0)
+    next :: VU.Vector Word64 -> VU.Vector Word64 -> (Int, Int) -> Maybe (Word64, (Int, Int))
+    next a b (i, j) = case (a VU.!? i, b VU.!? j) of
+      (Nothing, Nothing) -> Nothing
+      (Just x, Nothing) -> Just (x, (i + 1, j))
+      (Nothing, Just y) -> Just (y, (i, j + 1))
+      (Just x, Just y) -> case compare x y of
+        GT -> Just (x, (i + 1, j))
+        LT -> Just (y, (i, j + 1))
+        EQ -> Just (x, (i + 1, j + 1))
 
 -- | The numbers of the history of an address as 'historySkipC' gives
 -- them, at most so many (none for no limit), in pages of so many, each

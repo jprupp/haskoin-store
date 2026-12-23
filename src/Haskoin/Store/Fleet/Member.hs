@@ -110,7 +110,7 @@ module Haskoin.Store.Fleet.Member
   )
 where
 
-import Conduit (awaitForever, runConduit, sinkList, takeWhileC, yield, (.|))
+import Conduit (awaitForever, takeWhileC, yield, (.|))
 import Control.Applicative ((<|>))
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
@@ -190,8 +190,6 @@ import Haskoin.Store.Common
     Skipped (..),
     StoreRead (..),
     WalletJoin (..),
-    applyLimitC,
-    conduitPages,
     onePage,
     unspentKey,
     xPubTooLarge,
@@ -232,8 +230,9 @@ import Haskoin.Store.Database.Query.Pooled
     coinsPast,
     groupRefs,
     joinFrom,
-    joinSource,
     pooledRead,
+    refPagesOf,
+    refsPast,
     rowsInHand,
     withCoinJoin,
     withJoin,
@@ -1596,10 +1595,7 @@ fleetQuery m pin r pool = do
               Nothing -> return []
               Just (_, start) -> do
                 w <- wallet (T.Newest (most limits) (above start)) xs as
-                gs <-
-                  withJoin r start (fromIntegral limits.offset) w.parts w.more $ \c ->
-                    runConduit (c .| applyLimitC limits.limit .| sinkList)
-                groupRefs r gs
+                refsPast r rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) w.parts w.more
       -- 'txsJoined' in pages: the join is read as the pages are asked
       -- for, from the view that the request holds until it is answered; each
       -- page reads its places and its ids by itself
@@ -1626,9 +1622,16 @@ fleetQuery m pin r pool = do
                         (fromIntegral limits.limit)
                         pageItems
                         (Q.refPage r)
-                  _ -> do
-                    source <- joinSource r start (fromIntegral limits.offset) w.parts w.more
-                    RefLists <$> conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
+                  _ ->
+                    refPagesOf
+                      r
+                      rowsInHand
+                      start
+                      (fromIntegral limits.offset)
+                      (fromIntegral limits.limit)
+                      pageItems
+                      w.parts
+                      w.more
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
         | null xs && null as = return (onePage [])
