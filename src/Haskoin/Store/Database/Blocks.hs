@@ -35,6 +35,8 @@ module Haskoin.Store.Database.Blocks
 
     -- * Reading
     at,
+    BodyBlock (..),
+    bodyAt,
     hashAt,
     newest,
     heightOf,
@@ -58,10 +60,12 @@ import Data.List (sort)
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, byteSwap32)
 import Haskoin (BlockHash, BlockHeight)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, decodeBlockRecord, word64At)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Prelude hiding (truncate)
 
 -- | The blocks of the main chain from the genesis block up to a block.
@@ -156,6 +160,47 @@ at b height
   where
     -- 'append' decoded these bytes
     refused e = error ("block at height " <> show height <> ": " <> e)
+
+-- | What a read of the body of a transaction needs of its block.
+data BodyBlock = BodyBlock
+  { hash :: !BlockHash,
+    -- | the time in its header
+    time :: !Word32,
+    -- | how many transactions it has
+    count :: !Word32,
+    -- | the number of its first output
+    firstOutput :: !Word64,
+    -- | where the node's files held it when it was added
+    places :: !BlockFileVal
+  }
+  deriving (Eq, Show)
+
+-- | The fields that a body needs of the block at a height, if the chain
+-- has one. Each is read at its place in the record, which is as
+-- 'Haskoin.Store.Database.Records.decodeBlockRecord' reads it, and the rest
+-- of the record, the chain work among it, is not decoded.
+bodyAt :: Blocks -> BlockHeight -> Maybe BodyBlock
+bodyAt b height
+  | inside b height =
+      Just
+        BodyBlock
+          { hash = hashIn b (fromIntegral height),
+            -- a header has its numbers least significant byte first
+            time = byteSwap32 (word32At 68),
+            count = word32At 152,
+            firstOutput = word64At record 164,
+            places =
+              BlockFileVal
+                { block = Place {file, offset = int 204, size = int 208},
+                  undo = if BS.index record 220 == 0 then Nothing else Just Place {file, offset = int 212, size = int 216}
+                }
+          }
+  | otherwise = Nothing
+  where
+    record = recordIn b (fromIntegral height)
+    file = int 200
+    int = fromIntegral . word32At
+    word32At place = fromIntegral (word64At record (place - 4)) :: Word32
 
 -- | The hash of the block at a height, if the chain has one.
 hashAt :: Blocks -> BlockHeight -> Maybe BlockHash

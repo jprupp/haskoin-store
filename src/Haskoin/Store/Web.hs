@@ -1609,7 +1609,7 @@ webRoutes config feeds healthKept st n =
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    longList Api.getTxs handleTxs,
+    streamed Long (.tx) Api.getTxs handleTxs,
     streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
     listed (.txBlock) Api.getTxsBlock handleTxsBlock,
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,

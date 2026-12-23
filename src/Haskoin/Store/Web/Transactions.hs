@@ -24,14 +24,16 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
+import Data.Aeson.Encoding (fromEncoding)
+import Data.ByteString.Builder qualified as Builder
+import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
-import Data.List (nub)
-import Data.Maybe (catMaybes)
 import Data.Text qualified as T
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Address (Address)
 import Haskoin.Block qualified as H
+import Haskoin.Store.Api.Json (transactionJson)
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Common hiding
@@ -52,6 +54,7 @@ import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
 import Warpy (Stream, streamEncoded)
+import Warpy.Json (Json (encode))
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
 handleTx :: (KnownNetwork n) => WebState n -> Pinned n -> GetTx -> IO (Transaction n)
@@ -59,17 +62,19 @@ handleTx st p (GetTx txid) =
   withMetrics st (.tx) $
     C.getTransaction p.query txid >>= maybe (throwIO ThingNotFound) return
 
--- | Handler for @GET \/transactions?txids=…@: several transactions.
+-- | Handler for @GET \/transactions?txids=…@: several transactions. The
+-- client names them, so they are all read before the answer begins. Each is
+-- encoded where it is read, on the cores that are free
+-- ('getTransactionsWith').
 handleTxs ::
   (KnownNetwork n) =>
   WebState n ->
   Pinned n ->
   GetTxs ->
-  IO [Transaction n]
-handleTxs st p (GetTxs txids) =
-  withMetrics st (.tx) $ do
-    checkNamed st "txids" (length txids)
-    catMaybes <$> C.getTransactions p.query (nub txids)
+  IO (Stream (Transaction n))
+handleTxs st p (GetTxs txids) = do
+  checkNamed st "txids" (length txids)
+  encodedList <$> p.query.getTransactionsWith (strictBytes . fromEncoding . transactionJson.encode) (nubOrd txids)
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
@@ -84,7 +89,7 @@ handleTxRaw _ p (GetTxRaw txid) =
     _ -> throwIO ThingNotFound
 
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
--- them, so they are all read before the answer begins, and answered in hand.
+-- them, so they are all read before the answer begins, as 'handleTxs' does.
 handleTxsRaw ::
   (KnownChain n) =>
   WebState n ->
@@ -93,8 +98,8 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
-  return (streamEncoded [return (map (serialEncoded "transaction") found)])
+  found <- p.query.getTxBytesWith (strictBytes . quotedHex) (nubOrd txids)
+  return (streamEncoded [return [serialEncodedAs "transaction" (Builder.byteString json) bytes | (bytes, json) <- found]])
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.

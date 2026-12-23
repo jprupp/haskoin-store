@@ -76,7 +76,7 @@ import Data.Text qualified as T
 import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
-import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock, recordAt)
+import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock)
 import Haskoin.Store.Database.Folder
   ( Folder,
     Held (..),
@@ -89,7 +89,6 @@ import Haskoin.Store.Database.Folder
     setTag,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
-import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
 import Numeric (readHex)
@@ -115,19 +114,15 @@ getBlockFileVal r h =
 -- | 'getBlockFileVal' of a block whose record the caller has: no view is
 -- taken, so the places are never missing because the newest view has no
 -- such block any more.
-placesOf :: DatabaseReader n -> BlockRecord -> IO BlockFileVal
-placesOf r b = fromMaybe (placesIn b) <$> movedPlaces (readerFolder r) b.hash
-
--- | The places in the record of a block.
-placesIn :: BlockRecord -> BlockFileVal
-placesIn b = BlockFileVal {block = b.block, undo = b.undo}
+placesOf :: DatabaseReader n -> Blocks.BodyBlock -> IO BlockFileVal
+placesOf r b = fromMaybe b.places <$> movedPlaces (readerFolder r) b.hash
 
 -- | The places that the folder recorded for a block, kept with one taken
 -- back.
 recordedPlaces :: Chain n -> BlockHash -> Maybe BlockFileVal
 recordedPlaces c h = ofMain <|> ((.places) <$> leftBlock c h)
   where
-    ofMain = placesIn <$> (recordAt c =<< Blocks.heightOf c.blocks h)
+    ofMain = (.places) <$> (Blocks.bodyAt c.blocks =<< Blocks.heightOf c.blocks h)
 
 -- | Note where a read found a block in the node's files: kept in memory
 -- only. That is enough. The files left for good do not rise after a start

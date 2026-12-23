@@ -825,16 +825,16 @@ struct waiting_tx {
  * the count. An input is an outpoint of 36 bytes, a script and a sequence
  * number of 4 bytes.
  *
- * For a transaction that is not a coinbase, each input takes the output
- * that it spends from the entry of the transaction in the undo data,
- * which must have as many outputs as the transaction has inputs. A count
- * of 0 is not a list of inputs: it is the marker of the extended format,
- * or a transaction that is refused.
+ * With an emitter, for a transaction that is not a coinbase, each input
+ * takes the output that it spends from the entry of the transaction in
+ * the undo data, which must have as many outputs as the transaction has
+ * inputs. A count of 0 is not a list of inputs: it is the marker of the
+ * extended format, or a transaction that is refused.
  */
 static uint32_t skip_inputs(struct cursor *c, struct emitter *e)
 {
     uint32_t count = read_compact_size(c);
-    int spends = !e->coinbase && count > 0;
+    int spends = e != NULL && !e->coinbase && count > 0;
     if (spends) {
         const uint8_t *entry = e->undo.at;
         if (read_compact_size(&e->undo) != count)
@@ -856,7 +856,8 @@ static uint32_t skip_inputs(struct cursor *c, struct emitter *e)
  * count and adds their amounts to "amount". An output is an amount of 8
  * bytes and a script.
  *
- * Each output whose script has an address gets its address record.
+ * With an emitter, each output whose script has an address gets its
+ * address record.
  */
 static uint32_t skip_outputs(struct cursor *c, uint64_t *amount,
                              struct emitter *e)
@@ -871,7 +872,7 @@ static uint32_t skip_outputs(struct cursor *c, uint64_t *amount,
             *amount += value;
         uint32_t size;
         const uint8_t *script = take_sized(c, &size);
-        if (script != NULL)
+        if (script != NULL && e != NULL)
             emit_funding(c, e, i, value, script, size);
     }
     return ok(c) ? count : 0;
@@ -965,6 +966,29 @@ static void scan_tx(struct cursor *c, const uint8_t *block,
         waiting->message = (struct haskoin_sha256_message){
             {{start, 4}, {body, distance(body, body_end)}, {lock_time, 4}}, 3};
     }
+}
+
+int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
+                             uint8_t id[HASH])
+{
+    /* The places of a scan are numbers of 32 bits */
+    if (size > UINT32_MAX)
+        return 0;
+    struct refusal refusal = {HASKOIN_STORE_SCAN_OK, 0};
+    struct cursor c = {bytes,
+                       bytes + size,
+                       bytes,
+                       HASKOIN_STORE_SCAN_TRUNCATED,
+                       HASKOIN_STORE_SCAN_BAD_SIZE,
+                       &refusal};
+    struct haskoin_store_scan_tx tx;
+    struct waiting_tx waiting;
+    uint64_t amount = 0;
+    scan_tx(&c, bytes, &tx, &amount, NULL, &waiting);
+    if (!ok(&c) || c.at != c.end || (!witness && tx.base_size != tx.size))
+        return 0;
+    haskoin_sha256d_ranges(id, waiting.message.ranges, waiting.message.count);
+    return 1;
 }
 
 /* ---- The merkle root ---- */

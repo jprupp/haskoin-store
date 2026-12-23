@@ -423,6 +423,7 @@ test-suite spec
       Haskoin.Store.CheckSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
+      Haskoin.Store.CoresSpec
       Haskoin.Store.Database.BlocksSpec
       Haskoin.Store.Database.ChainGoldenSpec
       Haskoin.Store.Database.ChainSpec

@@ -4,14 +4,16 @@
 -- by a thread beside it.
 module Haskoin.Store.Database.ViewReadsSpec (spec) where
 
-import Control.Concurrent (getNumCapabilities, myThreadId)
+import Control.Concurrent (myThreadId)
+import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (evaluate)
 import Control.Monad (replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytewise (putBE, runPut)
+import Data.Bytewise (encode, putBE, runPut)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
+import Data.Maybe (fromMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin
@@ -32,14 +34,15 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (StoreRead (..))
+import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), TxData (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
-import Haskoin.Store.Database.Bodies (chainTxData)
+import Haskoin.Store.Database.Bodies (chainTxBytesWith, chainTxData, chainTxsWith)
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (FolderOptions (..))
+import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), LiveStream (..), withChain)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), LiveStream (..), Source (..), withFixed)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Histories (mine, openWith, revert, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -112,33 +115,60 @@ spec = describe "The reads of the chain" $ do
       refused "startNumber" (void (Q.startNumber db (BlockRef 0 0) >>= evaluate))
       refused "getEntriesFrom" (void (Q.getEntriesFrom db 0 [addr]))
       refused "withPlaces" (Q.withPlaces db (\places -> void (Q.placeAt places 0)))
-  it "of many balances and places are made on several threads, in the order asked" $
+  it "of many balances and transactions are made by two threads at once, in the order asked" $
     withDb $ \db -> do
       replicateM_ 2 (mine db [])
       addr <- payee
-      cores <- getNumCapabilities
       others <- mapM (either fail return . scriptToAddressBS . unusedScript) [1 .. 300]
-      let -- a list that is cut in five pieces, or one a core if they are fewer
-          pieces = min 5 cores
-          addrs = take 150 others <> [addr] <> drop 150 others
-          ids = map (txHash . paying) [1 .. 300]
-          asked = take 150 ids <> [txHash (coinbase 2)] <> drop 150 ids <> [txHash (coinbase 1)]
-      threads <- newIORef []
-      let note = myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))
-          used = length . nub <$> readIORef threads <* writeIORef threads []
-      withChain db $ \c -> do
-        let v = c.view
-            c' = c {C.view = v {C.find = \n k -> note >> v.find n k, C.candidates = \n k -> note >> v.candidates n k}}
-        balances <- C.getBalances c' addrs
+      two <- newFan 2
+      withFixed db $ \fixed -> do
+        let addrs = take 150 others <> [addr] <> drop 150 others
+            ids = map (txHash . paying) [1 .. 300]
+            asked = take 150 ids <> [txHash (coinbase 2)] <> drop 150 ids <> [txHash (coinbase 1)]
+            db2 = fixed {fan = two}
+        balances <- together db2 (`Q.getBalances` addrs)
         map (.address) balances `shouldBe` addrs
         [b | b <- balances, b /= zeroBalance b.address] `shouldSatisfy` ((== [addr]) . map (.address))
-        used `shouldReturn` pieces
-        found <- C.findTxs c' asked
-        map (fmap (.ref)) found `shouldBe` [(txHash (coinbase 2), BlockRef 2 0), (txHash (coinbase 1), BlockRef 1 0)]
-        used `shouldReturn` pieces
-        -- a few stay on the thread that asks
-        _ <- C.getBalances c' (take 10 addrs)
-        used `shouldReturn` 1
+        datas <- together db2 $ \r -> chainTxsWith r (\_ td -> return (td.block, td.tx)) asked
+        datas `shouldBe` [(txHash (coinbase i), (BlockRef (fromIntegral i) 0, coinbase i)) | i <- [2, 1]]
+        raw <- together db2 $ \r -> chainTxBytesWith r return asked
+        raw `shouldBe` [(txHash (coinbase i), encode (coinbase i)) | i <- [2, 1]]
+  it "of a few balances and transactions stay on the thread that asks" $
+    withDb $ \db -> do
+      replicateM_ 2 (mine db [])
+      addr <- payee
+      four <- newFan 4
+      threads <- newIORef []
+      withFixed db $ \fixed -> do
+        let noted = beforeReads (myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))) fixed {fan = four}
+        _ <- Q.getBalances noted (replicate 31 addr)
+        _ <- chainTxsWith noted (\_ _ -> return ()) (replicate 7 (txHash (coinbase 1)))
+        _ <- chainTxBytesWith noted return (replicate 23 (txHash (coinbase 1)))
+        me <- myThreadId
+        nub <$> readIORef threads `shouldReturn` [me]
+
+-- | Ask a reader of one view a list, where the first thread that reads the
+-- database goes on only once another has read it too: one thread alone would
+-- wait for ever.
+together :: DatabaseReader n -> (DatabaseReader n -> IO a) -> IO a
+together r ask = do
+  first <- newIORef Nothing
+  another <- newEmptyMVar
+  let meet = do
+        me <- myThreadId
+        waits <- atomicModifyIORef' first $ \was -> let t = fromMaybe me was in (Just t, t == me)
+        if waits then readMVar another else void (tryPutMVar another ())
+  ask (beforeReads meet r)
+
+-- | A reader of one view that runs an action before each lookup of a
+-- balance or of an id.
+beforeReads :: IO () -> DatabaseReader n -> DatabaseReader n
+beforeReads act r = case r.db of
+  Live _ -> error "a live reader for one view"
+  Fixed held ->
+    let v = held.chain.view
+        noted = v {C.find = \n k -> act >> v.find n k, C.candidates = \n k -> act >> v.candidates n k}
+     in r {db = Fixed held {chain = held.chain {C.view = noted}}}
 
 -- | An empty chain with block files, which keeps two blocks: one taken back
 -- is forgotten when the chain is two blocks past its height.

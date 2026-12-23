@@ -58,6 +58,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages, PagesOf (..))
+import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
@@ -231,7 +232,9 @@ withStore opts net files action =
   withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
     withFolder (dir </> "folder") (net.name == bchRegTest.name) opts $ \folder -> do
       r <- NR.readerOf net 20 3 Nothing folder
-      action folder r {NR.blockFiles = Just files}
+      -- threads that read lists, whatever the cores of the computer
+      four <- newFan 4
+      action folder r {NR.blockFiles = Just files, NR.fan = four}
 
 -- | Import a block at its places in the node's files.
 importPlain :: (KnownNetwork n) => NR.DatabaseReader n -> PlainBlock n -> IO ()
@@ -285,9 +288,9 @@ folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) 
       NR.Fixed held -> do
         (view, reads') <- counted held.chain.view
         let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
-        tds <- NB.chainTxDataSpent at (unknownHash : map (.txid) plain.txs)
+        tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
         _ <- reads'
-        raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
+        raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
         ((tds, raw),) <$> reads'
       NR.Live _ -> fail "a live reader for one view"
     byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
@@ -309,9 +312,9 @@ folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) 
           same "tags of the newest view" set carried,
           same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
           same "bodies of the transactions" (map txData plain.txs) bodies,
-          same "transactions with spenders" (Map.fromList [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs]) spent,
-          same "bytes of the transactions" (Map.fromList [(t.txid, encode t.tx) | t <- plain.txs]) inBytes,
-          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders)) spent),
+          same "transactions with spenders" [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs] spent,
+          same "bytes of the transactions" [(t.txid, encode t.tx) | t <- plain.txs] inBytes,
+          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders) . snd) spent),
           same
             "reads of the records of transactions, one for each"
             (length plain.txs)
@@ -501,6 +504,7 @@ spendersOf plain = \t -> Map.findWithDefault IntMap.empty t.number made
 -- not have.
 compareReads :: forall n. (KnownNetwork n) => Network n -> PlainChain n -> C.Chain n -> IO Property
 compareReads net plain chain = do
+  four <- newFan 4
   let best = fromIntegral (length plain.blocks) - 1 :: Word32
       txTotal = fromIntegral (length plain.txs) :: Word64
       unknownBlock = case genesisBlock @n of
@@ -630,7 +634,7 @@ compareReads net plain chain = do
       as = Map.keys addressBalances
   allBalances <-
     same "balances of all addresses" (zeroBalance unknownAddress : [balanceOf a v | (a, v) <- Map.toList addressBalances])
-      <$> C.getBalances chain (unknownAddress : as)
+      <$> C.getBalances four chain (unknownAddress : as)
   -- the comparisons are not of empty reads only
   let filled =
         counterexample "no history" (not (null as))

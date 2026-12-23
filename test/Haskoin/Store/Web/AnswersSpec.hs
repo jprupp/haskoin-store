@@ -5,8 +5,9 @@
 -- the store's own web application, for every endpoint that reads the
 -- history of addresses and keys: the Blockchain.info ones (@multiaddr@,
 -- @rawaddr@, @unspent@, @export-history@) and the native ones of
--- @\/address@ and @\/xpub@. Each answer, its status and its body byte for
--- byte, is kept under @test\/data\/answers@.
+-- @\/address@ and @\/xpub@; and for the endpoints that take a list of
+-- transactions. Each answer, its status and its body byte for byte, is kept
+-- under @test\/data\/answers@, and the heads of the answers to lists too.
 --
 -- Run with @HASKOIN_STORE_WRITE_ANSWERS=1@ the module writes the files
 -- again: the answers of the code at hand become the stored ones. Run
@@ -397,6 +398,7 @@ expand w t = case T.breakOn "{" t of
 resolve :: World -> Text -> IO Text
 resolve w name
   | name == "noTx" = return (T.replicate 64 "ab")
+  | name == "unknownTx" = return (T.replicate 32 "ab")
   | Just k <- T.stripPrefix "tx." name =
       readIORef w.tags >>= maybe (fail ("No transaction " <> T.unpack k)) (return . txHashToHex) . Map.lookup k
   | Just k <- T.stripPrefix "block." name = at k (\(h, _) -> blockHashToHex h)
@@ -523,7 +525,9 @@ requests =
       xpubBalances,
       xpubTransactions,
       xpubFull,
-      xpubUnspent
+      xpubUnspent,
+      manyBalances,
+      manyTransactions
     ]
 
 multiAddr :: [Text]
@@ -918,9 +922,58 @@ xpubUnspent =
          "/xpub/{KG}/unspent"
        ]
 
+-- | More addresses than are read on one core ('Haskoin.Store.Cores.shared'),
+-- with one that was never used and one that comes twice.
+manyBalances :: [Text]
+manyBalances = ["/address/balances?addresses=" <> T.intercalate "," names]
+  where
+    names =
+      ["{KB.e" <> tshow i <> "}" | i <- [71, 70 .. 36 :: Int]]
+        <> ["{L3}", "{KB.c0}", "{L2}"]
+        <> ["{KB.e" <> tshow i <> "}" | i <- [0 .. 40 :: Int]]
+
+-- | Transactions by their ids: more than are read on one core, of the chain
+-- and of the pool, one spent in a block, one spent in the pool, one that
+-- does not exist and one that comes twice; and lists of a few and of none.
+manyTransactions :: [Text]
+manyTransactions =
+  [ base <> "?txids=" <> T.intercalate "," names
+  | base <- ["/transactions", "/transactions/raw"],
+    names <- [many, ["{tx.ka1}"], ["{tx.p5}"], ["{tx.p6}", "{unknownTx}", "{tx.kb0}"], ["{unknownTx}"]]
+  ]
+    <> ["/transactions?txids=notanid", "/transactions", "/transactions/raw"]
+  where
+    many =
+      [kb i | i <- [35, 34 .. 18]]
+        <> ["{tx.p6}", "{unknownTx}", "{tx.ka1}"]
+        <> [kb i | i <- [16, 15 .. 0]]
+        <> ["{tx." <> t <> "}" | t <- ["p5", "kb0", "p7", "p1", "big1", "sent1", "moved1", "ka3", "kbmid", "p5"]]
+    kb i = "{tx.kb" <> tshow (i :: Int) <> "}"
+
 --------------------------------------------------------------------------------
 -- The answers
 --------------------------------------------------------------------------------
+
+-- | The requests whose heads are stored: lists, long and short, asked for
+-- with each coding that a client may read, and by @HEAD@.
+headRequests :: [(ByteString, ByteString, Text)]
+headRequests =
+  [ (method, coding, path)
+  | path <- manyBalances <> manyTransactions <> ["/address/balances?addresses={L3}"],
+    (method, coding) <- [("GET", ""), ("GET", "gzip"), ("GET", "zstd"), ("HEAD", ""), ("HEAD", "gzip")]
+  ]
+
+-- | The head of an answer in a line, after the request: its status and its
+-- headers in their order, without the date.
+headLine :: World -> Server -> (ByteString, ByteString, Text) -> IO Text
+headLine w server (method, coding, template) = do
+  path <- expand w template
+  req <- requestOf server path
+  let asked = req {HTTP.method = method, HTTP.requestHeaders = [("Accept-Encoding", coding)]}
+  r <- HTTP.httpNoBody asked server.manager
+  return . T.intercalate "\t" $
+    [T.decodeUtf8Lenient method, T.decodeUtf8Lenient coding, template, tshow (HTTP.statusCode (HTTP.responseStatus r))]
+      <> [tshow k <> ": " <> T.decodeUtf8Lenient v | (k, v) <- HTTP.responseHeaders r, k /= "Date"]
 
 -- | What a request got.
 data Answer = Answer
@@ -939,14 +992,19 @@ data Answer = Answer
 -- beside it in the index.
 ask :: Server -> Text -> IO (Int, Text, BL.ByteString)
 ask server path = do
-  req <- HTTP.parseRequest (server.url <> T.unpack (T.replace "|" "%7C" path))
-  let plain = req {HTTP.requestHeaders = [], HTTP.decompress = const False, HTTP.checkResponse = \_ _ -> return ()}
-  r <- HTTP.httpLbs plain server.manager
+  req <- requestOf server path
+  r <- HTTP.httpLbs req server.manager
   let status = HTTP.statusCode (HTTP.responseStatus r)
   return $ case lookup "Content-Encoding" (HTTP.responseHeaders r) of
     Nothing -> (status, "", HTTP.responseBody r)
     Just "gzip" -> (status, "gzip", GZip.decompress (HTTP.responseBody r))
     Just other -> (status, T.decodeUtf8Lenient other, HTTP.responseBody r)
+
+-- | A request with no headers of its own, whose answer is kept as it comes.
+requestOf :: Server -> Text -> IO HTTP.Request
+requestOf server path = do
+  req <- HTTP.parseRequest (server.url <> T.unpack (T.replace "|" "%7C" path))
+  return req {HTTP.requestHeaders = [], HTTP.decompress = const False, HTTP.checkResponse = \_ _ -> return ()}
 
 -- | The line of the index that a request has.
 indexLine :: Int -> Answer -> Text
@@ -961,15 +1019,19 @@ bodyFile i = answersDir <> "/" <> T.unpack (number i) <> ".json"
 indexFile :: FilePath
 indexFile = answersDir <> "/index.txt"
 
+headsFile :: FilePath
+headsFile = answersDir <> "/heads.txt"
+
 answersTest :: Bed 'BtcRegTest -> IO ()
 answersTest bed = do
   w <- buildWorld bed
   write <- isJust <$> lookupEnv writeVariable
-  answers <- withBedWeb bed $ \server ->
-    forM (zip [1 :: Int ..] requests) $ \(_, template) -> do
+  (answers, heads) <- withBedWeb bed $ \server -> do
+    answers <- forM requests $ \template -> do
       path <- expand w template
       (status, encoding, body) <- ask server path
       return Answer {template, path, status, encoding, body}
+    (answers,) <$> mapM (headLine w server) headRequests
   let numbered = zip [1 :: Int ..] answers
   if write
     then do
@@ -977,11 +1039,13 @@ answersTest bed = do
       when present (removePathForcibly answersDir)
       createDirectoryIfMissing True answersDir
       B.writeFile indexFile (T.encodeUtf8 (T.unlines [indexLine i a | (i, a) <- numbered]))
+      B.writeFile headsFile (T.encodeUtf8 (T.unlines heads))
       forM_ numbered $ \(i, a) -> BL.writeFile (bodyFile i) a.body
     else do
+      T.lines . T.decodeUtf8Lenient <$> B.readFile headsFile `shouldReturn` heads
       stored <- readStored
       failures <- concat <$> mapM (compareOne stored) numbered
-      files <- sort . map (takeWhile (/= '.')) . filter (/= "index.txt") <$> listDirectory answersDir
+      files <- sort . map (takeWhile (/= '.')) . filter (`notElem` ["index.txt", "heads.txt"]) <$> listDirectory answersDir
       let wanted = sort (map (T.unpack . number . fst) numbered)
           extra =
             ["a stored answer that no request makes: " <> T.pack f | f <- files \\ wanted]

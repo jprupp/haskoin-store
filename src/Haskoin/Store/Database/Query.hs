@@ -234,7 +234,7 @@ getBalance r a = withChain r (`C.getBalance` a)
 
 -- | The balances of addresses, in their order, zero for unused ones.
 getBalances :: (KnownNetwork n) => DatabaseReader n -> [Address n] -> IO [Balance n]
-getBalances r as = withChain r (`C.getBalances` as)
+getBalances r as = withChain r $ \c -> C.getBalances r.fan c as
 
 -- | An unspent output, its transaction read by a function.
 getUnspent :: (KnownNetwork n) => DatabaseReader n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))
