@@ -25,6 +25,7 @@
 module Haskoin.Store.Web.AnswersSpec (spec) where
 
 import Codec.Compression.GZip qualified as GZip
+import Control.Concurrent (myThreadId, threadCapability)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
 import Control.Exception (evaluate)
@@ -91,12 +92,13 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTestLog)
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.Web (WebConfig (..))
+import Haskoin.Store.Web (WebConfig (..), heldItems)
 import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
+import Network.HTTP.Types (renderSimpleQuery, simpleQueryToQuery)
 import Network.HTTP.Types.Status qualified as HTTP
-import Network.Wai (Request (..), defaultRequest, responseToStream)
+import Network.Wai (Request (..), defaultRequest, responseStatus, responseToStream)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing,
@@ -106,7 +108,7 @@ import System.Directory
     removePathForcibly,
   )
 import System.Environment (lookupEnv)
-import System.Mem (getAllocationCounter)
+import System.Mem (getAllocationCounter, setAllocationCounter)
 import Test.Hspec
 import Text.Read (readMaybe)
 
@@ -124,6 +126,7 @@ spec =
     it "are, byte for byte, the stored answers" (`withBed` answersTest)
     it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
+    it "are made on the thread of the connection, unless they can take long" (`withBed` threadsTest)
 
 --------------------------------------------------------------------------------
 -- The world
@@ -1104,11 +1107,18 @@ compressionTest bed = do
   mineAt w (stamp 1 3600) [tx]
   withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
     let txids = T.encodeUtf8 (txHashToHex (txHash tx))
+        -- the counter of the thread that answers, this one or a new one,
+        -- whose counter begins at zero too
         allocated coding = do
-          start <- getAllocationCounter
-          forM_ [1 .. answers] $ \_ -> app (asking coding) (drained coding)
-          end <- getAllocationCounter
-          return (fromIntegral (start - end) `div` answers)
+          total <- newIORef (0 :: Int)
+          forM_ [1 .. answers] $ \_ -> do
+            setAllocationCounter 0
+            app (asking coding) $ \response -> do
+              sent <- drained coding response
+              left <- getAllocationCounter
+              modifyIORef' total (subtract (fromIntegral left))
+              return sent
+          (`div` answers) <$> readIORef total
         asking coding =
           defaultRequest
             { rawPathInfo = "/transactions",
@@ -1132,6 +1142,46 @@ compressionTest bed = do
       withBody $ \body -> body (void . evaluate . BL.length . toLazyByteString) (return ())
       return ResponseReceived
 
+-- | Which thread answers a request: the one that asks, as the thread of a
+-- connection does, or another. One that computes for long would keep the
+-- other connections of its core waiting.
+threadsTest :: Bed 'BtcRegTest -> IO ()
+threadsTest bed = do
+  w <- newWorld bed
+  tx <- mkTx w ["bank"] [(L i, 10000) | i <- [0 .. 3]]
+  mineAt w (stamp 1 3600) [tx]
+  address <- addrToText <$> addressOf bed (L 0)
+  withBedConfig bed $ \config -> serveWeb config {limits = config.limits {maxRequests = 32}} $ \_ app -> do
+    let txid = txHashToHex (txHash tx)
+        naming key n item = [(key, T.encodeUtf8 (T.intercalate "," (replicate n item)))]
+        here (path, query) = do
+          sentBy <- newIORef Nothing
+          _ <- app (asking path query) $ \response -> do
+            responseStatus response `shouldBe` HTTP.status200
+            myThreadId >>= writeIORef sentBy . Just
+            return ResponseReceived
+          (==) <$> readIORef sentBy <*> (Just <$> myThreadId)
+        asking path query =
+          defaultRequest
+            { rawPathInfo = T.encodeUtf8 (T.intercalate "/" ("" : path)),
+              pathInfo = path,
+              rawQueryString = renderSimpleQuery True query,
+              queryString = simpleQueryToQuery query
+            }
+        lists n =
+          [ (["transactions"], naming "txids" n txid),
+            (["transactions", "raw"], naming "txids" n txid),
+            (["address", "transactions"], naming "addresses" n address),
+            (["address", "balances"], naming "addresses" n address),
+            (["address", "unspent"], naming "addresses" n address)
+          ]
+        ofAddress = [(["address", address, "transactions"], []), (["address", address, "unspent"], [])]
+        single = [(["dbstats"], []), (["transaction", txid], []), (["address", address, "balance"], [])]
+    forM_ (single <> ofAddress <> lists 1) $ \r ->
+      (r,) <$> here r `shouldReturn` (r, True)
+    forM_ ((["mempool"], []) : lists (heldItems + 1)) $ \(path, query) ->
+      (path,) <$> here (path, query) `shouldReturn` (path, False)
+
 -- | Where two bodies differ, and what they have there.
 describeDiff :: BL.ByteString -> BL.ByteString -> Text
 describeDiff old new =
@@ -1153,9 +1203,11 @@ describeDiff old new =
 -- in a slot may have, and one with as many as it may: here 2,049, the
 -- fewest that are more than a page. On each of the routes that may answer a
 -- huge list, a server that admits requests answers the first from a second
--- view, in a turn, and the second from its first. All the answers are those
--- of a server with no admission control, which has no turns and answers
--- everything from its first view.
+-- view, in a turn, and the second from its first. The first view is read on
+-- the thread of the connection, which is held on a core, and one read in a
+-- turn is not. All the answers are those of a server with no admission
+-- control, which has no turns: it answers everything from its first view,
+-- as in a turn.
 hugeTest :: Bed 'BtcRegTest -> IO ()
 hugeTest bed = do
   w <- newWorld bed
@@ -1176,23 +1228,26 @@ hugeTest bed = do
           p <- ["/address/" <> a <> "/" <> list <> "?limit=0", "/address/" <> list <> "?limit=0&addresses=" <> a]
         ]
       asked slots = do
-        views <- newIORef (0 :: Int)
+        -- for each view, whether the thread that reads it is held on a core
+        views <- newIORef []
         let change c =
               c
                 { limits = c.limits {maxRequests = slots, hugeItemCount = most},
-                  wrapReads = \reads' -> reads' <$ modifyIORef' views (+ 1)
+                  wrapReads = \reads' -> do
+                    (_, held) <- threadCapability =<< myThreadId
+                    reads' <$ modifyIORef' views (held :)
                 }
         withBedWebWith change bed $ \server ->
           forM paths $ \p -> do
-            writeIORef views 0
+            writeIORef views []
             answer <- ask server p
-            (answer,) <$> readIORef views
+            (answer,) . reverse <$> readIORef views
   plain <- asked 0
   limited <- asked 32
   let entries (_, _, body) = length <$> (A.decode body :: Maybe [A.Value])
   map (entries . fst) plain `shouldBe` map Just (replicate 4 (most + 1) <> replicate 4 most)
-  zip paths (map snd plain) `shouldBe` map (,1) paths
-  zip paths (map snd limited) `shouldBe` zip paths (replicate 4 2 <> replicate 4 1)
+  zip paths (map snd plain) `shouldBe` map (,[False]) paths
+  zip paths (map snd limited) `shouldBe` zip paths (replicate 4 [True, False] <> replicate 4 [True])
   map fst limited `shouldBe` map fst plain
 
 -- | A web server of a store made of the bed: its database and member a,

@@ -5,14 +5,15 @@
 -- only for the threads of the requests to get where they are going.
 module Haskoin.Store.Web.AdmissionSpec (spec) where
 
-import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync)
+import Control.Concurrent (myThreadId, threadCapability)
+import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync, withAsyncOn)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, orElse, readTVar)
-import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Exception (ErrorCall (..), finally, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
-import Haskoin.Store.Integration.Backoff (pollWithin)
+import Haskoin.Store.Integration.Backoff (blockedWithin, pollWithin, sleepForever)
 import Haskoin.Store.Web (admissionSettings)
 import Haskoin.Store.Web.Admission
 import System.Timeout (timeout)
@@ -486,6 +487,39 @@ spec = describe "the limit on the requests answered at once" $ do
       putMVar gate ()
       mapM_ wait [held, next]
       awake `shouldReturn` False
+
+  describe "work apart from the thread that waits for it" $ do
+    it "runs in another thread, which no core holds" $ do
+      let here = (,) <$> myThreadId <*> (snd <$> (threadCapability =<< myThreadId))
+      ((caller, callerHeld), (worker, workerHeld)) <- withAsyncOn 0 ((,) <$> here <*> apart here) wait
+      (callerHeld, workerHeld) `shouldBe` (True, False)
+      worker `shouldNotBe` caller
+
+    it "has a request that needs a turn answered again" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      orTurned a (\turn -> apart (if turn then return "answered" else throwIO NeedsTurn))
+        `shouldReturn` ("answered" :: String)
+
+    it "is stopped with its request, whose slot is free only once it has ended" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (fixed 1 10)
+      asking <- newEmptyMVar
+      working <- newEmptyMVar
+      busy <- newEmptyMVar
+      let -- the work ends once the request that was stopped waits for it, or
+          -- has ended without
+          ending = do
+            request <- takeMVar asking
+            waits <- blockedWithin 10 [BlockedOnSTM] request
+            l <- load a
+            putMVar busy (waits, l.busy)
+      request <- async (admitted a (const (return ())) (apart ((putMVar working () >> sleepForever) `finally` ending)))
+      takeMVar working
+      putMVar asking (asyncThreadId request)
+      cancel request
+      timeout 20000000 (takeMVar busy) `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM), 1)
+      (.busy) <$> load a `shouldReturn` 0
 
   describe "the settings of a server" $ do
     it "end every wait before a silent connection is closed" $

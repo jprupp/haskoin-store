@@ -2,8 +2,8 @@
 
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (forkIO, myThreadId, threadCapability)
-import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
+import Control.Concurrent (forkIO, getNumCapabilities, myThreadId, threadCapability)
+import Control.Concurrent.Async (Async, asyncThreadId, cancel, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), bracket, finally, toException, try)
@@ -28,7 +28,7 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import GHC.Conc (BlockReason (..))
+import GHC.Conc (BlockReason (..), ThreadStatus (..))
 import Haskoin
   ( Address (..),
     ChainFamily (..),
@@ -90,6 +90,8 @@ import Haskoin.Store.Web
     ageDeadline,
     ailments,
     answeredAgain,
+    asksLittle,
+    heldItems,
     onChangeWith,
     ownedConnections,
     protectAsked,
@@ -802,21 +804,40 @@ spec = do
       let ok _ respond = respond (responseLBS status200 [] "ok")
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
-  describe "the connections of the web server" $
-    -- a long request that computes on a thread held on its core reads as
-    -- congestion, and the limit on long requests stops growing
-    it "are not held on a core" $
+  describe "the connections of the web server" $ do
+    it "have ended once the server has" $
       bracket loopback close $ \sock -> do
         port <- portOf sock
-        held <- newIORef Nothing
-        let app _ respond = do
-              (_, locked) <- threadCapability =<< myThreadId
-              writeIORef held (Just locked)
-              respond (responseLBS status200 [] "ok")
-        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ -> do
+        server <- newEmptyMVar
+        answering <- newEmptyMVar
+        ended <- newEmptyMVar
+        let app _ _ = (putMVar answering () >> sleepForever) `finally` ending
+            -- the request ends once the server waits for it, or has ended
+            -- without
+            ending = readMVar server >>= blockedWithin 10 [BlockedOnSTM] >>= putMVar ended
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t -> do
+          putMVar server (asyncThreadId t)
           manager <- newManager defaultManagerSettings
-          get' manager port "/" `shouldReturn` (200, "ok")
-        readIORef held `shouldReturn` Just False
+          withAsync (get' manager port "/") $ \_ -> do
+            takeMVar answering
+            cancel t
+            tryReadMVar ended `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM))
+    it "are held on the cores in turn" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        cores <- getNumCapabilities
+        ran <- newIORef []
+        let app _ respond = do
+              on <- threadCapability =<< myThreadId
+              modifyIORef' ran (on :)
+              respond (responseLBS status200 [] "ok")
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ ->
+          -- a manager of its own makes each request on a new connection
+          forM_ [0 .. cores] $ \_ -> do
+            manager <- newManager defaultManagerSettings
+            get' manager port "/" `shouldReturn` (200, "ok")
+        -- the core of each thread, and whether it is held there
+        reverse <$> readIORef ran `shouldReturn` [(i `mod` cores, True) | i <- [0 .. cores]]
   describe "the protection of a transaction posted" $ do
     let posted query =
           either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)
@@ -843,6 +864,26 @@ spec = do
       asked [("protect", Just "true"), ("exempt", Just "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2")] `shouldBe` True
       asked [("protect", Just "false")] `shouldBe` False
       asked [] `shouldBe` False
+  describe "a long request answered on the thread of its connection" $ do
+    let items n = C.intercalate "," (replicate n "a")
+        asked lists q = asksLittle lists defaultRequest {queryString = q}
+        named n = ("addresses", Just (items n))
+    it "names few items" $ do
+      asked ["addresses"] [named 1] `shouldBe` True
+      asked ["addresses"] [named heldItems, ("limit", Just "0")] `shouldBe` True
+      asked ["addresses"] [named (heldItems + 1)] `shouldBe` False
+      asked [] [] `shouldBe` True
+    it "names them once" $ do
+      asked ["addresses"] [named 1, named 1] `shouldBe` False
+      asked ["addresses"] [("addresses", Nothing)] `shouldBe` False
+      asked ["addresses"] [] `shouldBe` False
+    it "skips nothing" $ do
+      asked [] [("offset", Just "5")] `shouldBe` False
+      asked ["addresses"] [named 1, ("offset", Just "0")] `shouldBe` False
+    -- its fields are parameters too, and nothing has read them yet
+    it "brings no form" $
+      asksLittle [] defaultRequest {requestHeaders = [("Content-Type", "application/x-www-form-urlencoded")]}
+        `shouldBe` False
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

@@ -15,8 +15,8 @@
 -- (CoDel). @docs\/congestion-control.md@ explains the design for a reader
 -- new to congestion control.
 --
--- The web server answers each request in a thread of its own, and GHC gives
--- every thread a turn, with no priorities. A server that is asked for more
+-- The web server answers requests in many threads, and GHC gives every
+-- thread a turn, with no priorities. A server that is asked for more
 -- than its cores can do therefore slows down for everyone at once: each
 -- request takes longer, so more of them are in flight, so each gets fewer
 -- turns. Then @\/health@, which only reads memory, takes as long as a path
@@ -159,6 +159,9 @@ module Haskoin.Store.Web.Admission
     NeedsTurn (..),
     orTurned,
 
+    -- * Long work apart from the connection
+    apart,
+
     -- * The controller
     regulate,
     Report (..),
@@ -180,6 +183,7 @@ module Haskoin.Store.Web.Admission
 where
 
 import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -535,6 +539,16 @@ orTurned :: Admission -> (Bool -> IO a) -> IO a
 orTurned a answer
   | a.settings.ceiling <= 0 = answer True
   | otherwise = try (answer False) >>= either (\NeedsTurn -> answer True) return
+
+-- | Run an action in a thread of its own, which GHC may move to any core
+-- that is idle, and wait for it. It costs two wakes of a thread, so it is
+-- for work that may compute for long.
+--
+-- An exception of the action comes out as itself. A caller that is stopped
+-- stops the action, and goes on only once it has ended: whatever the caller
+-- gives back afterwards, a slot or a connection, the action uses no more.
+apart :: IO a -> IO a
+apart action = withAsync action wait
 
 -- | Answer a request for a huge list in a turn, waiting in line for one if
 -- need be; or, if it is refused, do the first action instead. The turn, or
