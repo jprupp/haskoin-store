@@ -1001,7 +1001,10 @@ headLine w server (method, coding, template) = do
   r <- HTTP.httpNoBody asked server.manager
   return . T.intercalate "\t" $
     [T.decodeUtf8Lenient method, T.decodeUtf8Lenient coding, template, tshow (HTTP.statusCode (HTTP.responseStatus r))]
-      <> [tshow k <> ": " <> T.decodeUtf8Lenient v | (k, v) <- HTTP.responseHeaders r, k /= "Date"]
+      <> [tshow k <> ": " <> shown k (T.decodeUtf8Lenient v) | (k, v) <- HTTP.responseHeaders r, k /= "Date"]
+  where
+    -- the version of Warp is that of the build, not of the answer
+    shown k v = if k == "Server" then T.takeWhile (/= '/') v else v
 
 -- | What a request got.
 data Answer = Answer
