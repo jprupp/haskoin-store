@@ -40,7 +40,7 @@ import Data.Int (Int64)
 import Data.List (sort, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -72,6 +72,7 @@ import Haskoin
     xPubExport,
   )
 import Haskoin.Store (HealthReads (..), Store (..), WebConfig, runWebSocket, serveWeb)
+import Haskoin.Store.Api.Transactions (getTxs)
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Common (sortTxs)
@@ -95,7 +96,7 @@ import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTes
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
 import Haskoin.Store.Web (WebConfig (..))
-import Haskoin.Store.Web.State (WebLimits (..))
+import Haskoin.Store.Web.State (WebLimits (..), encodedList)
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
@@ -112,6 +113,8 @@ import System.Environment (lookupEnv)
 import System.Mem (getAllocationCounter)
 import Test.Hspec
 import Text.Read (readMaybe)
+import Warpy.Endpoint (Endpoint (..))
+import Warpy.Response (Outgoing (..), Payload (..), Pieces (..), Response (..))
 
 -- | Where the stored answers are, from the folder of the package.
 answersDir :: FilePath
@@ -128,6 +131,7 @@ spec =
     it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
     it "are whole for transactions larger than the room made for them" (`withBed` largeTest)
+    it "write the JSON kept of each transaction of a list, and never read it" $ \_ -> keptTest
     it "take no more memory than they should, for a hundred transactions" $ \r -> do
       -- all of an answer is made in the thread that asks for it, which counts
       one <- newFan 1
@@ -1145,6 +1149,23 @@ allocatedBy app coding path txs = do
       fromMaybe "" (lookup "Content-Encoding" headers) `shouldBe` coding
       withBody $ \body -> body (void . evaluate . BL.length . toLazyByteString) (return ())
       return ResponseReceived
+
+-- | A list whose items are only their JSON goes out as that JSON, short
+-- enough to be one body or not: nothing asks an item for its value.
+keptTest :: IO ()
+keptTest =
+  forM_ [1, 2, 1000] $ \n -> do
+    let items = replicate n "{\"txid\":\"00\"}"
+        list = encodedList (\_ -> error "an item was read") items
+        written = \case
+          Bytes bytes -> return bytes
+          InPieces p -> do
+            pieces <- catMaybes <$> sequence p.actions
+            let between = toLazyByteString p.between
+            return (toLazyByteString p.before <> BL.intercalate between pieces <> toLazyByteString p.after)
+          Prepared body -> body >>= written
+    out <- written ((getTxs @'BtcRegTest).response.send list).body
+    (out == "[" <> BL.fromStrict (B.intercalate "," items) <> "]") `shouldBe` True
 
 -- | A block of a hundred transactions, and the bytes allocated for the
 -- answers that hold them, each under a bound: a tenth more than it took
