@@ -192,7 +192,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (Exception, finally, mask, onException, try)
-import Control.Monad (replicateM_, unless, when)
+import Control.Monad (replicateM_, when)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import Data.Sequence qualified as Seq
 import GHC.Clock (getMonotonicTimeNSec)
@@ -253,25 +253,35 @@ data Admission = Admission
     -- | now, in nanoseconds of a monotonic clock; the tests have one that
     -- they move by hand, to test CoDel without waiting for it
     clock :: !(IO Int),
-    -- | requests answered at once, which the controller sets
-    limit :: !(TVar Int),
+    -- | the slots and their line, all in one variable: a request that finds
+    -- a free slot reads and writes this one as it begins, and again as it
+    -- ends, and no other
+    state :: !(TVar State),
+    lane :: !Lane
+  }
+
+-- | The slots, the line for them, and what the controller and CoDel know.
+data State = State
+  { -- | how many slots there are, the limit: requests answered at once,
+    -- which the controller sets
+    slots :: !Int,
     -- | slots taken: by a request being answered, or given to one that
-    -- waited and has yet to run; more than the limit after a cut
-    running :: !(TVar Int),
+    -- waited and has yet to run; more than there are after a cut
+    running :: !Int,
     -- | the requests that wait, first come first
-    line :: !(TVar (Seq Waiter)),
+    line :: !(Seq Waiter),
     -- | whether every slot was taken, or a request waited or was refused,
     -- since the last step of the controller
-    saturated :: !(TVar Bool),
-    codel :: !(TVar Codel),
+    filled :: !Bool,
+    codel :: !Codel,
     -- | whether the controller is free to raise the limit, as of its last
     -- step; CoDel does not refuse while it is
-    climbing :: !(TVar Bool),
-    refusals :: !(TVar Refusals),
-    -- | nanoseconds that the slots given back since the last step of the
-    -- controller were held, in all, and how many
-    held :: !(TVar (Int, Int)),
-    lane :: !Lane
+    climbing :: !Bool,
+    refusals :: !Refusals,
+    -- | the slots given back since the last step of the controller
+    ended :: !Int,
+    -- | nanoseconds that those were held, in all
+    held :: !Int
   }
 
 -- | The huge lists being answered, and the requests for one that wait.
@@ -353,14 +363,18 @@ newAdmissionWith :: IO Int -> Settings -> IO Admission
 newAdmissionWith clock given = do
   t <- clock
   Admission s clock
-    <$> newTVarIO s.floor
-    <*> newTVarIO 0
-    <*> newTVarIO Seq.empty
-    <*> newTVarIO False
-    <*> newTVarIO Codel {ends = t + interval, least = maxBound, overloaded = False}
-    <*> newTVarIO False
-    <*> newTVarIO (Refusals 0 0 0)
-    <*> newTVarIO (0, 0)
+    <$> newTVarIO
+      State
+        { slots = s.floor,
+          running = 0,
+          line = Seq.empty,
+          filled = False,
+          codel = Codel {ends = t + interval, least = maxBound, overloaded = False},
+          climbing = False,
+          refusals = Refusals 0 0 0,
+          ended = 0,
+          held = 0
+        }
     <*> (Lane <$> newTVarIO Seq.empty <*> newTVarIO 0 <*> newTVarIO Seq.empty)
   where
     s =
@@ -385,7 +399,7 @@ admitted a refused action
       let answer t = do
             let out = do
                   t' <- a.clock
-                  atomically (hold a (t' - t) >> release a t')
+                  atomically (change a (release a t' . hold (t' - t)))
             restore action `finally` out
       t <- a.clock
       atomically (entry a t) >>= \case
@@ -396,34 +410,30 @@ admitted a refused action
             Nothing -> a.clock >>= answer
             Just why -> restore (refused why)
 
+-- | Change the slots and their line. The new state is made here, and not
+-- left for the next request to make.
+change :: Admission -> (State -> STM State) -> STM ()
+change a f = readTVar a.state >>= f >>= (writeTVar a.state $!)
+
 -- | A slot was held so many nanoseconds.
-hold :: Admission -> Int -> STM ()
-hold a ns = modifyTVar' a.held (\(total, n) -> (total + max 0 ns, n + 1))
+hold :: Int -> State -> State
+hold ns s = s {held = s.held + max 0 ns, ended = s.ended + 1}
 
 -- | Ask for a slot at the given time.
 entry :: Admission -> Int -> STM Entry
 entry a t = do
-  tick a t
-  n <- readTVar a.limit
-  busy <- readTVar a.running
-  -- nobody waits unless every slot is taken: 'release' and 'setLimit'
-  -- see to it
-  if busy < n
-    then do
-      writeTVar a.running (busy + 1)
-      when (busy + 1 >= n) (saturate a)
-      seen a 0
-      return Enter
-    else do
-      saturate a
-      c <- readTVar a.codel
-      waiting <- readTVar a.line
-      if
-        | c.overloaded -> Refuse Overloaded <$ refuse a Overloaded
-        | Seq.length waiting >= a.settings.room -> Refuse LineFull <$ refuse a LineFull
-        | otherwise -> do
-            w <- Waiter t <$> newTVar Waiting
-            Wait w <$ writeTVar a.line (waiting |> w)
+  s <- readTVar a.state >>= tick a t
+  let becomes told s' = told <$ (writeTVar a.state $! s')
+      busy = s.running + 1
+  if
+    -- nobody waits unless every slot is taken: 'release' and 'resize' see
+    -- to it
+    | busy <= s.slots -> becomes Enter (seen 0 s {running = busy, filled = s.filled || busy >= s.slots})
+    | s.codel.overloaded -> becomes (Refuse Overloaded) (refusing Overloaded s {filled = True})
+    | Seq.length s.line >= a.settings.room -> becomes (Refuse LineFull) (refusing LineFull s {filled = True})
+    | otherwise -> do
+        w <- Waiter t <$> newTVar Waiting
+        becomes (Wait w) s {line = s.line |> w, filled = True}
 
 -- | Wait to be given a slot or a turn, or to be refused: 'Nothing' once
 -- given one.
@@ -442,79 +452,71 @@ await w =
 abandon :: Admission -> Waiter -> Int -> STM ()
 abandon a w t =
   readTVar w.verdict >>= \case
-    Given -> release a t
-    _ -> leave a w
+    Given -> change a (release a t)
+    _ -> change a (return . leave w)
 
 -- | Out of the line.
-leave :: Admission -> Waiter -> STM ()
-leave a w = modifyTVar' a.line (Seq.filter ((/= w.verdict) . (.verdict)))
+leave :: Waiter -> State -> State
+leave w s = s {line = Seq.filter ((/= w.verdict) . (.verdict)) s.line}
 
 -- | A request ends: its slot goes on, unless more run than the limit.
-release :: Admission -> Int -> STM ()
-release a t = do
-  tick a t
-  n <- readTVar a.limit
-  busy <- readTVar a.running
-  if busy > n then writeTVar a.running (busy - 1) else handOff a t
+release :: Admission -> Int -> State -> STM State
+release a t before = do
+  s <- tick a t before
+  if s.running > s.slots then return (freed s) else handOff t s
+
+-- | A slot comes free.
+freed :: State -> State
+freed s = s {running = s.running - 1}
 
 -- | The slot of a request that ends, or a new one, goes to the first in
 -- line, who alone is woken; while the line is overloaded, to the first who
 -- has not waited too long, the others being refused; or it comes free.
-handOff :: Admission -> Int -> STM ()
-handOff a t = do
-  c <- readTVar a.codel
-  (Seq.viewl <$> readTVar a.line) >>= \case
-    w :< rest -> do
-      writeTVar a.line rest
+handOff :: Int -> State -> STM State
+handOff t s = case Seq.viewl s.line of
+  w :< rest
+    | s.codel.overloaded && sojourn > 2 * sojournTarget ->
+        writeTVar w.verdict Shed >> handOff t (refusing Overloaded out)
+    | otherwise -> out <$ writeTVar w.verdict Given
+    where
       -- the clock of another thread may have been read a moment after
       -- this one
-      let sojourn = max 0 (t - w.arrived)
-      seen a sojourn
-      if c.overloaded && sojourn > 2 * sojournTarget
-        then writeTVar w.verdict Shed >> refuse a Overloaded >> handOff a t
-        else writeTVar w.verdict Given
-    _ -> modifyTVar' a.running (subtract 1)
+      sojourn = max 0 (t - w.arrived)
+      out = seen sojourn s {line = rest}
+  EmptyL -> return (freed s)
 
 -- | A request was let in after waiting so many nanoseconds.
-seen :: Admission -> Int -> STM ()
-seen a sojourn = do
-  c <- readTVar a.codel
-  when (sojourn < c.least) (writeTVar a.codel c {least = sojourn})
+seen :: Int -> State -> State
+seen sojourn s
+  | sojourn < s.codel.least = s {codel = s.codel {least = sojourn}}
+  | otherwise = s
 
 -- | End the interval of CoDel if its time has come, and refuse those that
 -- have waited too long: for the line, or, while it is overloaded, for
 -- CoDel.
-tick :: Admission -> Int -> STM ()
-tick a t = do
-  c <- readTVar a.codel
-  when (t >= c.ends) $ do
-    shortest <-
-      if c.least < maxBound
-        then return c.least
-        else
-          -- nobody was let in: the next one will have waited at least as
-          -- long as the first in line has
-          readTVar a.line >>= \l -> return $ case Seq.viewl l of
-            w :< _ -> max 0 (t - w.arrived)
-            EmptyL -> 0
-    up <- readTVar a.climbing
-    let stood = shortest > sojournTarget && not up
-    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = stood}
-  readTVar a.codel >>= front . (.overloaded)
+tick :: Admission -> Int -> State -> STM State
+tick a t before
+  | t >= before.codel.ends = front before {codel = Codel {ends = t + interval, least = maxBound, overloaded = stood}}
+  | otherwise = front before
   where
+    stood = shortest > sojournTarget && not before.climbing
+    shortest
+      | before.codel.least < maxBound = before.codel.least
+      -- nobody was let in: the next one will have waited at least as long
+      -- as the first in line has
+      | otherwise = case Seq.viewl before.line of
+          w :< _ -> waited w
+          EmptyL -> 0
     -- the line is in the order of arrival, so those who waited longest
     -- are at its front
-    front overloaded =
-      (Seq.viewl <$> readTVar a.line) >>= \case
-        w :< rest
-          | waited w >= a.settings.patience * 1000 -> out w rest Expired WaitedTooLong >> front overloaded
-          | overloaded && waited w > 2 * sojournTarget -> do
-              seen a (waited w)
-              out w rest Shed Overloaded
-              front overloaded
-        _ -> return ()
+    front s = case Seq.viewl s.line of
+      w :< rest
+        | waited w >= a.settings.patience * 1000 ->
+            writeTVar w.verdict Expired >> front (refusing WaitedTooLong s {line = rest})
+        | s.codel.overloaded && waited w > 2 * sojournTarget ->
+            writeTVar w.verdict Shed >> front (refusing Overloaded (seen (waited w) s {line = rest}))
+      _ -> return s
     waited w = max 0 (t - w.arrived)
-    out w rest verdict why = writeTVar a.line rest >> writeTVar w.verdict verdict >> refuse a why
 
 -- | Thrown by a request that finds, before it answers, that its list is
 -- huge and that it has no turn: it is then answered from the start in one
@@ -629,59 +631,52 @@ sweepTurns a t = lapse >> expire
 -- while nobody waits for one.
 awaitLong :: Admission -> STM ()
 awaitLong a = do
-  busy <- readTVar a.running
-  waiting <- readTVar a.line
+  s <- readTVar a.state
   asking <- readTVar a.lane.asking
-  when (busy <= 0 && Seq.null waiting && Seq.null asking) retry
+  when (s.running <= 0 && Seq.null s.line && Seq.null asking) retry
 
 -- | End the interval of CoDel if its time has come, and refuse those that
 -- have waited too long, as every request does; and pass on the turns that
 -- are too old, and refuse those that waited too long for one. 'regulate'
 -- does it ten times a second while long requests run or wait.
 sweep :: Admission -> IO ()
-sweep a = a.clock >>= \t -> atomically (tick a t >> sweepTurns a t)
+sweep a = a.clock >>= \t -> atomically (change a (tick a t) >> sweepTurns a t)
 
--- | Every slot is taken, or a request could not have one at once.
-saturate :: Admission -> STM ()
-saturate a = readTVar a.saturated >>= \s -> unless s (writeTVar a.saturated True)
+-- | Count a refusal of a request for a turn.
+refuse :: Admission -> Refusal -> STM ()
+refuse a why = change a (return . refusing why)
 
 -- | Count a refusal.
-refuse :: Admission -> Refusal -> STM ()
-refuse a why = modifyTVar' a.refusals $ \r -> case why of
-  LineFull -> r {full = r.full + 1}
-  WaitedTooLong -> r {waited = r.waited + 1}
-  Overloaded -> r {shed = r.shed + 1}
+refusing :: Refusal -> State -> State
+refusing why s = s {refusals = more s.refusals}
+  where
+    more r = case why of
+      LineFull -> r {full = r.full + 1}
+      WaitedTooLong -> r {waited = r.waited + 1}
+      Overloaded -> r {shed = r.shed + 1}
 
 -- | Set the limit, as the controller does. Slots that it adds go to those
 -- in line at once. The limit is kept between the floor and the ceiling.
 setLimit :: Admission -> Int -> IO ()
-setLimit a n = a.clock >>= atomically . resize a n
+setLimit a n = a.clock >>= \t -> atomically (change a (resize a n t))
 
 -- | Say whether the limit is free to rise, as the controller does after
 -- each step. While it is, CoDel does not refuse: a line that stands is
 -- waiting for the limit to grow.
 setClimbing :: Admission -> Bool -> IO ()
-setClimbing a = atomically . writeTVar a.climbing
+setClimbing a up = atomically (change a (\s -> return s {climbing = up}))
 
 -- | Set the limit at the given time.
-resize :: Admission -> Int -> Int -> STM ()
-resize a n t = do
-  tick a t
-  old <- readTVar a.limit
-  when (m /= old) (writeTVar a.limit m)
-  fill
-  where
-    m = max a.settings.floor (min a.settings.ceiling n)
-    fill = fillLine a t
+resize :: Admission -> Int -> Int -> State -> STM State
+resize a n t before = do
+  s <- tick a t before
+  fillLine t s {slots = max a.settings.floor (min a.settings.ceiling n)}
 
 -- | Give the free slots to those in line, in order.
-fillLine :: Admission -> Int -> STM ()
-fillLine a t = do
-  m <- readTVar a.limit
-  busy <- readTVar a.running
-  waiting <- readTVar a.line
-  when (busy < m && not (Seq.null waiting)) $
-    modifyTVar' a.running (+ 1) >> handOff a t >> fillLine a t
+fillLine :: Int -> State -> STM State
+fillLine t s
+  | s.running < s.slots && not (Seq.null s.line) = handOff t s {running = s.running + 1} >>= fillLine t
+  | otherwise = return s
 
 -- | What a step of the controller did.
 data Report = Report
@@ -756,32 +751,25 @@ regulate a report
       if busy then go caps probes w' used' rtt' t cpu else return (w', rtt')
     settings = Control {floor = a.settings.floor, ceiling = a.settings.ceiling, target = a.settings.target}
     step d t dt used rtt w = do
-      n <- readTVar a.limit
-      busy <- readTVar a.running
-      full <- readTVar a.saturated
-      writeTVar a.saturated False
-      (total, ended) <- readTVar a.held
-      writeTVar a.held (0, 0)
+      s <- readTVar a.state
       let rtt'
-            | ended > 0 = rtt + (fromIntegral (total `div` ended) / 1000 - rtt) / 4 :: Double
+            | s.ended > 0 = rtt + (fromIntegral (s.held `div` s.ended) / 1000 - rtt) / 4 :: Double
             | otherwise = rtt
           seenNow =
             Observation
               { delay = d.scheduling,
                 used = round (100 * used),
-                saturated = full || busy >= n,
+                saturated = s.filled || s.running >= s.slots,
                 roundTrip = round rtt',
                 elapsed = dt `div` 1000
               }
           -- from the limit set by hand since the step before, if it was
           from
-            | n == w.limit = w
-            | otherwise = (window settings) {limit = n, level = fromIntegral n}
+            | s.slots == w.limit = w
+            | otherwise = (window settings) {limit = s.slots, level = fromIntegral s.slots}
           w' = control settings seenNow from
-      resize a w'.limit t
-      writeTVar a.climbing (rising settings seenNow w')
-      c <- readTVar a.codel
-      waiting <- readTVar a.line
+      s' <- resize a w'.limit t s {filled = False, ended = 0, held = 0}
+      writeTVar a.state $! s' {climbing = rising settings seenNow w'}
       asking <- readTVar a.lane.asking
       return
         ( w',
@@ -792,11 +780,11 @@ regulate a report
               lateness = d.raw,
               used = round (100 * used),
               roundTrip = round rtt',
-              overloaded = c.overloaded
+              overloaded = s'.codel.overloaded
             },
           -- a long request ran in this step, or waits for a slot or a
           -- turn
-          busy > 0 || ended > 0 || full || not (Seq.null waiting) || not (Seq.null asking)
+          s.running > 0 || s.ended > 0 || s.filled || not (Seq.null s'.line) || not (Seq.null asking)
         )
 
 -- | How full the server is.
@@ -827,13 +815,8 @@ load = atomically . loadNow
 -- | 'load', in a transaction: for a reader that waits for it to change.
 loadNow :: Admission -> STM Load
 loadNow a = do
-  c <- readTVar a.codel
-  Load
-    <$> readTVar a.limit
-    <*> readTVar a.running
-    <*> (Seq.length <$> readTVar a.line)
-    <*> pure c.overloaded
-    <*> readTVar a.refusals
-    <*> (Seq.length <$> readTVar a.lane.holders)
+  s <- readTVar a.state
+  Load s.slots s.running (Seq.length s.line) s.codel.overloaded s.refusals . Seq.length
+    <$> readTVar a.lane.holders
     <*> readTVar a.lane.lapsed
     <*> (Seq.length <$> readTVar a.lane.asking)
