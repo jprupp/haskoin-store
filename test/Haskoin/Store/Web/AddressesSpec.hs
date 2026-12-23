@@ -31,6 +31,7 @@ spec = describe "the transactions of an address" $ do
   where
     inHand = \case
       InHand _ -> True
+      EncodedInHand _ -> True
       _ -> False
     inLists (Pages first more) = Pages (refPageList first) (map (fmap (fmap refPageList)) more)
 

@@ -16,15 +16,15 @@ packages:
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
     git: https://github.com/jprupp/haskoin-core
 - completed:
-    commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
+    commit: 48c3de618fc7d85569910f1124186924cb280836
     git: https://github.com/jprupp/haskoin-client
     name: haskoin-client
     pantry-tree:
-      sha256: 94cd622e15f13e83aa7d01ad1eea157b69d47a500cff4b06fe27b84edfeb7c8a
+      sha256: b03b581e1157fe629317a4e3442ce40aa7c5f8883a8bb2f6688626e103bd820f
       size: 3996
     version: 1.0.0
   original:
-    commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
+    commit: 48c3de618fc7d85569910f1124186924cb280836
     git: https://github.com/jprupp/haskoin-client
 - completed:
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
@@ -38,37 +38,37 @@ packages:
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
     git: https://github.com/jprupp/bytewise
 - completed:
-    commit: 11cf6c195d3a06a83313b363574ad51c961f29bb
+    commit: a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13
     git: https://github.com/jprupp/sediment
     name: sediment
     pantry-tree:
-      sha256: 35f4144dc5b2606383624cf2f33fa61ed65bcabff70f606154c6b5cc2a0a61a8
-      size: 5048
+      sha256: 1bf8c2d8a76f254dffcc6e667398a583a94cdb9da088d73a5b551f07d3ef8932
+      size: 5461
     version: 0.1.0
   original:
-    commit: 11cf6c195d3a06a83313b363574ad51c961f29bb
+    commit: a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13
     git: https://github.com/jprupp/sediment
 - completed:
-    commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
+    commit: 2adbb4c40f919ac016bc52e6d588d5870cc8f90b
     git: https://github.com/jprupp/warpy
     name: warpy
     pantry-tree:
-      sha256: 24d28d85593268d8941f23e58736b788add447bf4de72614fa3fcdff5db12b0e
-      size: 3254
+      sha256: fa71012ae1ca65ad2343a3442235d0b877731812bce88e05b39f399ef6c67005
+      size: 3255
     version: 0.2.0
   original:
-    commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
+    commit: 2adbb4c40f919ac016bc52e6d588d5870cc8f90b
     git: https://github.com/jprupp/warpy
 - completed:
-    commit: d3b8aa3ed58461750cfc57679c4601a8900829ef
+    commit: 41833e7b8ba7a27e7ddd19b40384d3c03728ddb8
     git: https://github.com/jprupp/warpy-server
     name: warpy-server
     pantry-tree:
-      sha256: c1e8bad200d193fc80741b732e0327396c71f78408b44bef347452e5fd6cbe26
-      size: 2356
+      sha256: 1d6b6ce766def3e6c1e993b9e8858acd2b4bd83c29d9aa5102d0c760575dcea6
+      size: 2357
     version: 0.2.0
   original:
-    commit: d3b8aa3ed58461750cfc57679c4601a8900829ef
+    commit: 41833e7b8ba7a27e7ddd19b40384d3c03728ddb8
     git: https://github.com/jprupp/warpy-server
 - completed:
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce

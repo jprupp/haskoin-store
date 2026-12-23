@@ -24,24 +24,24 @@ extra-deps:
   # master that no release on Hackage has yet (some under the version number
   # of the release). Each is a commit of its master, except: haskoin-core is
   # on its branch own-serial, haskoin-client on db-stats-sediment, bytewise
-  # on first-release (until it is on Hackage), sediment on checksums and
-  # warpy on fast-split. At the release of each, replace its entry with the
-  # version on Hackage (as `nqe-0.7.2`), and its git input of flake.nix
-  # likewise.
+  # on first-release (until it is on Hackage), sediment on checksums, and
+  # warpy and warpy-server on beat-warpy. At the release of each, replace its
+  # entry with the version on Hackage (as `nqe-0.7.2`), and its git input of
+  # flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
   - git: https://github.com/jprupp/haskoin-client
-    commit: 3dce98037165719d16cc3948995b97deb161cdd3
+    commit: 48c3de618fc7d85569910f1124186924cb280836
   - git: https://github.com/jprupp/bytewise
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
   # checksums until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
-    commit: 1ae2d9ab852bba64580149525866e7cdf3eadf19
+    commit: a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13
   - git: https://github.com/jprupp/warpy
-    commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
+    commit: 2adbb4c40f919ac016bc52e6d588d5870cc8f90b
   - git: https://github.com/jprupp/warpy-server
-    commit: d3b8aa3ed58461750cfc57679c4601a8900829ef
+    commit: 41833e7b8ba7a27e7ddd19b40384d3c03728ddb8
   - git: https://github.com/jprupp/nqe
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
   - git: https://github.com/jprupp/statsd-rupp

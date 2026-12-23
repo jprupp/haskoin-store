@@ -44,10 +44,10 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Database.RefPage (refAt, refCount, refJson, refPageList)
+import Haskoin.Store.Database.RefPage (refAt, refCount, refJson)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
-import Warpy.Stream (Encoded (..), Stream (..), defaultReadAhead, streamOf, streamUntil)
+import Warpy.Stream (Encoded (..), Stream (..), defaultReadAhead, streamOf, streamOfEncoded, streamUntil)
 
 -- | Handler for @GET \/address\/:address\/transactions@: transactions of
 -- an address, a long list in pages read as they are sent ('refStream').
@@ -77,19 +77,19 @@ refStream :: RefPages -> Stream TxRef
 refStream = \case
   RefLists (Pages xs []) -> streamOf xs
   RefLists (Pages xs more) -> streamUntil (return (Just xs) : more)
-  RefArrays (Pages p []) -> streamOf (refPageList p)
+  RefArrays (Pages p []) -> streamOfEncoded (encoded p)
   RefArrays (Pages p more) -> PagedEncoded defaultReadAhead (map (fmap (fmap encoded)) (return (Just p) : more))
   where
     encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
 -- | The stream of unspent outputs read in pages, in hand if the first page
--- holds them all. The pages after it are written with the JSON of an
+-- holds them all. Each page is written with the JSON of an
 -- address made once for the outputs of it in a row ('unspentJsonWith'),
 -- and not once for each: a long list is mostly of one address, and its
 -- JSON is a fifth of the work of an output.
 unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
 unspentStream = \case
-  Pages xs [] -> streamOf xs
+  Pages xs [] -> streamOfEncoded (encoded Nothing xs)
   Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap (encoded Nothing))) (return (Just xs) : more))
   where
     encoded _ [] = []

@@ -120,7 +120,7 @@ import Network.HTTP.Types
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
-import Warpy (Encoded (..), Stream, streamEncoded, streamOf)
+import Warpy (Encoded (..), Stream, streamEncoded, streamOfEncoded)
 import Warpy.Compression (smallestCompressed)
 
 -- | Limits of the API.
@@ -678,14 +678,15 @@ quotedHex :: ByteString -> Builder
 quotedHex bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"'
 
 -- | The list of an answer, all of it in hand, each value with its JSON,
--- which goes out as it is. An answer too short to be compressed is encoded
--- again from the values and sent as one body, like every other short
--- answer: warpy-server cannot tell that a stream is short, and would
--- compress it.
+-- which goes out as it is. An answer too short to be compressed is sent as
+-- one body, like every other short answer: warpy-server cannot tell that a
+-- stream is short, and would compress it.
 encodedList :: [(a, ByteString)] -> Stream a
 encodedList found
-  | length found + 1 + sum (map (C.length . snd) found) < smallestCompressed = streamOf (map fst found)
-  | otherwise = streamEncoded [return [Encoded {bytes = Builder.byteString json, value} | (value, json) <- found]]
+  | length found + 1 + sum (map (C.length . snd) found) < smallestCompressed = streamOfEncoded items
+  | otherwise = streamEncoded [return items]
+  where
+    items = [Encoded {bytes = Builder.byteString json, value} | (value, json) <- found]
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
 -- read with one multi-get. The hashes are those that the request's view

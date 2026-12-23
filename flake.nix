@@ -27,7 +27,7 @@
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/3dce98037165719d16cc3948995b97deb161cdd3";
+      url = "github:jprupp/haskoin-client/48c3de618fc7d85569910f1124186924cb280836";
       flake = false;
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
@@ -38,15 +38,15 @@
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
     # checksums until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/1ae2d9ab852bba64580149525866e7cdf3eadf19";
+      url = "github:jprupp/sediment/a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/589c7d4ef5097d0f170206455e3cf9a5d1518274";
+      url = "github:jprupp/warpy/2adbb4c40f919ac016bc52e6d588d5870cc8f90b";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/d3b8aa3ed58461750cfc57679c4601a8900829ef";
+      url = "github:jprupp/warpy-server/41833e7b8ba7a27e7ddd19b40384d3c03728ddb8";
       flake = false;
     };
     nqe = {

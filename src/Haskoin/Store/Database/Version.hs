@@ -18,7 +18,7 @@
 --
 -- The first line of the manifest names the version of its format, which is
 -- sediment's, not the store's. A manifest of an older format than this
--- release reads ('manifestFormat') is that of an older database: an earlier
+-- release reads ('formatVersion') is that of an older database: an earlier
 -- release wrote it. The store does not read the tag of such a manifest. One
 -- of a newer format was written by a later release, and is refused
 -- ('folderRefusal').
@@ -52,7 +52,6 @@
 module Haskoin.Store.Database.Version
   ( -- * The version
     storeVersion,
-    manifestFormat,
     FoundVersion (..),
     storedVersion,
     folderRefusal,
@@ -77,24 +76,18 @@ import Haskoin.Store.Database.Folder (FolderFailure (..))
 import Haskoin.Store.Database.Schema (storeVersion, versionTag)
 import Sediment (FoldFailure (..), OpenFailure (..))
 import Sediment.Manifest qualified as Lines
-import Sediment.Manifest.Typed (Manifest (..), decodeManifest)
+import Sediment.Manifest.Typed (Manifest (..), decodeManifest, formatVersion)
 import Sediment.Names (manifestName)
 import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
-
--- | The version of the format of the manifests that this release writes and
--- reads: that of the pinned sediment, which does not export it. A test holds
--- the number to the manifest that sediment writes.
-manifestFormat :: Int
-manifestFormat = 3
 
 -- | What a store finds in the folder of its database.
 data FoundVersion
   = -- | a RocksDB database, of an earlier release
     RocksDatabase
   | -- | a sediment folder of an earlier release, whose manifest is of this
-    -- format, older than 'manifestFormat'
+    -- format, older than 'formatVersion'
     OlderFormat !Int
   | -- | a sediment folder of this version
     FolderVersion !Word32
@@ -199,7 +192,7 @@ versionRefusal replaceOld v
 storedVersion :: FilePath -> IO (Maybe FoundVersion)
 storedVersion dir =
   storedManifest dir >>= \case
-    Just (Left (Lines.OtherVersion v)) | v < manifestFormat -> pure (Just (OlderFormat v))
+    Just (Left (Lines.OtherVersion v)) | v < formatVersion -> pure (Just (OlderFormat v))
     Just (Left failure) -> unreadable dir failure
     Just (Right manifest) -> case lookup versionTag manifest.tags of
       Nothing -> pure Nothing
@@ -272,7 +265,7 @@ folderRefusal = \case
           <> "):"
           <> " a database that lost its manifest, or one that was being made when its process was killed."
     OtherVersion v
-      | v < manifestFormat -> Just (versionRefusal False (OlderFormat v))
+      | v < formatVersion -> Just (versionRefusal False (OlderFormat v))
       | otherwise ->
           Just . refuse dir $
             "its manifest is of the format " <> show v <> ", which this release cannot read: a later release wrote it."
