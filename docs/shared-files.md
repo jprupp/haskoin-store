@@ -420,14 +420,28 @@ checksum of its undo record, with no walk. A durable place that fails that check
 | The node's files hold the block | What the store does |
 | --- | --- |
 | at its recorded places | nothing |
-| and the database recorded no places for it: the genesis block of a new database, which the store writes itself | reads it there, checks it, writes its places, and logs them |
-| at other places | reads it there, checks it, writes its new places, and logs a warning that names the block, its old places and its new ones |
-| at its recorded block place, with an undo record that holds the same bytes as the recorded one (twins, "Which undo record") | writes its new places, and says nothing |
+| and the database recorded no places for it: the genesis block of a new database, which the store writes itself | reads it there, checks it, keeps its places, and logs them |
+| at other places | reads it there, checks it, keeps its new places, and logs a warning that names the block, its old places and its new ones |
+| at its recorded block place, with an undo record that holds the same bytes as the recorded one (twins, "Which undo record") | keeps its new places, and says nothing |
 | nowhere | stops following, until a walk finds the files right |
 
-The database holds only the places of a block and of its transactions (the `blocks` and `txs` tables, [block-files.md](block-files.md)), so a
-block that moved needs only its places written again. Until a check passes with no restart of the node in the
-middle, no block is durable.
+The database holds only the places of a block and of its transactions (the `blocks` and `txs` tables,
+[block-files.md](block-files.md)), so a block that moved needs only its new places. The files of the database never
+change, so the new places are kept beside the record of the block, in the tag `mended-places` of the manifest
+(`Haskoin.Store.Database.Mended`).
+Until a check passes with no restart of the node in the middle, no block is durable.
+
+**The new places and a crash of the store.** The next start walks no file left for good, and trusts the places
+recorded in those files. So `left-for-good` must never be on disk without the new places of the blocks that moved
+before it rose. The follower mends the blocks first and raises `left-for-good` after, on the thread that imports.
+Each step carries both tags as they are when it is made, and a fold writes the tags of its newest step in one
+manifest. A crash loses the steps that were not folded, and with them both tags: the next start walks the files
+from the older `left-for-good`, which hold the blocks that moved, and mends them again.
+
+The tag has room for 8,192 blocks, about 1 MB. A node that crashes moves the few blocks that it had not flushed. If
+more blocks moved than there is room for, the rest are kept in memory only, and `left-for-good` stays as it is until
+a start of the store finds room for them all. The log says so. A block leaves the tag when a reorganisation takes it
+back, or when it is imported again.
 
 **Reading a block to answer a request.** Between a crash of the node and the check above, and for ever for the
 blocks the store took back, the database holds places where the node may have written other blocks. So no
@@ -438,7 +452,9 @@ transactions of a block (`blockTxData` of `Haskoin.Store.Database.Bodies`) need 
 number of transactions, and an undo record whose checksum over the parent's hash holds. If the bytes are not
 the block, the reader asks the follower where the block is now (`followerRelocate`), which wakes the follower
 to check its chain at once: an event, not a clock. If the block is still on the store's chain and the node has
-it on its best chain, the follower locates it in the node's files, checks it, and the reader reads it there. A
+it on its best chain, the follower locates it in the node's files, checks it, and the reader reads it there. The
+reader notes the place in memory only (`noteMoved`): `left-for-good` rises only after a check, and the check keeps
+the place in the manifest. A
 block off the store's chain, or one the node forgot and the store has not taken back yet, is not looked for:
 the node has it nowhere, or has it on its chain again, where the store takes it in anew. When the files do not
 hold the block, a raw block is not found, and a transaction of the chain is an error (`BodyMissing`): the

@@ -30,6 +30,31 @@
 -- transactions, as a t'LeftBlock' of every view taken after it, until it
 -- is pushed again or is more than 'keepSteps' heights below the newest
 -- block. It is lost at a restart, as a bootstrapped database had none.
+--
+-- The list of them and the view are two reads, so a view gives only those
+-- that its own main chain lacks. A push leaves the block in the list, for
+-- the views from before it; a take-back adds it before its step goes. So
+-- in every view a block is on the main chain or taken back, never both,
+-- and never neither.
+--
+-- = Places of moved blocks
+--
+-- The folder never changes the record of a block. When the node wrote a
+-- block somewhere else, its new place is kept beside the record, in one of
+-- two ways:
+--
+-- * Mended ('mendPlaces'), by the check of the chain: every step from then
+--   on carries all the mended places in one tag, with the tag of the files
+--   left for good. A fold writes the tags of its newest step, all of them
+--   in one manifest. So the files left for good never pass, on disk, a
+--   block that was mended before they were raised, without its place.
+--   Steps lost in a crash lose both. The tag has room for so many blocks;
+--   the rest are noted, and then the files left for good stay as they are
+--   ('mendedOver').
+-- * Noted ('movePlaces'), by a read: in memory only.
+--
+-- Both are dropped when the block is pushed again, with a record of its
+-- own. The step that brings the record is the first without the old place.
 module Haskoin.Store.Database.Folder
   ( -- * The folder
     Folder (..),
@@ -42,6 +67,7 @@ module Haskoin.Store.Database.Folder
     -- * Views
     Held (..),
     takeHeld,
+    heldFrom,
     releaseHeld,
     withHeld,
     chainViewOf,
@@ -55,22 +81,29 @@ module Haskoin.Store.Database.Folder
     setTag,
     ownTag,
     movePlaces,
+    mendPlaces,
+    mendNoted,
     movedPlaces,
+    mendedOver,
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.STM
-  ( TMVar,
+  ( STM,
+    TMVar,
     TVar,
     atomically,
     modifyTVar',
     newEmptyTMVarIO,
     newTVarIO,
+    readTVar,
     readTVarIO,
     takeTMVar,
     tryPutTMVar,
+    writeTVar,
   )
 import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM_, forever, void, when)
@@ -81,12 +114,14 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Haskoin (BlockHash, Network)
 import Haskoin.Store.BlockHead (BlockHead (..))
-import Haskoin.Store.Codec (encodeSmall)
+import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Database.Blocks (Blocks)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain, ChainView (..), LeftBlock (..), chainWith, readBlocks)
+import Haskoin.Store.Database.Mended (Mended)
+import Haskoin.Store.Database.Mended qualified as Mended
 import Haskoin.Store.Database.Metrics (DataMetrics)
-import Haskoin.Store.Database.Schema (Name, storeVersion, tables, tokensName, versionTag)
+import Haskoin.Store.Database.Schema (Name, mendedTag, storeVersion, tables, tokensName, versionTag)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Exception (bracket, onException)
 import Sediment (Options (..), Sediment, Step (..), StepId (..))
@@ -128,15 +163,17 @@ data Folder = Folder
     keyed :: ByteString -> ByteString,
     -- | the records of the blocks of the last view taken, for the next
     latest :: !(MVar Blocks),
-    -- | the blocks that this process took back, newest first
+    -- | the blocks that this process took back, newest first; one that
+    -- was pushed again since may still be here ('takeHeld')
     left :: !(TVar [LeftBlock]),
     -- | set by a push: a fold may be due
     due :: !(TMVar ()),
     -- | the tags that this process set, each with its newest value: every
     -- step carries them ('setTag')
     ownTags :: !(TVar (Map ByteString ByteString)),
-    -- | where the node's files hold blocks now, found by this process
-    -- after the folder recorded other places for them ('movePlaces')
+    -- | the places of moved blocks that the steps carry ('mendPlaces')
+    mended :: !(TVar Mended),
+    -- | the places of moved blocks that reads found ('movePlaces')
     moved :: !(TVar (Map BlockHash BlockFileVal))
   }
 
@@ -150,6 +187,8 @@ data FolderFailure
   | -- | the records of the blocks of a view do not decode, or are not of
     -- its step
     BrokenBlocks !String
+  | -- | the tag of the mended places does not decode
+    BrokenMended !String
   | -- | a fold or a join failed: the folder is as its manifest says
     FoldFailed !S.FoldFailure
   deriving (Show)
@@ -166,6 +205,7 @@ instance Exception FolderFailure where
           show storeVersion <> ". Nothing was changed."
         ]
     BrokenBlocks e -> "The blocks of the folder are broken: " <> e
+    BrokenMended e -> "The mended places of the folder are broken: " <> e
     FoldFailed (S.FoldFailure e) -> "A fold of the folder failed: " <> e
 
 -- | Open the folder in a directory, made empty if it has none, run an
@@ -179,17 +219,33 @@ instance Exception FolderFailure where
 withFolder :: FilePath -> Bool -> FolderOptions -> (Folder -> IO a) -> IO a
 withFolder dir cashTokens opts action =
   bracket open' S.close $ \sediment -> do
-    (seed, version) <-
+    (seed, version, mendedTagged) <-
       bracket (S.current sediment) S.release $ \v ->
-        return (v.opened.manifest.seed, lookup versionTag v.opened.manifest.tags)
+        let tagOf k = lookup k v.opened.manifest.tags
+         in return (v.opened.manifest.seed, tagOf versionTag, tagOf mendedTag)
     let ours = B8.pack (show storeVersion)
     forM_ version $ \v -> when (v /= ours) (throwIO (OtherStoreVersion dir v))
     latest <- newMVar Blocks.noBlocks
     left <- newTVarIO []
     due <- newEmptyTMVarIO
     ownTags <- newTVarIO (Map.singleton versionTag ours)
+    mended <-
+      either (throwIO . BrokenMended) newTVarIO $
+        maybe (Right (Mended.noneMended Mended.maxMended)) (Mended.readMended Mended.maxMended) mendedTagged
     moved <- newTVarIO Map.empty
-    let folder = Folder {sediment, cashTokens, keep = opts.keep, keyed = keyed128 seed, latest, left, due, ownTags, moved}
+    let folder =
+          Folder
+            { sediment,
+              cashTokens,
+              keep = opts.keep,
+              keyed = keyed128 seed,
+              latest,
+              left,
+              due,
+              ownTags,
+              mended,
+              moved
+            }
     withAsync (maintainer folder) $ \a -> link a >> action folder
   where
     open' =
@@ -264,13 +320,20 @@ chainViewOf folder v =
 -- with 'releaseHeld'. The records of its blocks are made from those of the
 -- last view taken. Records that are broken are thrown as 'BrokenBlocks'.
 takeHeld :: Folder -> Network n -> Int -> Maybe DataMetrics -> IO (Held n)
-takeHeld folder net spanBits metrics = mask_ $ do
-  v <- S.current folder.sediment
+takeHeld folder net spanBits metrics = mask_ $ S.current folder.sediment >>= heldFrom folder net spanBits metrics
+
+-- | 'takeHeld' with a view of the folder already taken, which it releases
+-- if it fails. The blocks taken back are read after the view was taken,
+-- and are those that the main chain of the view lacks.
+heldFrom :: Folder -> Network n -> Int -> Maybe DataMetrics -> View -> IO (Held n)
+heldFrom folder net spanBits metrics v = mask_ $ do
   let cv = chainViewOf folder v
   blocks <-
     modifyMVar folder.latest (\before -> readBlocks cv before >>= either (throwIO . BrokenBlocks) (\b -> return (b, b)))
       `onException` S.release v
-  left <- readTVarIO folder.left
+  let onMain :: LeftBlock -> Bool
+      onMain l = Blocks.hashAt blocks l.head.height == Just l.hash
+  left <- filter (not . onMain) <$> readTVarIO folder.left
   return Held {view = v, chain = chainWith net folder.keyed spanBits metrics left cv blocks, folder}
 
 -- | Let a view go. A second release does nothing.
@@ -286,40 +349,58 @@ withHeld folder net spanBits metrics = bracket (takeHeld folder net spanBits met
 -------------------------------------------------------------------------------
 
 -- | Put the step of a block on top of the layer, with the tags that this
--- process set ('setTag'), but those that the step sets itself. The block
--- is no longer one taken back, if it was; those @keep@ heights below
--- it or more are forgotten. A fold may be due after it.
+-- process set ('setTag'), but those that the step sets itself, and the
+-- mended places ('mendPlaces'). The places kept beside the records are
+-- dropped for the block, which has its own in this step. The blocks taken
+-- back @keep@ heights below it or more are forgotten. A fold may be due
+-- after it.
 pushStep :: Folder -> Step -> IO (Either S.PushFailure ())
 pushStep folder step = mask_ $ do
-  own <- readTVarIO folder.ownTags
+  (own, mended) <-
+    atomically $ (,) <$> readTVar folder.ownTags <*> (forgetPushed <$> readTVar folder.mended)
   let Step {id = sid, appended, grown, fills, bounds, entries, records} = step
-      tags = Map.toList (Map.union (Map.fromList step.tags) own)
+      tags = Map.toList (Map.insert mendedTag (Mended.mendedText mended) (Map.union (Map.fromList step.tags) own))
       tagged = Step {id = sid, appended, grown, fills, bounds, entries, records, tags}
   S.push folder.sediment tagged >>= \case
     Left e -> return (Left e)
     Right v -> do
       S.release v
       atomically $ do
-        modifyTVar' folder.left (filter (\l -> encodeSmall l.hash /= step.id.hash && fresh l))
+        modifyTVar' folder.mended forgetPushed
+        forgotten <- filter (not . fresh) <$> readTVar folder.left
+        modifyTVar' folder.left (filter fresh)
+        modifyTVar' folder.moved (\m -> foldl' (flip Map.delete) m (pushed <> map (.hash) forgotten))
         void (tryPutTMVar folder.due ())
       return (Right ())
   where
+    -- an id that is no block hash is of a made-up step, with no places
+    pushed = either (const []) (: []) (decodeSmall step.id.hash) :: [BlockHash]
+    forgetPushed m = foldl' (flip Mended.forget) m pushed
     fresh :: LeftBlock -> Bool
     fresh l = fromIntegral l.head.height + folder.keep > (fromIntegral step.id.height :: Int)
 
 -- | Drop the steps above a block, the parent of the blocks taken back,
 -- which are given newest first, as they come in the views from now on.
 -- They are there before the steps go, so that no view lacks them both.
+-- Their mended places are kept for reads, and leave the steps to come.
 -- Memory only: @TooDeep@ when the block is below the files' step.
 rollbackTo :: Folder -> StepId -> [LeftBlock] -> IO (Either S.RollbackFailure ())
 rollbackTo folder target dropped = mask_ $ do
   before <- readTVarIO folder.left
-  atomically (modifyTVar' folder.left (dropped <>))
+  let gone = map (.hash) dropped
+  atomically (modifyTVar' folder.left ((dropped <>) . filter ((`notElem` gone) . (.hash))))
   S.rollback folder.sediment target >>= \case
     Left e -> do
-      atomically (modifyTVar' folder.left (const before))
+      atomically (writeTVar folder.left before)
       return (Left e)
-    Right v -> Right () <$ S.release v
+    Right v -> do
+      S.release v
+      atomically $ do
+        mended <- readTVar folder.mended
+        let places = Map.fromList [(h, p) | h <- gone, Just p <- [Mended.mendedPlace h mended]]
+        modifyTVar' folder.moved (`Map.union` places)
+        writeTVar folder.mended (foldl' (flip Mended.forget) mended gone)
+      return (Right ())
 
 -------------------------------------------------------------------------------
 -- Beside the steps
@@ -339,12 +420,40 @@ setTag folder k v = atomically (modifyTVar' folder.ownTags (Map.insert k v))
 ownTag :: Folder -> ByteString -> IO (Maybe ByteString)
 ownTag folder k = Map.lookup k <$> readTVarIO folder.ownTags
 
--- | Note where the node's files hold a block now, in place of the places
--- that the folder recorded: in memory only (@docs\/shared-files.md@).
+-- | Note where a read found a block in the node's files, in place of the
+-- places that the folder recorded: in memory only. The check of the chain
+-- mends it if it must outlive the process ('mendPlaces').
 movePlaces :: Folder -> BlockHash -> BlockFileVal -> IO ()
 movePlaces folder h v = atomically (modifyTVar' folder.moved (Map.insert h v))
 
--- | Where the node's files hold a block now, if this process found it
--- somewhere else than the folder recorded.
+-- | Set where the node's files hold a block now, in place of the places
+-- that the folder recorded: every step from now on carries it, until the
+-- block is pushed again or taken back. One for which there is no room is
+-- noted only ('mendedOver').
+mendPlaces :: Folder -> BlockHash -> BlockFileVal -> IO ()
+mendPlaces folder h v = atomically (mendSTM folder h v)
+
+mendSTM :: Folder -> BlockHash -> BlockFileVal -> STM ()
+mendSTM folder h v = do
+  mended <- Mended.mend h v <$> readTVar folder.mended
+  writeTVar folder.mended mended
+  modifyTVar' folder.moved $
+    if Mended.mendedPlace h mended == Just v then Map.delete h else Map.insert h v
+
+-- | Mend a block whose place a read noted, once the check of the chain
+-- found it right: nothing for any other block, or for another place.
+mendNoted :: Folder -> BlockHash -> BlockFileVal -> IO ()
+mendNoted folder h v = atomically $ do
+  noted <- Map.lookup h <$> readTVar folder.moved
+  when (noted == Just v) (mendSTM folder h v)
+
+-- | Where the node's files hold a block now, if it was found somewhere
+-- else than the folder recorded: by a read, else by a check of the chain.
 movedPlaces :: Folder -> BlockHash -> IO (Maybe BlockFileVal)
-movedPlaces folder h = Map.lookup h <$> readTVarIO folder.moved
+movedPlaces folder h =
+  atomically $ (<|>) <$> (Map.lookup h <$> readTVar folder.moved) <*> (Mended.mendedPlace h <$> readTVar folder.mended)
+
+-- | Whether a mended block found no room in the steps ('Haskoin.Store.Database.Mended.maxMended'):
+-- the files left for good must then stay as they are, until a restart.
+mendedOver :: Folder -> IO Bool
+mendedOver folder = Mended.isOver <$> readTVarIO folder.mended

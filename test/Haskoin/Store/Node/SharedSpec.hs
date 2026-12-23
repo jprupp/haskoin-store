@@ -6,7 +6,8 @@
 -- what a recorded place is to the watch before and after a start of the
 -- node, when the places count as checked, and what stops the follower; and
 -- the check of the places of a bootstrapped chain in many small files,
--- written out of order as a node writes them in its first download. The
+-- written out of order as a node writes them in its first download, and of
+-- a block that moved before a restart. The
 -- store following real nodes is in "Haskoin.Store.SharedNodeSpec".
 module Haskoin.Store.Node.SharedSpec (spec) where
 
@@ -49,10 +50,11 @@ import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), Folder (..), buildFolder)
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
-import Haskoin.Store.Database.Folder (storeOptions)
-import Haskoin.Store.Database.Logic (importBlockAt)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withStoreReader)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMended, noteMoved, raiseLeftForGood)
+import Haskoin.Store.Database.Folder (FolderOptions (..), storeOptions)
+import Haskoin.Store.Database.Folder qualified as Database
+import Haskoin.Store.Database.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, readerOf, withStoreReader)
 import Haskoin.Store.Database.Reader qualified as Reader
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
@@ -77,6 +79,7 @@ import Haskoin.Store.Node.Watch
   )
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Settled.RegtestData
+import Sediment qualified as S
 import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -280,6 +283,62 @@ spec = describe "The node's files shared by a store" $ do
         since <- startsSeen shared
         found <- forM (zip blocks vals) $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
         [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+  describe "checkRecorded after a restart, of a block that moved, in a file left for good since" $
+    it "finds the block where the check before the restart did, and not at the places of its record" $
+      withFolder $ \dir -> withSystemTempDirectory "haskoin-store-moved-" $ \out -> do
+        reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
+        let files = SharedFolder {blocks = dir, index = dir </> "index"}
+            above = drop 1 chain
+            h = above !! 20
+            -- two blocks kept, and a fold due at each block above them
+            small = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
+            opened :: (Database.Folder -> DatabaseReader 'BtcRegTest -> IO a) -> IO a
+            opened action = Database.withFolder (out </> "db") False small $ \folder -> do
+              db0 <- readerOf btcRegTest 20 productionSpanBits Nothing folder
+              initBest db0 >>= either (fail . show) return
+              action folder db0 {Reader.blockFiles = Just reader}
+        flip finally (closeBlockReader reader) $ do
+          (wrong, right) <- opened $ \folder db -> do
+            vals <- withSharedIn dir $ \shared -> mapM (valIn shared) above
+            let right = vals !! 20
+                -- where the node wrote the block before it crashed, and has
+                -- another block now
+                wrong = BlockFileVal {block = (vals !! 21).block, undo = right.undo}
+                put (height, hash, val) = do
+                  bytes <- maybe (fail "a block that cannot be read") return =<< readBlockBytes reader val.block
+                  block <- either fail return (decode bytes)
+                  let node = BlockNode {header = block.header, height, work = 0}
+                      recorded = if hash == h then wrong else val
+                  importBlockAt db block node recorded >>= either (fail . show) (void . return)
+                (first, rest) = splitAt 100 (zip3 [1 ..] above vals)
+            right.block.file `shouldSatisfy` (< 3)
+            mapM_ put first
+            -- what the check of the chain does, and what follows it
+            noteMended db h right
+            raiseLeftForGood db 3
+            mapM_ put rest
+            foldAll folder
+            return (wrong, right)
+          opened $ \_ db -> do
+            shared <- startShared btcRegTest files db
+            leftForGoodNow shared `shouldReturn` 3
+            getBlockFileVal db h `shouldReturn` Just right
+            since <- startsSeen shared
+            -- every block that the database holds, those of the files left
+            -- for good too
+            vals <- filter (isJust . snd) <$> forM above (\b -> (b,) <$> getBlockFileVal db b)
+            length vals `shouldSatisfy` (> 200)
+            found <- forM vals $ \(b, val) -> (b,) <$> checkRecorded shared since b val
+            [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+            expected <- readBlockBytes reader right.block
+            getRawBlock db h `shouldReturn` expected
+            expected `shouldSatisfy` isJust
+            -- what the test is about: the record alone would lose the block
+            again <- startShared btcRegTest files db
+            seen <- startsSeen again
+            checkRecorded again seen h (Just wrong) >>= \case
+              Lost _ -> return ()
+              other -> expectationFailure ("not lost at the recorded place: " <> show other)
   describe "the first check after a bootstrap on files of thousands of blocks" $
     it "reads files a number of times linear in the blocks checked, not in the records of their undo files" $
       withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db shared blocks -> do
@@ -390,6 +449,14 @@ withFolder action =
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
     action dir
+
+-- | Fold the blocks of a database into its files until nothing is due.
+foldAll :: Database.Folder -> IO ()
+foldAll folder =
+  S.maintain folder.sediment >>= \case
+    Left e -> fail (show e)
+    Right S.Idle -> return ()
+    Right _ -> foldAll folder
 
 -- | The blocks that the watch of shared files holds.
 heldBy :: Shared 'BtcRegTest -> IO [BlockHash]

@@ -70,6 +70,7 @@ module Haskoin.Store.Database.Schema
     versionTag,
     blockModeTag,
     leftForGoodTag,
+    mendedTag,
   )
 where
 
@@ -204,3 +205,9 @@ blockModeTag = "block-mode"
 -- good: was @LeftForGoodKey@. Written at each fold.
 leftForGoodTag :: ByteString
 leftForGoodTag = "left-for-good"
+
+-- | The tag of the places of the blocks that the node wrote somewhere else
+-- after the folder recorded them ("Haskoin.Store.Database.Mended"). A
+-- folder without it has none.
+mendedTag :: ByteString
+mendedTag = "mended-places"

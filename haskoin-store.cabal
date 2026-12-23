@@ -105,6 +105,7 @@ library
       Haskoin.Store.Database.Derived
       Haskoin.Store.Database.Folder
       Haskoin.Store.Database.Logic
+      Haskoin.Store.Database.Mended
       Haskoin.Store.Database.Metrics
       Haskoin.Store.Database.Places
       Haskoin.Store.Database.Query
@@ -448,6 +449,7 @@ test-suite spec
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
       Haskoin.Store.Database.KeysSpec
+      Haskoin.Store.Database.MendedSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.RocksLogicSpec
       Haskoin.Store.Database.StallsSpec

@@ -1,22 +1,36 @@
 -- | The changes of the store's folder: the tags that the store sets beside
--- the blocks, and the taking back of a block. The folds are run here, not
--- waited for.
+-- the blocks, the places of the blocks that moved in the node's files, and
+-- the taking back of a block. The folds are run here, not waited for. A
+-- crash is the folder closed and opened again: closing writes nothing, so
+-- the steps that were not folded are lost.
 module Haskoin.Store.Database.FolderSpec (spec) where
 
+import Control.Concurrent.STM (readTVarIO)
 import Control.Monad (foldM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B8
+import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
 import Haskoin (BlockHash, Net (BtcRegTest), btcRegTest, headerHash)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
-import Haskoin.Store.Database.BlockIndex (ModeChanged (..), getLeftForGood, setLeftForGood, settleBlockMode)
+import Haskoin.Store.Database.BlockIndex
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Folder (..), FolderOptions (..), Held (..), pushStep, setTag, settledStep, withFolder, withHeld)
-import Haskoin.Store.Database.Logic (TakeBackFailure (..), importBlock, initBest, takeBack, writerFolder)
+import Haskoin.Store.Database.Folder
+import Haskoin.Store.Database.Logic
+  ( TakeBackFailure (..),
+    importBlock,
+    importBlockAt,
+    initBest,
+    takeBack,
+    writerFolder,
+  )
+import Haskoin.Store.Database.Mended (isOver, maxMended, mendedCount)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), readerOf)
-import Haskoin.Store.Database.Types (BlockMode (..))
+import Haskoin.Store.Database.Schema (mendedTag)
+import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepared (ImportException (..))
 import Haskoin.Store.TestBlocks (nextBlock)
 import Sediment (Step (..), StepId (..))
@@ -70,6 +84,133 @@ spec = describe "The changes of the folder" $ do
         Left (StepsNotDropped S.TooDeep {}) -> return ()
         given -> expectationFailure ("not refused as too deep: " <> show given)
       best r `shouldReturn` last'
+  describe "of a block that moved in the node's files" $ do
+    it "keep its new place on disk with the files left for good that pass the old one" $
+      withDir $ \dir -> do
+        moved <- withReader dir $ \folder r -> do
+          b <- growAt r (placeIn 1) (genesisNode btcRegTest)
+          noteMended r (hashOf b) (placeIn 4)
+          raiseLeftForGood r 3
+          _ <- grow r 6 b
+          fold folder >>= (`shouldSatisfy` (> b.height))
+          return (hashOf b)
+        withReader dir $ \_ r -> do
+          getLeftForGood r `shouldReturn` Just 3
+          getBlockFileVal r moved `shouldReturn` Just (placeIn 4)
+    it "are lost together in a crash before the fold of the steps that carry them" $
+      withDir $ \dir -> do
+        moved <- withReader dir $ \folder r -> do
+          b <- growAt r (placeIn 1) (genesisNode btcRegTest)
+          raiseLeftForGood r 1
+          tip <- grow r 6 b
+          _ <- fold folder
+          -- set between two steps, then carried by a step that no fold takes
+          noteMended r (hashOf b) (placeIn 4)
+          raiseLeftForGood r 3
+          _ <- grow r 1 tip
+          getLeftForGood r `shouldReturn` Just 3
+          getBlockFileVal r (hashOf b) `shouldReturn` Just (placeIn 4)
+          return (hashOf b)
+        withReader dir $ \_ r -> do
+          getLeftForGood r `shouldReturn` Just 1
+          getBlockFileVal r moved `shouldReturn` Just (placeIn 1)
+    it "never have the files left for good on disk past a block without its new place, wherever the crash is" $
+      forM_ [0 .. 8] $ \more -> withDir $ \dir -> do
+        -- the block mended before some step, the files raised one step later
+        moved <- withReader dir $ \folder r -> do
+          b <- growAt r (placeIn 1) (genesisNode btcRegTest)
+          raiseLeftForGood r 1
+          low <- grow r 3 b
+          noteMended r (hashOf b) (placeIn 4)
+          mid <- grow r 1 low
+          raiseLeftForGood r 3
+          _ <- grow r more mid
+          _ <- fold folder
+          return (hashOf b)
+        withReader dir $ \_ r -> do
+          left <- getLeftForGood r
+          place <- getBlockFileVal r moved
+          let old = Just (placeIn 1)
+              new = Just (placeIn 4)
+          (left, place) `shouldSatisfy` (`elem` [(Just 1, old), (Just 1, new), (Just 3, new)])
+    it "keep a place that a read found only once a check found the block there" $
+      withDir $ \dir -> do
+        (noted, checked) <- withReader dir $ \folder r -> do
+          a <- growAt r (placeIn 1) (genesisNode btcRegTest)
+          b <- growAt r (placeIn 1) a
+          noteMoved r (hashOf a) (placeIn 4)
+          noteMoved r (hashOf b) (placeIn 5)
+          noteChecked r (hashOf b) (placeIn 5)
+          getBlockFileVal r (hashOf a) `shouldReturn` Just (placeIn 4)
+          _ <- grow r 6 b
+          _ <- fold folder
+          return (hashOf a, hashOf b)
+        withReader dir $ \_ r -> do
+          getBlockFileVal r noted `shouldReturn` Just (placeIn 1)
+          getBlockFileVal r checked `shouldReturn` Just (placeIn 5)
+    it "forget its new place when it is imported again at a third, and keep it for reads while it is taken back" $
+      withDir $ \dir -> do
+        moved <- withReader dir $ \folder r -> do
+          parent <- grow r 1 (genesisNode btcRegTest)
+          b <- growAt r (placeIn 1) parent
+          noteMended r (hashOf b) (placeIn 2)
+          back r (hashOf b) `shouldReturn` Right ()
+          getBlockFileVal r (hashOf b) `shouldReturn` Just (placeIn 2)
+          mendedCount <$> readTVarIO folder.mended `shouldReturn` 0
+          -- noted once more while it is off the chain
+          noteMended r (hashOf b) (placeIn 2)
+          again <- growAt r (placeIn 3) parent
+          hashOf again `shouldBe` hashOf b
+          getBlockFileVal r (hashOf b) `shouldReturn` Just (placeIn 3)
+          Map.size <$> readTVarIO folder.moved `shouldReturn` 0
+          _ <- grow r 6 again
+          _ <- fold folder
+          return (hashOf b)
+        withReader dir $ \_ r -> getBlockFileVal r moved `shouldReturn` Just (placeIn 3)
+    it "keep so many places and no more, and hold the files left for good when there are more" $
+      withDir $ \dir -> do
+        (kept, left) <- withReader dir $ \folder r -> do
+          tip <- grow r 1 (genesisNode btcRegTest)
+          raiseLeftForGood r 1
+          -- as many blocks as a node that wrote all its files again moves
+          let hashes = take (maxMended + 2000) (drop 10 (madeUp tip))
+          forM_ hashes $ \h -> noteMended r h (placeIn 4)
+          movesKept r `shouldReturn` False
+          raiseLeftForGood r 3
+          -- all are found by this process
+          mapM (getBlockFileVal r) hashes >>= (`shouldSatisfy` all (== Just (placeIn 4)))
+          _ <- grow r 6 tip
+          _ <- fold folder
+          tag <- tagNow folder mendedTag
+          fmap B8.length tag `shouldSatisfy` maybe False (< 2 * 1024 * 1024)
+          return (take maxMended hashes, drop maxMended hashes)
+        withReader dir $ \folder r -> do
+          getLeftForGood r `shouldReturn` Just 1
+          mended <- readTVarIO folder.mended
+          (mendedCount mended, isOver mended) `shouldBe` (maxMended, False)
+          mapM (getBlockFileVal r) kept >>= (`shouldSatisfy` all (== Just (placeIn 4)))
+          mapM (getBlockFileVal r) left >>= (`shouldSatisfy` all (== Nothing))
+  describe "with a reorganisation between the two reads of a view" $ do
+    it "list a block once, in a view from before it was taken back" $
+      withDir $ \dir -> withReader dir $ \folder r -> do
+        parent <- grow r 1 (genesisNode btcRegTest)
+        b <- grow r 1 parent
+        bracket (S.current folder.sediment) S.release $ \older -> do
+          back r (hashOf b) `shouldReturn` Right ()
+          held <- heldFrom folder r.net r.spanBits r.metrics older
+          C.getBlocksAtHeight held.chain b.height `shouldReturn` [hashOf b]
+    it "know a block that was taken back and in again, in a view from between the two" $
+      withDir $ \dir -> withReader dir $ \folder r -> do
+        parent <- grow r 1 (genesisNode btcRegTest)
+        b <- grow r 1 parent
+        back r (hashOf b) `shouldReturn` Right ()
+        bracket (S.current folder.sediment) S.release $ \between -> do
+          again <- grow r 1 parent
+          hashOf again `shouldBe` hashOf b
+          held <- heldFrom folder r.net r.spanBits r.metrics between
+          C.getBlocksAtHeight held.chain b.height `shouldReturn` [hashOf b]
+        withHeld folder r.net r.spanBits r.metrics $ \now ->
+          C.getBlocksAtHeight now.chain b.height `shouldReturn` [hashOf b]
   where
     withDir f = withSystemTempDirectory "haskoin-store-changes-" (f . (</> "folder"))
     -- two blocks kept, and a fold due at each block above them
@@ -105,6 +246,20 @@ grow r n parent = foldM (\on _ -> put on) parent [1 .. n]
     put on = do
       let (block, node) = nextBlock on.height on.header []
       importBlock r block node >>= either (fail . show) (const (return node))
+
+-- | One block with only a coinbase, on a block, with its places.
+growAt :: DatabaseReader 'BtcRegTest -> BlockFileVal -> BlockNode -> IO BlockNode
+growAt r val on = do
+  let (block, node) = nextBlock on.height on.header []
+  importBlockAt r block node val >>= either (fail . show) (const (return node))
+
+-- | A made-up place in a block file, of a block that spends nothing.
+placeIn :: Int -> BlockFileVal
+placeIn file = BlockFileVal {block = Place {file, offset = 8, size = 200}, undo = Nothing}
+
+-- | The hashes of the chain on a block, without end.
+madeUp :: BlockNode -> [BlockHash]
+madeUp = map hashOf . drop 1 . iterate (\on -> snd (nextBlock @'BtcRegTest on.height on.header []))
 
 hashOf :: BlockNode -> BlockHash
 hashOf node = headerHash node.header
