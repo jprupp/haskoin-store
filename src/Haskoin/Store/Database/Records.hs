@@ -743,8 +743,8 @@ decodeBalance bytes = do
 
 -- | An unspent output of an address in @coins@: its amount (8 bytes, most
 -- significant first), its txid (32 bytes), then its script only if it is
--- not the script that haskoin-core makes of the address (pay to a public
--- key, outputs with tokens). The txid is in @ids@ too, under the tx number
+-- not the script that haskoin-core makes of the address (outputs with
+-- tokens). The txid is in @ids@ too, under the tx number
 -- of the key: here a list of unspent outputs reads it with the row, and
 -- not once more for each output.
 encodeCoin :: Address n -> TxHash -> Word64 -> ByteString -> ByteString
