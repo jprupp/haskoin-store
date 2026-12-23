@@ -50,9 +50,9 @@ FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
 AVC = "sudo ausearch -m avc -ts {since} 2>&1 || true"
 # the libraries of a Stack-built haskoin-store that the distribution provides at run time
 STORE_LIBS = {
-    "fedora": "rocksdb libsecp256k1 gmp",
-    "ubuntu": "librocksdb-dev libsecp256k1-dev libgmp10",
-    "debian": "librocksdb-dev libsecp256k1-dev libgmp10",
+    "fedora": "libsecp256k1 gmp",
+    "ubuntu": "libsecp256k1-dev libgmp10",
+    "debian": "libsecp256k1-dev libgmp10",
 }
 
 

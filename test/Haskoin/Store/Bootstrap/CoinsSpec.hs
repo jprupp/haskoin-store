@@ -8,28 +8,25 @@ import Data.Bifunctor (first)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytewise (decode, encode, getBE, putBE, runGet, runPut)
+import Data.Bytewise (putBE, runPut)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin
-  ( Address (..),
+  ( Address,
     Net (..),
-    OutPoint (..),
     bchRegTest,
     btcRegTest,
     scriptToAddressBS,
   )
 import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
 import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (drainKeyBuckets, newKeyBuckets)
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
-import Haskoin.Store.Bootstrap.Table (TableError (..))
-import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Records qualified as R
-import Haskoin.Store.Database.Types (AddrOutKey (..), OutVal (..), UnspentVal (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
@@ -96,7 +93,7 @@ spec = do
                        )
       recordsOf "" `shouldReturn` (0, [])
     it "are refused for a place outside the chain, and for a bucket that ends inside a coin" $ do
-      recordsOf (encoded [coinAt 0 1 3 (paying 3)]) `shouldThrow` (\(TableError _ why) -> why == "a place outside its block")
+      recordsOf (encoded [coinAt 0 1 3 (paying 3)]) `shouldThrow` (\(FileError _ why) -> why == "a place outside its block")
       recordsOf (B.dropEnd 1 (encoded [coinAt 0 1 0 (paying 3)])) `shouldThrow` (== BadBucket 0)
   describe "the records of the coins" $ do
     prop "read back as they were written" $
@@ -122,31 +119,10 @@ spec = do
            in conjoin [placed === sort placed, property (all (\b -> b >= 0 && b < buckets) placed)]
     it "plans a bucket for each 400,000 coins, and 4,096 at most" $
       map bucketsFor [0, 399999, 400000, 160000000, maxBound `div` 2] `shouldBe` [1, 1, 2, 401, 4096]
-    it "plans the tasks of a step from its memory, one at least" $
-      map (loadAtOnce 24) [0, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024] `shouldBe` [1, 12, 24]
-  describe "the row of addr-out of a coin, written with no builder" $
-    prop "is the size, the key, the size and the value that the encoders give" $
-      forAll coin $ \c -> forAll (B.pack <$> vectorOf 20 arbitrary) $ \hash ->
-        let address = PubKeyAddress (either error id (decode hash)) :: Address 'BtcRegTest
-            key = encode (AddrOutKey address (BlockRef c.height c.position) (OutPoint txid index))
-            txid = either error id (decode (B.take 32 c.key))
-            index = either error id (runGet (getBE @Word32) (B.take 4 (B.drop 32 c.key)))
-            value = encode (OutVal c.value c.script)
-            withSize b = runPut (putBE (fromIntegral (B.length b) :: Word32)) <> b
-         in addrOutRowBytes (encode address) c === withSize key <> withSize value
   describe "the bytes of a coin, written with no builder" $ do
     prop "are those of encodeCoin in a bucket file" $
       forAll coin $
         \c -> coinRecordBytes c === encoded [c]
-    prop "are those of the value of the coin in the database" $
-      forAll coin $ \c ->
-        unspentValBytes c
-          === encode
-            UnspentVal
-              { block = BlockRef {height = c.height, position = c.position},
-                value = c.value,
-                script = c.script
-              }
   describe "isCoin" $ do
     it "leaves out what can never be spent, as the nodes do" $ do
       isCoin btcRegTest "\x6a\x04test" `shouldBe` False

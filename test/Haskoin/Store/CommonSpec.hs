@@ -143,7 +143,7 @@ spec = do
       maximum (seen 32) `shouldBe` 35
       maximum (seen 34) `shouldBe` 69
   describe "order of ties" $ do
-    -- RocksDB and Redis both order entries of the same block position by
+    -- The folder and Redis both order entries of the same block position by
     -- their serialized bytes; the merges must agree with them
     it "puts transactions of one position in the order of their bytes" $
       property $ \(NonNegative t) (Positive n) ->

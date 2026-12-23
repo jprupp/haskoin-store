@@ -25,8 +25,7 @@ Read this when you build, run or write tests.
   raises it for one run. A count above it needs a comment that says what
   the volume finds. Put the edges (boundaries, each branch, overflow, the
   orders of a few events) in an enumeration or an example beside the
-  property, as `everyThree` of `MergeSpec` and `smallReorgs` of
-  `Fleet.RedisSpec` do.
+  property, as `smallReorgs` of `Fleet.RedisSpec` does.
 - A test that waits for something waits for its sign: a message of
   ZeroMQ, an RPC of the node that blocks, an STM variable, the rests of
   the mirrors (`lookUntil` of `MempoolSpec`), a pong of a WebSocket, a
@@ -142,15 +141,12 @@ Read this when you build, run or write tests.
   `ScanRecordsSpec` and the static
   asserts of `cbits/`: run `haskell-dev test Settled` and recompute each.
 - A change of what the import writes (`Haskoin.Store.Logic`) is a change
-  of the bootstrap too: `Bootstrap.EqualSpec` compares every family of a
+  of the bootstrap too: `Bootstrap.EqualSpec` compares every table of a
   bootstrapped database with a followed one. Run `haskell-dev test
-  Bootstrap`; its counterexample names the family and the first key.
+  Bootstrap`; its counterexample names the table and the first key.
 - A revert reads the node's files alone (no copy of them): a revert test on a database needs block and undo files, as
   `revertedProperty` of `LogicSpec` writes with `Integration.BlockWriter`;
   a reader with `blockFiles = Nothing` fails every revert (`BlockNotInFiles`).
-- A read-only open of RocksDB given only some column families deletes the
-  table files of the others when it closes (RocksDB 11.1):
-  open every family that RocksDB lists, as `storedVersion` does.
 - A node that forgets its newest blocks: `crash` of `SharedNodeSpec` (kill,
   start, load the wallet) after `gettxoutsetinfo none`, which flushes.
 - The web server's routes are the endpoint values of haskoin-client

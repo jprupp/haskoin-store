@@ -96,7 +96,7 @@ In Grafana: Dashboards, New, Import, and upload `tools/grafana/haskoin-store.jso
 | One kind of request | For the kind chosen at the top: requests a second; the mean, median, 90th, 95th and 99th percentiles and the longest; time spent answering |
 | Overload | The limit on long requests, those running and waiting; refusals by reason; scheduler delay; cores in use; waits; the same by route ([congestion-control.md](congestion-control.md)) |
 | Blocks | The height of the best block, blocks imported a minute, the mean import time of a block by stage, and the stages of the latest block; the time until the shared mempool is in step after a block, its mean and that of the latest block |
-| Database | Reads by kind, open iterators |
+| Database | Reads by kind |
 | Fleet cache of xpubs | Hits and misses, and the share of hits |
 | Runtime | GHC's garbage collector: time stopped, pauses, collections, CPU, allocation, heap |
 
@@ -115,7 +115,7 @@ panel reads. `N` is the name of the metric with its prefix; the store sends no S
 | Counters sampled one in ten: `web.server_errors`, `web.client_errors`, `fleet.cache.*`, `db.best_block`, `db.blocks`, `db.txs`, `db.balances`, `db.unspents` | `N:3\|c\|@0.1` for one increment in ten | `value`: the sum of the increments sent, each over 0.1 | So many a second |
 | Counters sent whole: `web.requests_refused`, `web.cap.refused_*`, `web.cap.<route>.refused`, `rts.gcs`, `rts.major_gcs`, `rts.gc_pause_us`, `rts.gc_cpu_us`, `rts.allocated_bytes` | `N:3\|c` for each | `value`: the sum | So many a second |
 | Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
-| Gauges moved: `web.events_connected`, `db.iterators` | `N:+1\|g` and `N:-1\|g` at each change | `value`: all the changes added up since Telegraf started | The same |
+| Gauge moved: `web.events_connected` | `N:+1\|g` and `N:-1\|g` at each change | `value`: all the changes added up since Telegraf started | The same |
 
 **Left out**: `rts.nonmoving_sync_us` and `rts.nonmoving_mark_us`, which are zero with GHC's default collector
 (a counter at zero is not sent).
@@ -137,9 +137,9 @@ panel reads. `N` is the name of the metric with its prefix; the store sends no S
 - **The longest** of a kind of request is the longest of the timings sent, one in ten: a longer request may have
   been missed, so read it with the 99th percentile. The longest of the waits of long routes and of blocks is
   exact: every one is sent.
-- **Gauges** are the last value of each bucket. The two that the store moves up and down, `web.events_connected`
-  and `db.iterators`, are what Telegraf added up: a datagram lost, or a store started again while clients or
-  iterators were open, leaves them off until Telegraf starts again.
+- **Gauges** are the last value of each bucket. The one that the store moves up and down, `web.events_connected`,
+  is what Telegraf added up: a datagram lost, or a store started again while clients were connected, leaves it off
+  until Telegraf starts again.
 - **The last twenty seconds** are left out of the rates, since Telegraf may not have written them yet. On a long
   time range the last bucket is only partly in, and its rate low.
 

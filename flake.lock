@@ -101,40 +101,6 @@
         "type": "github"
       }
     },
-    "rocksdb-haskell": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797952250,
-        "narHash": "sha256-+xZUwz1f1jGApxwHshKV1i/SWaFB5yR5MYJQCE0L+tg=",
-        "owner": "jprupp",
-        "repo": "rocksdb-haskell",
-        "rev": "2b475887a9b7224ac4cfdc46ec2c26b0b33dae31",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jprupp",
-        "repo": "rocksdb-haskell",
-        "rev": "2b475887a9b7224ac4cfdc46ec2c26b0b33dae31",
-        "type": "github"
-      }
-    },
-    "rocksdb-query": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797947490,
-        "narHash": "sha256-lgHdS7PNjbK+tSOfZ7cM5a2paVkrq7DnsFYTeapPQ3s=",
-        "owner": "jprupp",
-        "repo": "rocksdb-query",
-        "rev": "040d50b225139d3f8509cca491ff88fbd51527be",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jprupp",
-        "repo": "rocksdb-query",
-        "rev": "040d50b225139d3f8509cca491ff88fbd51527be",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
         "bytewise": "bytewise",
@@ -143,8 +109,6 @@
         "murmur3": "murmur3",
         "nixpkgs": "nixpkgs",
         "nqe": "nqe",
-        "rocksdb-haskell": "rocksdb-haskell",
-        "rocksdb-query": "rocksdb-query",
         "secp256k1-haskell": "secp256k1-haskell",
         "sediment": "sediment",
         "statsd-rupp": "statsd-rupp",

@@ -634,7 +634,7 @@ describeWatchFailure = \case
 -- start once, and every record is held until 'locate' gives it. The files
 -- below it are taken as left for good: the caller knows it from an
 -- earlier watch ('low') or from the flush of a bootstrap
--- (@Haskoin.Store.Database.Types.LeftForGoodKey@), and 0 walks every
+-- ('Haskoin.Store.Database.Schema.leftForGoodTag'), and 0 walks every
 -- file. Its memory and its time are those of the files from it, not of
 -- the chain: on a main network, a few files.
 startWatch :: WatchFolder n -> Int -> IO (Either WatchFailure Watch)

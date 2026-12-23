@@ -36,7 +36,6 @@ applies to every session.
   and to the README's whitelist.
 - A change of what the import writes (`Haskoin.Store.Logic`) is a change of
   the bootstrap too: run `haskell-dev test Bootstrap`.
-- A read-only open of RocksDB must open every column family it lists.
 - The web server's routes are the endpoint values of haskoin-client; a path,
   parameter or answer changes there, never here.
 - The rest (timings, Podman and CI traps, pod and NixOS tests, mirror

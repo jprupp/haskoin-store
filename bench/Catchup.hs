@@ -215,11 +215,13 @@ measure _ dir folder index how measured = open dir folder $ \db -> do
     forM_ (zip ws got) $ \(w, (blk, places)) -> do
       (_, t) <- importBlockTimed db blk w.node places >>= either (fail . show) return
       modifyIORef' sums $ \s ->
-        s
-          { prepare = s.prepare + t.prepare,
+        Sums
+          { fetch = s.fetch,
+            prepare = s.prepare + t.prepare,
             prefetch = s.prefetch + t.prefetch,
             apply = s.apply + t.apply,
-            write = s.write + t.write
+            write = s.write + t.write,
+            batch = s.batch
           }
     f2 <- getMonotonicTime
     modifyIORef' sums (\s -> s {fetch = s.fetch + (f1 - f0), batch = s.batch + (f2 - f1)})

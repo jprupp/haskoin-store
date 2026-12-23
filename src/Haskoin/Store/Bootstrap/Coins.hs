@@ -8,8 +8,7 @@
 --
 -- The coins of a bootstrap: the outputs that no block up to the end height
 -- spends, read from the block files, counted with their amounts, and
--- written as the table files of the families @unspent@ and @addr-out@
--- (@docs\/bootstrap.md@).
+-- written as the records of the run @coins@ (@docs\/bootstrap.md@).
 --
 -- = Where the coins come from
 --
@@ -48,43 +47,28 @@
 -- * not the coinbases of blocks 91722 and 91812 of Bitcoin, which two later
 --   coinbases with the same ids replaced ('isBip30Unspendable').
 --
--- = The files, and the tables
+-- = The files
 --
 -- A coin is written to one of a few hundred bucket files, by the first
--- bytes of its transaction id, so that the buckets are even and in the
--- order of the keys of the database. A record is the 36 bytes of its key
--- (the id, then the index with its most significant byte first), the height
--- and the position (4 bytes each), the amount (8), the length of the script
--- (4), all with the most significant byte first, and the script.
+-- bytes of its transaction id, so that the buckets are even. A record is
+-- the id of the transaction and the index of the output (36 bytes), the
+-- height and the position (4 bytes each), the amount (8), the length of the
+-- script (4), all with the most significant byte first, and the script.
 --
--- 'coinTables' reads a bucket whole, sorts it by key and writes it as one
--- table file of @unspent@, several buckets at once, each from start to
--- end. Each coin with an address also goes, as a row of @addr-out@ (the
--- address, the place of the transaction and the outpoint, then the amount
--- and the script, as the import writes it), to one of the buckets of the
--- addresses, by the route of its address, which keeps their order; each
--- of those buckets is then sorted and written as a table file of
--- @addr-out@. The files of a family share no key, so the database takes
--- each to its last level, with no log, no memtable and no compaction
--- ("Haskoin.Store.Bootstrap"). The tables are written only after the
--- count and the amount of the coins are checked: a bootstrap whose coins
--- differ from the node's writes nothing.
+-- 'coinRecordsOf' reads the buckets, and gives each coin with an address
+-- to the buckets of the run @coins@
+-- ("Haskoin.Store.Bootstrap.KeyBuckets"), under the key of its address, its
+-- tx number and its index.
 module Haskoin.Store.Bootstrap.Coins
   ( -- * Extracting
     Extracted (..),
     isBip30Unspendable,
     coinRecordBytes,
-    unspentValBytes,
-    addrOutRowBytes,
     bucketsFor,
-    loadAtOnce,
     extractAtOnce,
     extractCoins,
 
-    -- * The table files
-    coinTables,
-
-    -- * Into a sediment folder
+    -- * The run of the coins
     coinRecordsOf,
     coinTaskBytes,
 
@@ -102,20 +86,18 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (Exception, evaluate, finally, throwIO)
-import Control.Monad (foldM, forM, forM_, replicateM_, void, when, (>=>))
+import Control.Monad (foldM, forM_, replicateM_, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (byteString, shortByteString, toLazyByteString, word32BE)
+import Data.ByteString.Builder (shortByteString, toLazyByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
 import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen, unsafeUseAsCStringLen)
-import Data.Bytewise (encode)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
@@ -127,16 +109,15 @@ import Haskoin
     BlockHeight,
     KnownNetwork,
     Network,
-    eitherToMaybe,
     headerHash,
     hexToBlockHash,
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
+import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (KeyBuckets, withKeyWriter)
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, tablePut, withTable)
 import Haskoin.Store.Database.Records (addressKey, encodeCoin)
 import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.NodeFiles (Place (..))
@@ -151,9 +132,7 @@ import Haskoin.Store.Settled.Kernel.Coins
     unspentOutputs,
   )
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
-import Haskoin.Store.Settled.Kernel.ScanRecords (addressKinds, addressRoute, compactAddress)
-import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeFile, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removePathForcibly)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
@@ -174,8 +153,8 @@ instance Exception CoinsError
 
 -- | A coin as a bucket file holds it.
 data CoinRecord = CoinRecord
-  { -- | the 36 bytes of its key in the database, less the first byte: the
-    -- id of its transaction, then its index, most significant byte first
+  { -- | the id of its transaction, then its index, most significant byte
+    -- first: 36 bytes
     key :: !ByteString,
     height :: !Word32,
     -- | the position of its transaction in its block: 0 for a coinbase
@@ -211,19 +190,6 @@ decodeCoins = go []
         be32 :: Int -> Word32
         be32 at = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
 
--- | Where each record of the bytes of a bucket file starts, or 'Nothing'
--- when the bytes end inside a record.
-coinPlaces :: ByteString -> Maybe [Int]
-coinPlaces bytes = go [] 0
-  where
-    go found at
-      | at == B.length bytes = Just (reverse found)
-      | at + 56 > B.length bytes = Nothing
-      | at + 56 + size > B.length bytes = Nothing
-      | otherwise = go (at : found) (at + 56 + size)
-      where
-        size = fromIntegral (be32At bytes (at + 52))
-
 -- | The bytes of the record that starts at a place of a bucket file.
 recordAt :: ByteString -> Int -> ByteString
 recordAt bytes place
@@ -249,12 +215,6 @@ bucketOf buckets key
 -- each, 40 MB of records, and no more than 4,096 files.
 bucketsFor :: Int -> Int
 bucketsFor unspent = max 1 (min 4096 (unspent `div` 400000 + 1))
-
--- | How many buckets 'coinTables' sorts and writes at once in this many
--- bytes, on this many cores: a bucket of 40 MB of records is ten times
--- that as values. 512 MiB each.
-loadAtOnce :: Int -> Int -> Int
-loadAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
 
 -- | How many block files 'extractCoins' works on at once in this many
 -- bytes, less the bits of the unspent outputs, on this many cores: 192
@@ -328,53 +288,6 @@ coinRecordBytes c =
       >=> pokeBig 8 c.value
       >=> pokeBig 4 (fromIntegral (B.length c.script))
       >=> pokeBytes c.script
-
--- | The value of a coin in the database: the bytes of @S.encode@ of its
--- @UnspentVal@ ("Haskoin.Store.Database.Types"), written with no builder,
--- for the reason of @filled@.
--- The block reference is a tag of 1 and the height and the position each
--- subtracted from the largest 'Word32'; then the amount in 8 bytes and the
--- script with its length in 8 bytes, the most significant byte first.
-unspentValBytes :: CoinRecord -> ByteString
-unspentValBytes c =
-  filled (25 + B.length c.script) $
-    pokeBig 1 0x01
-      >=> pokeBig 4 (fromIntegral (maxBound - c.height))
-      >=> pokeBig 4 (fromIntegral (maxBound - c.position))
-      >=> pokeBig 8 c.value
-      >=> pokeBig 8 (fromIntegral (B.length c.script))
-      >=> pokeBytes c.script
-
--- | The row of @addr-out@ of a coin, from the bytes of its address, as a
--- bucket of the addresses holds it: the size of the key in 4 bytes, the
--- key, the size of the value in 4 bytes, the value, both sizes most
--- significant first. The key and the value are those of
--- @AddrOutKey address (BlockRef height position) outpoint@ and
--- @OutVal amount script@ ("Haskoin.Store.Database.Types"), made at their
--- size: each @encode@ starts a buffer of 4 kB, which the runtime takes
--- under one lock for every core, and three of them for each of millions
--- of coins took most of the step (see 'unspentValBytes'). A property
--- checks the bytes against the encoders.
-addrOutRowBytes :: ByteString -> CoinRecord -> ByteString
-addrOutRowBytes address c =
-  filled (4 + keySize + 4 + valueSize) $
-    pokeBig 4 (fromIntegral keySize)
-      >=> pokeBig 1 0x06
-      >=> pokeBytes address
-      >=> pokeBig 1 0x01
-      >=> pokeBig 4 (fromIntegral (maxBound - c.height))
-      >=> pokeBig 4 (fromIntegral (maxBound - c.position))
-      -- the outpoint as haskoin-core writes it: the id as it is in the
-      -- key of the coin, and the index least significant first
-      >=> pokeBytes (B.take 32 c.key)
-      >=> pokeBytes (B.reverse (B.take 4 (B.drop 32 c.key)))
-      >=> pokeBig 4 (fromIntegral valueSize)
-      >=> pokeBig 8 c.value
-      >=> pokeBig 8 (fromIntegral (B.length c.script))
-      >=> pokeBytes c.script
-  where
-    keySize = 1 + B.length address + 9 + 36
-    valueSize = 16 + B.length c.script
 
 -- | What an extraction found.
 data Extracted = Extracted
@@ -601,98 +514,6 @@ blockCoins net bits buckets height entry places raw start
 blockHashOf :: BlockEntry -> BlockHash
 blockHashOf entry = headerHash entry.header
 
--- | The table files of the coins, in the family @unspent@, and of the
--- unspent outputs of each address, in the family @addr-out@, from the
--- bucket files of the coins: several buckets at once, each sorted by key
--- into a table file, as the import writes the rows
--- ("Haskoin.Store.Database.Rocks.Logic"). An address row goes to a bucket of the
--- addresses by the route of its compact address, which keeps their
--- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); these buckets are
--- then sorted by key, each into a table file. The action is told how
--- many buckets of coins are done, of how many. Gives the count of coins,
--- and the table files of each family. Throws a @CoinsError@, a
--- t'Haskoin.Store.Bootstrap.Table.TableError', or the 'IOError' of a file.
---
--- The rows of an address hold a key and a script, of no fixed size: they
--- are sorted in Haskell, a bucket at a time.
-coinTables ::
-  forall n.
-  (KnownNetwork n) =>
-  -- | buckets at once
-  Int ->
-  Network n ->
-  -- | the options of the files of @unspent@ and of @addr-out@
-  (TableOptions, TableOptions) ->
-  -- | the folder of the temporary files
-  FilePath ->
-  -- | the buckets of the coins, and of the addresses
-  (Int, Int) ->
-  (Int -> Int -> IO ()) ->
-  IO (Int, [FilePath], [FilePath])
-coinTables atOnce net (unspentOptions, addressOptions) build (buckets, addressBuckets) report = do
-  createDirectoryIfMissing True tables
-  done <- newIORef (0 :: Int)
-  locks <- mapM (const (newMVar ())) [1 .. addressBuckets]
-  written <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
-    there <- doesFileExist (bucketPath build bucket)
-    bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
-    places <- maybe (throwIO (BadBucket bucket)) pure (coinPlaces bytes)
-    let entries = BL.toStrict (toLazyByteString (foldMap (entry bytes) places))
-        path = tables </> printf "unspent-%04d.sst" bucket
-    sorted <- either (const (throwIO (BadBucket bucket))) pure (sortRecords (Layout 40 0 36) entries)
-    (owned, rows) <- withTable unspentOptions path $ \table ->
-      fmap concat . forM [0, 40 .. B.length sorted - 40] $ \at -> do
-        let place = fromIntegral (be32At sorted (at + 36))
-        records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins (recordAt bytes place))
-        forM records $ \c -> do
-          tablePut table (B.cons 0x09 c.key) (unspentValBytes c)
-          pure (addressRow c)
-    -- the rows of the addresses, appended to their buckets
-    let byBucket = IntMap.fromListWith (<>) [(n, [row]) | Just (n, row) <- owned]
-    forM_ (IntMap.toList byBucket) $ \(n, rows') ->
-      withMVar (locks !! n) $ \() -> B.appendFile (addressPath n) (B.concat rows')
-    count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
-    report count buckets
-    pure (rows, [path | rows > 0])
-  addressFiles <- pooled atOnce [0 .. addressBuckets - 1] $ \n -> do
-    there <- doesFileExist (addressPath n)
-    bytes <- if there then B.readFile (addressPath n) else pure B.empty
-    rows <- maybe (throwIO (BadBucket n)) pure (keyValues bytes)
-    let path = tables </> printf "addr-out-%04d.sst" n
-    (_, count) <- withTable addressOptions path $ \table -> forM_ (sortOn fst rows) (uncurry (tablePut table))
-    when there (removeFile (addressPath n))
-    pure [path | count > 0]
-  pure (sum (map fst written), concatMap snd written, concat addressFiles)
-  where
-    entry bytes place = byteString (B.take 36 (B.drop place bytes)) <> word32BE (fromIntegral place)
-    tables = coinsFolder build </> "tables"
-    addressPath = (coinsFolder build </>) . printf "addresses-%04d"
-    kinds = addressKinds net
-    -- the row of @addr-out@ of a coin with an address, with its bucket,
-    -- as the size of its key, the key, the size of its value, the value
-    addressRow c = do
-      address :: Address n <- eitherToMaybe (scriptToAddressBS c.script)
-      compact <- compactAddress kinds c.script
-      let route = addressRoute kinds compact
-          bucket = fromIntegral ((toInteger route * toInteger addressBuckets) `shiftR` 32)
-      pure (bucket, addrOutRowBytes (encode address) c)
-
--- | The rows of a bucket of the addresses: each the size of its key, the
--- key, the size of its value, the value. 'Nothing' when the bytes are cut.
-keyValues :: ByteString -> Maybe [(ByteString, ByteString)]
-keyValues bytes
-  | B.null bytes = Just []
-  | otherwise = do
-      let keySize = fromIntegral (be32At bytes 0)
-          valueAt = 4 + keySize
-          valueSize = fromIntegral (be32At bytes valueAt)
-          end = valueAt + 4 + valueSize
-      if B.length bytes < valueAt + 4 || B.length bytes < end
-        then Nothing
-        else
-          ((B.take keySize (B.drop 4 bytes), B.take valueSize (B.drop (valueAt + 4) bytes)) :)
-            <$> keyValues (B.drop end bytes)
-
 -- | The records of the run @coins@ of a sediment folder, from the buckets
 -- of the coins, so many at once: each coin with an address, under the key
 -- of its address, its tx number and its index
@@ -735,8 +556,8 @@ coinRecordsOf atOnce _ keyed firsts build buckets out =
         go 0 0
   where
     record path put c = forM_ (scriptToAddressBS c.script) $ \(address :: Address n) -> do
-      number <- either (throwIO . TableError path) pure (placeNumber firsts c.height c.position)
-      txid <- either (throwIO . TableError path) pure (R.decodeTxId (B.take 32 c.key))
+      number <- either (throwIO . FileError path) pure (placeNumber firsts c.height c.position)
+      txid <- either (throwIO . FileError path) pure (R.decodeTxId (B.take 32 c.key))
       put (R.coinKey (addressKey keyed address) number (be32At c.key 32)) (encodeCoin address txid c.value c.script)
 
 -- | The memory, in bytes, that a task of 'coinRecordsOf' is planned with:

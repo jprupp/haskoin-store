@@ -34,7 +34,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (Fixed (..), Get, getByteString, putByteString, remaining, runPut)
 import Data.Foldable (for_)
 import Data.Word (Word16)
-import Haskoin.Store.Database.Small (runGetSmall)
+import Haskoin.Store.Codec (runGetSmall)
 
 -- | An entry of the news: its number, the word of the counter of
 -- versions, and what the step did.

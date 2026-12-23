@@ -65,8 +65,6 @@ EXPECTED = [
     ("Blocks", "Shared mempool after a block", "A", None, 4000),
     ("Blocks", "Shared mempool after the latest block", "B", None, 1500),
     ("Database", "Database reads by kind", "C", None, 300),
-    # seven, moved up and down by one every second
-    ("Database", "Open iterators", "A", None, 7),
     ("Fleet cache of xpubs", "Hits and misses", "A", None, 20),
     ("Fleet cache of xpubs", "Share of hits", "C", None, 0.8),
 ]

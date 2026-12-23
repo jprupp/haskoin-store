@@ -54,8 +54,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the whole of 4.x; remove it. The memtables, write-ahead log, background
   jobs, Bloom filters and compaction of the store are gone, and with them
   their constants and log lines (`write stall`), the metrics
-  `db.pending_compaction_bytes` and `db.write_delayed`, and the check
-  `database` of `/health` (writes delayed or stopped can no longer happen).
+  `db.pending_compaction_bytes`, `db.write_delayed` and `db.iterators`, with
+  their panels of the Grafana dashboard, and the check `database` of `/health` (writes delayed or stopped can no longer happen).
   The system libraries `librocksdb` and `rocksdb-devel` are no longer needed
   to build the store, and the libraries `rocksdb-haskell-jprupp` and
   `rocksdb-query` are no longer dependencies. Raise `LimitNOFILE` only for the

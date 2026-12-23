@@ -50,8 +50,8 @@
 -- t'AddressKinds' says which. The kernel must answer as haskoin-core does
 -- (@scriptToAddressBS@), with the address in its compact form
 -- ('compactAddress'), and a test compares the two on scripts of every
--- kind. 'addressRoute' gives the number that names the bucket of an
--- address record, in the order of the addresses. Both are here for the
+-- kind. 'addressRoute' gives the number that starts an address
+-- record, in the order of the addresses. Both are here for the
 -- other steps of the bootstrap too, which find the same address and route
 -- for each coin that they read.
 --
@@ -152,9 +152,8 @@ compactAddress (AddressKinds kinds) script = unsafePerformIO $
         else pure Nothing
 
 -- | The route of a compact address on a network of these kinds:
--- @haskoin_store_scan_address_route@. A number of 32 bits that names the
--- bucket of an address record ('Haskoin.Store.Settled.Kernel.Route.Even')
--- and keeps the order of the addresses: an address whose bytes are below
+-- @haskoin_store_scan_address_route@. A number of 32 bits that starts
+-- an address record and keeps the order of the addresses: an address whose bytes are below
 -- those of another has a route that is not above the other one's. The C
 -- header has the table of its classes, and why.
 --

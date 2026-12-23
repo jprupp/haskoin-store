@@ -30,10 +30,6 @@
       url = "github:jprupp/haskoin-client/98cc8caaf1300c6528377e5adf5d4302eabc5921";
       flake = false;
     };
-    rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/040d50b225139d3f8509cca491ff88fbd51527be";
-      flake = false;
-    };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
       url = "github:jprupp/bytewise/23be95351e6ea19a3ef651266c88c7c7e7a04fe8";
@@ -43,10 +39,6 @@
     # fast-reads until it is on Hackage; stack.yaml names the same commit.
     sediment = {
       url = "github:jprupp/sediment/11cf6c195d3a06a83313b363574ad51c961f29bb";
-      flake = false;
-    };
-    rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/2b475887a9b7224ac4cfdc46ec2c26b0b33dae31";
       flake = false;
     };
     warpy = {
@@ -80,7 +72,7 @@
   };
 
   outputs =
-    { self, nixpkgs, bytewise, sediment, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
+    { self, nixpkgs, bytewise, sediment, haskoin-core, haskoin-client, warpy, warpy-server, nqe
     , statsd-rupp, secp256k1-haskell, murmur3, testbed }:
     let
       inherit (nixpkgs) lib;
@@ -137,8 +129,6 @@
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
         secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         statsd-rupp = final.callCabal2nix "statsd-rupp" statsd-rupp { };
-        rocksdb-haskell-jprupp = final.callCabal2nix "rocksdb-haskell-jprupp" rocksdb-haskell { };
-        rocksdb-query = final.callCabal2nix "rocksdb-query" rocksdb-query { };
         nqe = final.callCabal2nix "nqe" nqe { };
         murmur3 = final.callCabal2nix "murmur3" murmur3 { };
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
@@ -208,7 +198,7 @@
           ./integration
           ./tools
           # read by the tests, by a path relative to the root: the test data,
-          # the files of the docs' tables (RpcSpec, DbStatsSpec), and the
+          # the files of the docs' tables (RpcSpec), and the
           # flake that the tests of the Podman way copy
           ./test
           ./docs/monitoring.md

@@ -3,10 +3,8 @@
 -- | The records of the sediment folder ("Haskoin.Store.Database.Records")
 -- and the combine of each sorted run: the bytes of each kind of record,
 -- fixed; each decoder reading back what its encoder writes; and each
--- combine associative, as the library needs, and giving what the merge
--- operators of the RocksDB database gave. That last check against the C
--- operators themselves is in "Haskoin.Store.Database.MergeSpec"; this
--- module uses no RocksDB.
+-- combine associative, as the library needs, and giving the sums and the
+-- order that its run needs.
 module Haskoin.Store.Database.CombineSpec (spec) where
 
 import Control.Exception (evaluate)
@@ -108,7 +106,7 @@ spec = describe "the records of the sediment folder" $ do
       evaluate (tokensKey (HolderOf category (BS.cons 5 (BS.replicate 20 0)))) `shouldThrow` anyErrorCall
 
   describe "the combine of addresses" $ do
-    it "adds a balance and its differences as the merge operator did, modulo 2^64" $ do
+    it "adds a balance and its differences, modulo 2^64" $ do
       let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000}
           spent = BalVal {confirmed = negate 3000, unconfirmed = 0, utxo = negate 1, txs = 1, received = 0}
       combineAddresses balance (encodeBalance had) (encodeBalance spent)
@@ -116,7 +114,7 @@ spec = describe "the records of the sediment folder" $ do
       let coins = encodeBalance (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 1))
       foldl1 (combineAddresses balance) (replicate 3 coins)
         `shouldBe` encodeBalance (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3))
-    it "keeps a balance of zeros, as the merge operator did: it never deletes" $ do
+    it "keeps a balance of zeros: it never deletes" $ do
       let b = BalVal 5 0 1 1 5
           minus = BalVal (negate 5) 0 (negate 1) (negate 1) (negate 5)
       combineAddresses balance (encodeBalance b) (encodeBalance minus) `shouldBe` hex "0000000000"
@@ -124,7 +122,7 @@ spec = describe "the records of the sediment folder" $ do
       combineAddresses balance "" (encodeBalance (BalVal 1 2 3 4 5)) `shouldBe` hex "0102030405"
       combineAddresses balance (encodeBalance (BalVal 1 2 3 4 5)) "" `shouldBe` hex "0102030405"
       combineAddresses row "" (rowOf [entryOf 3 1 0 0]) `shouldBe` rowOf [entryOf 3 1 0 0]
-    it "puts the newer entries of a history in front, as the merge operator did" $
+    it "puts the newer entries of a history in front" $
       combineAddresses row (rowOf [entryOf 5 100 0 0, entryOf 2 0 7 1]) (rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3])
         `shouldBe` rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3, entryOf 5 100 0 0, entryOf 2 0 7 1]
     it "makes one entry of the two of one transaction where two records meet" $
@@ -154,7 +152,7 @@ spec = describe "the records of the sediment folder" $ do
         \(a, b, c) -> associative combineCoins coin a b c
 
   describe "the combine of tokens" $ do
-    it "adds token balances as the merge operator did, stopping the amount received at 2^64 - 1" $ do
+    it "adds token balances, stopping the amount received at 2^64 - 1" $ do
       let had = TokBalVal {amount = 50, nfts = 1, outputs = 2, count = 3, received = maxBound}
           spent = TokBalVal (negate 20) 0 (negate 1) 1 0
       combineTokens tokBal (encodeTokBal had) (encodeTokBal spent)
@@ -164,7 +162,7 @@ spec = describe "the records of the sediment folder" $ do
     it "adds the balances of holders" $
       combineTokens holder (encodeTokBal (TokBalVal 1 0 1 1 1)) (encodeTokBal (TokBalVal 2 0 0 1 2))
         `shouldBe` encodeTokBal (TokBalVal 3 0 1 2 3)
-    it "keeps token balances and holders of zeros, as the merge operator did" $
+    it "keeps token balances and holders of zeros" $
       combineTokens tokBal (encodeTokBal (TokBalVal 1 0 1 1 0)) (encodeTokBal (TokBalVal (negate 1) 0 (negate 1) (negate 1) 0))
         `shouldBe` BS.replicate 40 0
     it "takes the newer transaction or output of a category, and an empty one deletes" $ do

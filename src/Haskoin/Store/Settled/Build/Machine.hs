@@ -222,9 +222,8 @@ groupsAbove = takeWhile (`notElem` ["/", ".", ""]) . iterate takeDirectory
 -- the system allows it, and gives that limit. The program calls it once,
 -- at its start, before it opens anything: the reader of the node's files
 -- keeps each file that it reads open ("Haskoin.Store.BlockFiles"), about
--- 11,000 on mainnet, and the database keeps each of its table files open,
--- so the usual limit of 1,024, which a process may raise by itself, is
--- far too small.
+-- 11,000 on mainnet, so the usual limit of 1,024, which a process may raise
+-- by itself, is far too small.
 raiseOpenFiles :: IO Int
 raiseOpenFiles = do
   limits <- getResourceLimit ResourceOpenFiles

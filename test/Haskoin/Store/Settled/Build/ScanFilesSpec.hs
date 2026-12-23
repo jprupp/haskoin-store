@@ -22,11 +22,9 @@ spec = do
     it "puts txs.dat in the index folder, and the other files in the folder scan of the build folder" $
       map ($ folders) [txsFile, txIdsFile, totalsFile]
         `shouldBe` ["/index/txs.dat", "/build/scan/txids.dat", "/build/scan/totals.dat"]
-    it "names a bucket file by its rank in 5 digits, in the folder of its kind" $
-      [bucketFile folders Spends 0, bucketFile folders Txs 12345]
-        `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/txs/12345.dat"]
-    it "gives a spend record 24 bytes and a transaction row 40" $
-      map recordSize [minBound .. maxBound :: RecordKind] `shouldBe` [24, 40]
+    it "names the file of the spends of a range by its rank in 5 digits, in the folder spends" $
+      map (spendsFile folders) [0, 12345]
+        `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/spends/12345.dat"]
 
   describe "the file of the settled undo records" $ do
     it "is settled.dat, in the folder scan of the build folder" $

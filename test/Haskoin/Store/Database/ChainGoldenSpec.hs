@@ -4,11 +4,10 @@
 -- @test\/data\/chains\/@, one file for each chain, and were written from
 -- RocksDB, never from the sediment folder. The chains are imported into a
 -- folder here, the trunk first, then taken back to the height where the
--- branch starts, and the branch imported: a reorganisation. Nothing
--- here needs RocksDB.
+-- branch starts, and the branch imported: a reorganisation.
 --
 -- A line of a golden file that begins with @#@ is a comment.
-module Haskoin.Store.Database.ChainGoldenSpec (spec, readsOf, withSediment) where
+module Haskoin.Store.Database.ChainGoldenSpec (spec) where
 
 import Conduit (runConduit, sinkList, (.|))
 import Control.Exception (finally, throwIO)

@@ -1,4 +1,4 @@
--- | Two members on one chain in RocksDB and a Redis as a plain process: extended
+-- | Two members on one chain, each with a folder, and a Redis as a plain process: extended
 -- public keys answered alike by both, and after a move of the tip; exact
 -- reads across a change of the pool and a move of the tip, a start of the
 -- pool again, and random histories after which every answer for a key is
@@ -1532,7 +1532,7 @@ aheadTest bed = do
 -- transaction enters the pool and pays the address of the coins, one enters
 -- it and pays an address of a key, the newest of them leaves it, and the
 -- fleet tip moves to a new block, with the clean-up of the pool. The
--- request's view of the database is a snapshot of RocksDB at its block,
+-- request's view of the database is that of the folder at its block,
 -- which nothing moves. The reads about a key go through the pool and the
 -- cache of layers, which hold the request's state too.
 --

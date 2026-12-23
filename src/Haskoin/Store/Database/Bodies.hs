@@ -67,12 +67,12 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
+import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
 import Haskoin.Store.Database.Chain (Chain, recordAt, txRecordsAt)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..), TxRecord (..))
-import Haskoin.Store.Database.Small (decodeSmall)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), decodeUndo, decodeUndoCoins)
 

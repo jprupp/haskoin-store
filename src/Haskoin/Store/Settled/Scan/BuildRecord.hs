@@ -67,9 +67,8 @@
 --   inverted height and position: its first 56 bytes sort the outputs of
 --   each address, the newest first.
 --
--- The first 4 bytes of a spend record and of an address record are the
--- number that names their bucket: the height, or the route
--- ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
+-- The first 4 bytes of a spend record are the number that names its
+-- bucket, the height ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
 -- records that only turned their bytes is what this layout saves.
 --
 -- A t'TxPlace', a t'UndoOffset' and a t'TxFee' are not sorted: they are read back by

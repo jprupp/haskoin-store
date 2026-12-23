@@ -59,7 +59,7 @@ import Data.Word (Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
-import Haskoin.Store.Bootstrap.Table (TableError (..))
+import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import System.Directory (getFileSize, removeFile)
@@ -117,7 +117,7 @@ withKeyWriter kb action =
         put key value = do
           let size = 8 + B.length key + B.length value
           unless (B.length key == kb.keySize) $
-            throwIO (TableError (V.head kb.paths) "a record of a run has a key of another size")
+            throwIO (FileError (V.head kb.paths) "a record of a run has a key of another size")
           before <- readIORef used
           when (before + size > writerBuffer) flush
           if size > writerBuffer
@@ -196,7 +196,7 @@ append kb bucket bytes size = do
 
 -- | Gives every record of the buckets to an action, in the order of
 -- their keys, one bucket in memory at a time, and deletes the buckets.
--- Gives the count of records. Throws t'TableError' for a key that two
+-- Gives the count of records. Throws t'FileError' for a key that two
 -- records have, or a bucket that ends inside a record.
 drainKeyBuckets :: KeyBuckets -> (ByteString -> ByteString -> IO ()) -> IO Int
 drainKeyBuckets kb put = foldM one 0 (V.toList kb.paths)
@@ -212,7 +212,7 @@ drainKeyBuckets kb put = foldM one 0 (V.toList kb.paths)
         withMemory (count * entrySize) $ \entries -> do
           index bytes entries count
           sortBuffer (Layout entrySize 0 keySize) entries (count * entrySize)
-            >>= either (throwIO . TableError path . show) pure
+            >>= either (throwIO . FileError path . show) pure
           give path bytes entries count
         pure count
       removeFile path
@@ -230,7 +230,7 @@ drainKeyBuckets kb put = foldM one 0 (V.toList kb.paths)
               let next = at + 8 + keySize + value
               if next > size then refuse "a bucket of records ends inside a record" else go (n + 1 :: Int) next
         refuse :: String -> IO a
-        refuse = throwIO . TableError path
+        refuse = throwIO . FileError path
     index :: Ptr Word8 -> Ptr Word8 -> Int -> IO ()
     index bytes entries count = go 0 0
       where
@@ -252,7 +252,7 @@ drainKeyBuckets kb put = foldM one 0 (V.toList kb.paths)
           | otherwise = do
               let entry = entries `plusPtr` (n * entrySize) :: Ptr Word8
               key <- B.packCStringLen (castPtr entry, keySize)
-              when (key == before) $ throwIO (TableError path "two records of a run have one key")
+              when (key == before) $ throwIO (FileError path "two records of a run have one key")
               at <- fromIntegral <$> (peekByteOff entry keySize :: IO Word64)
               size <- peekSize bytes (at + 4 + keySize)
               value <- B.packCStringLen (bytes `plusPtr` (at + 8 + keySize), size)

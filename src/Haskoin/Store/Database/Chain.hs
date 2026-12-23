@@ -141,6 +141,7 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
+import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Common (Pages (..), orderedPages)
 import Haskoin.Store.Data
   ( Balance,
@@ -215,7 +216,6 @@ import Haskoin.Store.Database.Schema
     txidsName,
     txsName,
   )
-import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))

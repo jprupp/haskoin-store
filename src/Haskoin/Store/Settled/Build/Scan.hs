@@ -15,10 +15,9 @@
 -- 'scanToFiles' takes the map of a chain and leaves, on the drive, all
 -- that the later steps need from the blocks: the place and the start of
 -- the id of each transaction in two flat files, the spend records in a
--- file for each range of heights, the row of each transaction in a file
--- for each bucket of ids, the outputs with an address and the facts of
--- the blocks in two files for each block file, and the totals of each
--- block. The join reads a block again in one rare case only: two blocks
+-- file for each range of heights, the outputs with an address and the
+-- facts of the blocks in two files for each block file, and the totals of
+-- each block. The join reads a block again in one rare case only: two blocks
 -- for each spend of a transaction of a block that has another
 -- transaction with the same first 8 bytes of id (none on mainnet).
 --
@@ -29,9 +28,9 @@
 -- gives it to the scanner kernel, which fills arrays with the records of
 -- as many blocks as the arrays hold. The scan then empties the arrays:
 --
--- * the router kernel copies each spend record and each row of a
---   transaction to the buffer of its bucket, and a buffer that is full is
---   written at the end of its bucket file
+-- * the router kernel copies each spend record to the buffer of its range
+--   of heights, and a buffer that is full is written at the end of the
+--   file of its range
 --   ("Haskoin.Store.Settled.Build.BucketFiles");
 -- * the address records and the facts of the blocks are appended to the
 --   two files of the block file;
@@ -100,7 +99,7 @@ import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (Storable, sizeOf)
+import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Network.Data (Network)
 import Haskoin.Network.Kind (KnownChain, Net)
@@ -129,7 +128,7 @@ import Haskoin.Store.Settled.Build.Drive
   )
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan
-import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
+import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, drain, route, withBuckets)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords
   ( AddressKinds,
@@ -141,6 +140,7 @@ import Haskoin.Store.Settled.Kernel.ScanRecords
     scanBlockRecords,
     withRecordScans,
   )
+import Haskoin.Store.Settled.Kernel.Spend (spendSize)
 import Haskoin.Store.Settled.Scan.BuildRecord
   ( AddressRecord,
     BlockRecords (..),
@@ -183,7 +183,7 @@ data ScanCost = ScanCost
     blocksRead :: !Int,
     -- | the bytes read from the undo files
     undoRead :: !Int,
-    -- | the bytes written to the bucket files
+    -- | the bytes written to the files of the spend records
     bucketsWritten :: !Int,
     -- | the bytes written to the two flat files and to the file of the
     -- totals
@@ -338,12 +338,6 @@ scanWithPlan plan folders node chain doubts report = try $ do
   (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) report
   pure (Scanned marker (Just cost))
 
--- | The bucket files that a plan has for a kind of record.
-bucketsOf :: Plan -> RecordKind -> Int
-bucketsOf plan = \case
-  Spends -> VU.length plan.heightRanges
-  Txs -> plan.idBuckets
-
 -- | What the tasks of a run share.
 data Run (n :: Net) = Run
   { plan :: !Plan,
@@ -361,7 +355,6 @@ data Run (n :: Net) = Run
     -- some
     doubtEnds :: !(IntMap Int),
     spends :: !BucketFiles,
-    txFiles :: !BucketFiles,
     -- | the totals of each block, by height
     totals :: !(VSM.IOVector BlockResult),
     -- | the undo record that each block of a doubt got
@@ -389,7 +382,7 @@ scanFromNothing plan folders node chain doubts files report = do
   createFlat (txIdsFile folders) (8 * transactions)
   createFlat (feesFile folders) (8 * transactions)
   mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
-  withBucketFiles Spends $ \spends -> withBucketFiles Txs $ \txFiles -> withArena $ \arena -> do
+  withSpendFiles $ \spends -> withArena $ \arena -> do
     let run =
           Run
             { plan,
@@ -409,15 +402,13 @@ scanFromNothing plan folders node chain doubts files report = do
                     place <- doubt.records
                   ],
               spends,
-              txFiles,
               totals,
               settled,
               arena
             }
     scanCost <- runTasks run files report
     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
-    let counted = [(Spends, marker.spendCounts), (Txs, marker.txCounts)]
-        bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- counted]
+    let bucketsWritten = spendSize * VU.sum marker.spendCounts
         totalsBytes = sizeOf (undefined :: BlockResult) * blocks
     let flatWritten = 16 * marker.transactions + totalsBytes
     pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
@@ -426,9 +417,9 @@ scanFromNothing plan folders node chain doubts files report = do
     firstTxs = firstTxNumbers chain
     transactions = VU.last firstTxs
     undoData place = UndoPlace place.offset place.size
-    withBucketFiles kind =
+    withSpendFiles =
       bracket
-        (createBuckets (kindFolder folders kind) (map (bucketFile folders kind) [0 .. bucketsOf plan kind - 1]))
+        (createBuckets (spendsFolder folders) (map (spendsFile folders) [0 .. VU.length plan.heightRanges - 1]))
         closeBuckets
 
 -- | Runs the readers and the scans of a plan over these files, and gives
@@ -515,33 +506,29 @@ loadFile run blocks = do
 -- after it for a file that was scanned.
 scanner :: (KnownChain n) => Run n -> IO (Maybe Loaded) -> (Loaded -> IO ()) -> (Loaded -> IO ()) -> IO ScanCost
 scanner run nextLoaded freed told =
-  withBuckets (bucketsOf run.plan Spends) run.plan.bufferBytes $ \spendBuffers ->
-    withBuckets (bucketsOf run.plan Txs) run.plan.bufferBytes $ \txBuffers ->
-      withFlat (txsFile run.folders) $ \txs ->
-        withFlat (txIdsFile run.folders) $ \txIds ->
-          withFlat (feesFile run.folders) $ \fees -> do
-            cost <- newIORef mempty
-            let task = Task {spendBuffers, txBuffers, txs, txIds, fees, cost}
-                go =
-                  nextLoaded >>= \case
-                    Nothing -> pure ()
-                    Just loaded -> do
-                      scanLoaded run task loaded `finally` freed loaded
-                      told loaded
-                      go
-            go
-            ((), writing) <- timed $ do
-              drain spendBuffers (appendTo run.spends)
-              drain txBuffers (appendTo run.txFiles)
-            (<> mempty {writing}) <$> readIORef cost
+  withBuckets (VU.length run.plan.heightRanges) run.plan.bufferBytes $ \spendBuffers ->
+    withFlat (txsFile run.folders) $ \txs ->
+      withFlat (txIdsFile run.folders) $ \txIds ->
+        withFlat (feesFile run.folders) $ \fees -> do
+          cost <- newIORef mempty
+          let task = Task {spendBuffers, txs, txIds, fees, cost}
+              go =
+                nextLoaded >>= \case
+                  Nothing -> pure ()
+                  Just loaded -> do
+                    scanLoaded run task loaded `finally` freed loaded
+                    told loaded
+                    go
+          go
+          ((), writing) <- timed (drain spendBuffers (appendTo run.spends))
+          (<> mempty {writing}) <$> readIORef cost
   where
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
--- | What one scan holds: its buffers for the buckets of each kind, its
+-- | What one scan holds: its buffers for the ranges of heights, its
 -- own descriptors of the three flat files, and its cost so far.
 data Task = Task
   { spendBuffers :: !Buckets,
-    txBuffers :: !Buckets,
     txs :: !(FilePath, Fd),
     txIds :: !(FilePath, Fd),
     fees :: !(FilePath, Fd),
@@ -587,17 +574,12 @@ storeBatch :: Run n -> Task -> (Handle, Handle) -> [(BlockJob, BlockResult)] -> 
 storeBatch run task (fundings, facts) blocks batch = do
   writes <- newIORef 0
   let -- A full buffer, written at the end of its bucket file
-      flush files bucket bytes size = do
-        ((), time) <- timed (appendTo files bucket bytes size)
+      flush bucket bytes size = do
+        ((), time) <- timed (appendTo run.spends bucket bytes size)
         modifyIORef' writes (+ time)
-      routed :: (Storable a) => Selector -> Buckets -> BucketFiles -> VS.Vector a -> IO ()
-      routed selector buffers files records =
-        VS.unsafeWith records $ \bytes ->
-          route selector buffers (recordBytes records) (castPtr bytes) (VS.length records) (flush files)
-            >>= either unrouted pure
-  ((), routes) <- timed $ do
-    routed (Table run.ranges) task.spendBuffers run.spends batch.spends
-    routed Even task.txBuffers run.txFiles batch.txs
+  ((), routes) <- timed . VS.unsafeWith batch.spends $ \bytes ->
+    route run.ranges task.spendBuffers spendSize (castPtr bytes) (VS.length batch.spends) flush
+      >>= either unrouted pure
   ((), placed) <- timed $ do
     VS.unsafeWith batch.addresses $ \bytes ->
       hPutBuf fundings bytes (sizeOf (undefined :: AddressRecord) * VS.length batch.addresses)
@@ -619,8 +601,6 @@ storeBatch run task (fundings, facts) blocks batch = do
   flushed <- readIORef writes
   pure mempty {routing = routes - flushed, writing = flushed + placed}
   where
-    recordBytes :: forall a. (Storable a) => VS.Vector a -> Int
-    recordBytes _ = sizeOf (undefined :: a)
     unrouted :: RouteError -> IO ()
     unrouted why = throwIO (FilesDiffer ("a record has no bucket: " <> show why))
 
@@ -732,19 +712,21 @@ withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.
 
 -- | The end of a run whose every file is scanned: checks that the scan
 -- counted this many transactions, those of its blocks, and that the
--- bucket files hold the records that the kernel counted, writes the
--- totals and the undo records of the blocks of doubts, has every file
--- written to the drive, and gives the marker to write.
+-- files hold the records that the kernel counted, writes the totals and
+-- the undo records of the blocks of doubts, has every file written to the
+-- drive, and gives the marker to write.
 finish :: Run n -> Int -> IO Marker
 finish run transactions = do
   totals <- VS.unsafeFreeze run.totals
   let summed field = VS.foldl' (\total block -> total + field block) 0 totals
-  [spendCounts, txCounts] <- mapM counts [(Spends, run.spends), (Txs, run.txFiles)]
+  sizes <- bucketSizes run.spends
+  unless (VU.all ((== 0) . (`mod` spendSize)) sizes) $
+    throwIO (FilesDiffer "a file of spend records does not hold whole records")
+  let spendCounts = VU.map (`div` spendSize) sizes
   fundingBytes <- sum <$> mapM (\file -> getFileSize (fundingsFile run.folders file)) (map fst (chainByFile run.chain))
   let checked =
         [ ("transactions", summed (.txCount), transactions),
           ("spend records", summed (.spendCount), VU.sum spendCounts),
-          ("transaction rows", summed (.txCount), VU.sum txCounts),
           ("fundings", summed (.addressCount), fromIntegral fundingBytes `div` sizeOf (undefined :: AddressRecord))
         ]
   forM_ checked $ \(what, scanned, written) ->
@@ -763,15 +745,8 @@ finish run transactions = do
         inputs = summed (.inputCount),
         outputs = summed (.outputCount),
         heightRanges = run.plan.heightRanges,
-        spendCounts,
-        txCounts
+        spendCounts
       }
   where
     (tipHeight, tipHash) = chainEnd run.node.network run.chain
     path = totalsFile run.folders
-    -- The records of each file of a kind, from the sizes of the files
-    counts (kind, files) = do
-      sizes <- bucketSizes files
-      unless (VU.all ((== 0) . (`mod` recordSize kind)) sizes) . throwIO . FilesDiffer $
-        "a file of " <> show kind <> " does not hold whole records"
-      pure (VU.map (`div` recordSize kind) sizes)

@@ -578,7 +578,6 @@ withBootstrappedOf count fileSize txsOf action =
             end = headerHash (fst (last early)).header,
             dbDir = dir </> "db",
             buildDir = dir </> "build",
-            cached = False,
             spanBits = productionSpanBits,
             processors = 2,
             memory = 256 * 1024 * 1024,

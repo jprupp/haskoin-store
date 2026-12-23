@@ -684,8 +684,6 @@ prepare cfg = do
                 rpc = cfg.node.rpc,
                 dbDir = cfg.folder </> "db",
                 buildDir = cfg.folder </> "bootstrap",
-                -- of the files of RocksDB, which this build writes none of
-                cached = False,
                 processors,
                 logger = cfg.logger
               }

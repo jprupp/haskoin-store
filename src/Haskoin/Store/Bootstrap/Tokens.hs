@@ -7,19 +7,13 @@
 -- Portability : POSIX
 --
 -- The tokens of Bitcoin Cash (CashTokens) in a bootstrap: what the import
--- of the blocks up to the end height would have left in the four token
--- indexes of the database (@docs\/cashtokens.md@): the transactions of each
--- category (@cat-tx@), its unspent outputs (@cat-out@), and the tokens of
--- each category at each address (@tok-bal@, and @holder@ category first).
+-- of the blocks up to the end height would have left in the run @tokens@
+-- (@docs\/cashtokens.md@): the transactions of each category, its unspent
+-- outputs, and the tokens of each category at each address, by address and
+-- by category.
 --
--- == Why the indexes of the database, and not settled files
---
--- The routes of the tokens already read these four indexes, and the tip
--- layer goes on writing them block after block: a bootstrap that fills
--- them gives the routes their answer, and the import of the next
--- block finds what it adds to. And they are small: the tokens are a few
--- million outputs, where the addresses are billions, so they need neither
--- the buckets nor the kernels in C of the settled files.
+-- The tokens are a few million outputs, where the addresses are billions,
+-- so they are in memory whole and need no buckets.
 --
 -- == What is read
 --
@@ -35,8 +29,9 @@
 --
 -- == The same numbers as the import
 --
--- 'txTokens' is @addChainTx@ of "Haskoin.Store.Database.Rocks.Logic" for the tokens, with
--- the spends that the chain made later already known:
+-- 'txTokens' counts as the step of a block does
+-- ("Haskoin.Store.Database.Step"), with the spends that the chain made
+-- later already known:
 --
 -- * a transaction is in the history of every category that it spends or
 --   makes, and counts once in the @count@ of each address and category
@@ -44,14 +39,14 @@
 -- * an output that holds tokens adds its fungible amount to @received@
 --   of its address;
 -- * an output that holds tokens and is still unspent at the end height
---   (the bits of the join say so) is in @cat-out@, and adds its amount,
+--   (the bits of the join say so) is an unspent output of its category, and adds its amount,
 --   its non-fungible token and one output to the balance of its address.
 --   The import adds these when the output is made and takes them off
 --   when it is spent: the sum is the same.
 --
 -- An unspent output here is one that no input spends, as for the import,
 -- and not a coin of the node: an output that holds tokens and whose
--- script starts with @OP_RETURN@ stays in @cat-out@, as the import keeps
+-- script starts with @OP_RETURN@ stays an output of its category, as the import keeps
 -- it.
 module Haskoin.Store.Bootstrap.Tokens
   ( -- * The tokens of a chain
@@ -62,10 +57,7 @@ module Haskoin.Store.Bootstrap.Tokens
     blockSpends,
     chainTokens,
 
-    -- * Into the database
-    tokenOps,
-
-    -- * Into a sediment folder
+    -- * The run of the tokens
     tokenRecords,
   )
 where
@@ -80,8 +72,6 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word64)
-import Database.RocksDB (BatchOp, DB)
-import Database.RocksDB.Query (insertOpCF)
 import Haskoin
   ( Address,
     Block (..),
@@ -114,24 +104,14 @@ import Haskoin.Store.Database.Records
     encodeTokBal,
     tokensKey,
   )
-import Haskoin.Store.Database.Rocks.Reader (catOutCF, catTxCF, holderCF, tokBalCF)
-import Haskoin.Store.Database.Types
-  ( CatOutKey (..),
-    CatTxKey (..),
-    HolderKey (..),
-    OutVal (..),
-    TokBalKey (..),
-    TokBalVal (..),
-    addTokBalVal,
-    defaultTokBalVal,
-  )
+import Haskoin.Store.Database.Types (OutVal (..), TokBalVal (..), addTokBalVal, defaultTokBalVal)
 import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Prepared (prevOuts)
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 
--- | What the tokens of some transactions leave in the four indexes.
+-- | What the tokens of some transactions leave in the run @tokens@.
 data Tokens (n :: Net) = Tokens
   { -- | each category with each transaction that spends or makes some
     -- of its tokens
@@ -187,7 +167,7 @@ txTokens net unspent block tx spent acc
     add m (k, v) = Map.insertWith addTokBalVal k v m
 
 -- | What an output that holds tokens adds to the balance of its address
--- while it is unspent, as 'Haskoin.Store.Database.Rocks.Logic.tokensIn' counts it.
+-- while it is unspent.
 tokensIn :: TokenData -> TokBalVal
 tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
@@ -253,17 +233,6 @@ chainTokens atOnce folder blocks end bits
         pure $! blockTokens folder.network height (zip block.txs spends) unspent acc
     failed :: BlockHeight -> String -> IO a
     failed height why = throwIO (userError ("the tokens of block " <> show height <> ": " <> why))
-
--- | The writes of the tokens into the four indexes. The balances are
--- written whole, under both keys: the database is new.
-tokenOps :: (KnownNetwork n) => DB -> Tokens n -> [BatchOp]
-tokenOps db tokens =
-  [insertOpCF (catTxCF db) (CatTxKey c t) () | (c, t) <- Set.toList tokens.txs]
-    <> [insertOpCF (catOutCF db) (CatOutKey c b p) v | (c, b, p, v) <- tokens.outputs]
-    <> concat
-      [ [insertOpCF (tokBalCF db) (TokBalKey a c) v, insertOpCF (holderCF db) (HolderKey c a) v]
-      | ((a, c), v) <- Map.toList tokens.balances
-      ]
 
 -- | The height of the first block where a coin may hold tokens, one above
 -- the height @upgrade9Height@ of Bitcoin Cash Node (@chainparams.cpp@), on

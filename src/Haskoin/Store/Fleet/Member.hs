@@ -244,7 +244,7 @@ import Haskoin.Store.Database.Reader
     derivedAddrs,
     withSnapshotReader,
   )
-import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
+import Haskoin.Store.Database.Types (Entry (..), MemSummary (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
@@ -2533,7 +2533,7 @@ redisPool net conn keys pin checked =
       page = \offset limit -> do
         rows <- ask "page" [num offset, num limit]
         return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decodeSmall member]],
-      startingWith = \start -> rights . map decodeSmall <$> ask "ids" [B.drop 1 (encodeSmall (TxKeyS start))],
+      startingWith = \start -> rights . map decodeSmall <$> ask "ids" [runPut (putBE (fst start) >> putBE (snd start))],
       addressTokens = \a -> do
         totals <- concat <$> folds "a" "t" (L.tokenTotals (Just . (.category))) [encodeSmall a]
         return [(c, t) | (m, t) <- totals, Right c <- [decodeSmall m]],

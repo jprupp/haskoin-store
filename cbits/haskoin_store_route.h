@@ -2,9 +2,8 @@
  * The router kernel of haskoin-store: copies each record of an array to
  * the buffer of its bucket.
  *
- * Why: step 2 of the first build gives about 3 billion address records
- * and 3.6 billion spend records, and each must reach the file of its
- * bucket: a range of routes of addresses, or a range of heights. A bucket
+ * Why: step 2 of the first build gives 3.6 billion spend records, and
+ * each must reach the file of its bucket: a range of heights. A bucket
  * file is written from start to end, by large writes. So each task keeps
  * a buffer for each bucket, puts every record in the buffer of its
  * bucket, and writes a buffer when it is full. Nothing may be done for
@@ -12,21 +11,10 @@
  * filled.
  *
  * The contract. A record is "record_size" bytes and starts with a number
- * of 4 bytes, most significant byte first: the records of the scanner
- * that go to bucket files start so (haskoin_store_scan.h). That number
- * names the bucket, in one of two ways:
- *
- *   - haskoin_store_route_even: the 2^32 values of the number are cut
- *     into "bucket_count" ranges of the same width, in rising order.
- *     The bucket of a number is its value times the count of buckets,
- *     divided by 2^32. For the start of a hash, which is evenly spread,
- *     the buckets then hold the same amount, and the buckets in their
- *     order hold the keys in their order. Any count of buckets works, not
- *     only a power of two, so the count can follow the memory of the
- *     machine closely.
- *   - haskoin_store_route_table: a table gives the bucket of each
- *     value. For a number that is not evenly spread, such as the height
- *     of a block, with ranges chosen by the caller.
+ * of 4 bytes, most significant byte first: the spend records of the
+ * scanner start with the height of the output (haskoin_store_scan.h). A
+ * table of the caller gives the bucket of each number, as the outputs
+ * are not evenly spread over the heights.
  *
  * The buffers of a caller are one block of memory, "capacity" bytes for
  * each bucket, with the count of bytes that each holds. A call copies the
@@ -59,9 +47,8 @@ enum haskoin_store_route_status {
     /* The call stopped before a record whose buffer has no room for it.
      * The records before it are in their buffers. */
     HASKOIN_STORE_ROUTE_FULL = 1,
-    /* A record is shorter than its number, there is no bucket or more
-     * than 2^32, or a buffer is smaller than a record. Nothing was
-     * copied. */
+    /* A record is shorter than its number, there is no bucket, or a
+     * buffer is smaller than a record. Nothing was copied. */
     HASKOIN_STORE_ROUTE_BAD_LAYOUT = 2,
     /* The call stopped before a record whose number is past the end of
      * the table, or has a bucket in the table that does not exist. The
@@ -89,25 +76,17 @@ struct haskoin_store_route_buckets {
 /*
  * Copies "count" records of "record_size" bytes, one after the other at
  * "records", each to the buffer of its bucket: the bucket of a number is
- * the number times the count of buckets, divided by 2^32.
+ * "table[number]". The table has "table_size" numbers. A record whose
+ * number is not below "table_size", or whose bucket in the table is not
+ * below the count of buckets, stops the call with
+ * HASKOIN_STORE_ROUTE_NO_BUCKET.
  *
  * Sets "done" to the count of the records that were copied, which are
  * the first ones. When the answer is HASKOIN_STORE_ROUTE_FULL, sets
  * "bucket" to the bucket of the record that was not copied.
  *
- * "records" may be NULL when "count" is 0. The records must not overlap
- * the buffers.
- */
-int haskoin_store_route_even(
-    const uint8_t *records, size_t count, size_t record_size,
-    const struct haskoin_store_route_buckets *buckets,
-    size_t *done, size_t *bucket);
-
-/*
- * The same, where the bucket of a number is "table[number]". The table
- * has "table_size" numbers. A record whose number is not below
- * "table_size", or whose bucket in the table is not below the count of
- * buckets, stops the call with HASKOIN_STORE_ROUTE_NO_BUCKET.
+ * "records" may be NULL when "count" is 0, and "table" when "table_size"
+ * is 0. The records must not overlap the buffers.
  */
 int haskoin_store_route_table(
     const uint8_t *records, size_t count, size_t record_size,

@@ -33,8 +33,7 @@
 --   numbers most significant byte first, so that the bytes sort as the
 --   numbers do. @~x@ is @x@ with every bit inverted, so that newer sorts
 --   first. Only the output index of a coin or of an output of a category
---   is least significant byte first, to keep the order of the RocksDB
---   database and of the pool.
+--   is least significant byte first, to keep the order of the pool.
 --
 -- A tx number is the count of transactions before a transaction in the
 -- main chain. An output number is the same for outputs.
@@ -53,15 +52,13 @@
 -- The library joins the records of one key, older and newer, with the
 -- @combine@ function of the run: 'combineAddresses', 'combineCoins',
 -- 'combineTokens'. Each is associative. An empty result means the key is
--- gone. These are the merge operators of RocksDB, said in Haskell
--- ("Haskoin.Store.Database.Rocks.Merge"):
+-- gone:
 --
 -- * A balance and a token balance add up, each number modulo 2^64, the
 --   amount of tokens received stopping at 2^64 - 1. An empty record adds
---   nothing. A balance of all zeros stays: RocksDB's merge never drops
---   one, and the import never writes one (it counts a transaction).
--- * A history row puts the newer entries in front of the older ones, as
---   RocksDB's merge does. If the last entry of the newer record and the
+--   nothing. A balance of all zeros stays; the import never writes one
+--   (it counts a transaction).
+-- * A history row puts the newer entries in front of the older ones. If the last entry of the newer record and the
 --   first of the older are of the same number, they become one entry
 --   ('plusEntry'), as the writer of a batch does.
 -- * Every other record: the newer wins, and an empty newer deletes.
@@ -280,10 +277,9 @@ addressKeyFrom bytes
   | BS.length bytes == addressKeySize = Right (AddressKey bytes)
   | otherwise = Left ("an address key of " <> show (BS.length bytes) <> " bytes")
 
--- | The bytes of an address that its key hashes: those of the keys of the
--- RocksDB database after their first byte (the @Serial@ instance of
--- haskoin-core). Two addresses that the store told apart have two
--- byte strings.
+-- | The bytes of an address that its key hashes: the @Serial@ instance
+-- of haskoin-core. Two addresses that the store tells apart have two byte
+-- strings.
 addressBytes :: (KnownNetwork n) => Address n -> ByteString
 addressBytes = encode
 
@@ -438,8 +434,8 @@ word32 what n
   | n < 0 || n > fromIntegral (maxBound :: Word32) = error ("block record: " <> what <> " " <> show n <> " outside 4 bytes")
   | otherwise = fromIntegral n
 
--- | The head of a block of the main chain at a height, as the reads of
--- the RocksDB database give it: its slot is its first tx number.
+-- | The head of a block of the main chain at a height: its slot is its
+-- first tx number.
 recordHead :: BlockHeight -> BlockRecord -> BlockHead
 recordHead height r =
   BlockHead
@@ -490,7 +486,7 @@ decodeTxRecord bytes
   | otherwise = runGet (TxRecord <$> getBE @Word32 <*> getBE @Word32 <*> getBE @Word32) bytes
 
 -- | A record of @ids@: the 32 bytes of a txid, in the order of the
--- @Serial@ instance of haskoin-core, as the RocksDB keys have it.
+-- @Serial@ instance of haskoin-core.
 encodeTxId :: TxHash -> ByteString
 encodeTxId = encode
 
@@ -560,8 +556,8 @@ be32At :: ByteString -> Int -> Word32
 be32At bytes at = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 4 (BS.drop at bytes))
 
 -- | An output index in 4 bytes, least significant first: the outputs of
--- a transaction then sort as the keys of RocksDB sorted them, by the
--- serialized outpoint, whose index is little-endian. The merges of the
+-- a transaction then sort by the serialized outpoint, whose index is
+-- little-endian. The merges of the
 -- chain and the pool rely on that order ('Haskoin.Store.Common.unspentKey').
 le32 :: Word32 -> ByteString
 le32 n = runPut (putLE @Word32 n)
@@ -605,7 +601,7 @@ decodeAddressesKey key
 -- | The key of an unspent output of an address in @coins@: its address
 -- key, @~tx number@ (4 bytes, most significant first) and the output
 -- index (4 bytes, least significant first, @le32@): newest transaction
--- first, then the outputs in the order of RocksDB and of the pool, which
+-- first, then the outputs in the order of the pool, which
 -- is that of the index's bytes least significant first (output 256 comes
 -- before output 1). The design had the index most significant first.
 coinKey :: AddressKey -> Word32 -> Word32 -> ByteString
@@ -621,8 +617,7 @@ decodeCoinKey key
   | BS.length key /= 20 = Left ("a key of coins of " <> show (BS.length key) <> " bytes")
   | otherwise = Right (AddressKey (BS.take addressKeySize key), complement (be32At key 12), le32At key 16)
 
--- | What a key of @tokens@ names. Its first byte is the kind: that of the
--- RocksDB key of the same data.
+-- | What a key of @tokens@ names. Its first byte is the kind.
 data TokensKey
   = -- | @13@: the tokens of a category at an address
     TokBalOf !AddressKey !TxHash
@@ -771,7 +766,7 @@ decodeCoin address = coin
             Nothing -> Left "an unspent output without its script, of an address that has none"
           Right (txid, word64At bytes 0, script)
 
--- | A token balance in @tokens@ (kind 13): the 40 bytes of RocksDB.
+-- | A token balance in @tokens@ (kind 13): 40 bytes.
 encodeTokBal :: TokBalVal -> ByteString
 encodeTokBal = encode
 
@@ -786,8 +781,8 @@ decodeTokBal bytes
 catTxMarker :: ByteString
 catTxMarker = BS.singleton 1
 
--- | An unspent output of a category in @tokens@ (kind 16): the bytes of
--- RocksDB, those of a t'OutVal' (the amount, 8 bytes, the length of the
+-- | An unspent output of a category in @tokens@ (kind 16): the bytes
+-- of a t'OutVal' (the amount, 8 bytes, the length of the
 -- script, 8 bytes, and the script).
 encodeOutVal :: OutVal -> ByteString
 encodeOutVal = encode
@@ -874,7 +869,7 @@ joinRows older newer
       [] -> error "combine of a history: no entry"
 
 -------------------------------------------------------------------------------
--- History entries (the bytes of the RocksDB rows, kept)
+-- History entries
 -------------------------------------------------------------------------------
 
 -- | What one transaction does at one address: its number in the chain
@@ -907,8 +902,8 @@ spanOf bits n = fromIntegral (n `shiftR` bits)
 
 -- | The bytes of entries of one span, in the order given, which must be
 -- newest first: a page of the newest entries of a row reads only its
--- front, and the merge operator of @addr-tx@ puts the entries of a new
--- block in front of a row ("Haskoin.Store.Database.Rocks.Merge"). Each entry is
+-- front, and 'combineAddresses' puts the entries of a new block in front
+-- of a row. Each entry is
 -- the low @bits@ bits of its number (2 bytes, most significant first); one
 -- byte, the length of the amount paid in its high four bits and of the
 -- amount spent in the low four; and the two amounts, most significant byte
@@ -1094,7 +1089,7 @@ countEntries bytes = go 0 0
            in if next > size then Left "entry of a history cut short" else go (n + 1) next
 
 -------------------------------------------------------------------------------
--- Balances and outputs (the bytes of the RocksDB values, kept)
+-- Balances and outputs
 -------------------------------------------------------------------------------
 
 -- | Balance of an address as stored in the database. The address itself is in
@@ -1103,13 +1098,11 @@ countEntries bytes = go 0 0
 -- The value is the five numbers, each of eight bytes with the most
 -- significant first: forty bytes.
 --
--- The column family has merge records too, which
--- the import of a block writes instead of reading a balance to change it
--- ("Haskoin.Store.Database.Rocks.Merge"). A merge record is of this type and
--- these bytes, with five differences in place of the five numbers: each is
+-- The import of a block writes a difference instead of reading a balance
+-- to change it. A difference is of this type and these bytes, with five differences in place of the five numbers: each is
 -- added to its number modulo 2^64, so that a number goes down by the two's
--- complement of what is taken off. RocksDB adds them up when the balance
--- is read ('addBalVal' is the same sum), and a reader never sees one.
+-- complement of what is taken off. 'combineAddresses' adds them up, and a
+-- reader never sees one.
 data BalVal = BalVal
   { -- | confirmed balance in satoshi
     confirmed :: !Word64,
@@ -1152,9 +1145,7 @@ balanceToVal b =
     }
 
 -- | The sum of two stored balances, or of a balance and its differences,
--- or of two sets of differences: each number modulo 2^64. It is what the
--- merge operator of the column family does
--- ('Haskoin.Store.Database.Rocks.Merge.balanceOperator').
+-- or of two sets of differences: each number modulo 2^64.
 addBalVal :: BalVal -> BalVal -> BalVal
 addBalVal a b =
   BalVal
@@ -1177,8 +1168,7 @@ defaultBalVal =
     }
 
 -- | The tokens of a category that an address holds in the chain: five
--- numbers, as a t'BalVal' has, so that a merge operator of the same format
--- adds them ("Haskoin.Store.Database.Rocks.Merge"). The tokens in the mempool are
+-- numbers, as a t'BalVal' has. The tokens in the mempool are
 -- in the pool that the fleet shares, not here.
 data TokBalVal = TokBalVal
   { -- | fungible tokens in unspent outputs
@@ -1211,8 +1201,7 @@ defaultTokBalVal :: TokBalVal
 defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
 
 -- | The sum of two token balances, or of a balance and its differences, or
--- of two sets of differences, as the merge operator of the tokens adds them
--- ('Haskoin.Store.Database.Rocks.Merge.tokenOperator'): the first four numbers
+-- of two sets of differences: the first four numbers
 -- modulo 2^64, so that a number goes down by adding its two's complement,
 -- and the amount received with 'addReceived', which stops at 2^64 - 1.
 --
@@ -1220,7 +1209,7 @@ defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, rece
 -- output's amount and nothing else, and a revert reads the value and writes
 -- it whole. So the amount received is a sum of numbers that are none of
 -- them below zero, and a sum that stops at a ceiling gives the same however
--- the records are grouped and ordered, as RocksDB may group them.
+-- the records are grouped and ordered, as the folder may group them.
 addTokBalVal :: TokBalVal -> TokBalVal -> TokBalVal
 addTokBalVal a b =
   TokBalVal
@@ -1247,8 +1236,7 @@ addTokBalVal a b =
 --
 -- It is associative and commutative, with 0 as its unit: the sum of any
 -- numbers, grouped and ordered in any way, is their true sum or the
--- ceiling, whichever is smaller. The merge operator of the tokens, in C,
--- does the same (@cbits\/haskoin_store_merge.c@).
+-- ceiling, whichever is smaller.
 addReceived :: Word64 -> Word64 -> Word64
 addReceived a b
   | s < a = maxBound

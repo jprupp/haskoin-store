@@ -13,7 +13,7 @@
 -- garbage collector are this program's own, sent by the store's
 -- runtimeMetrics. The rest the store makes in code that it does not
 -- export: they are made here with the names and rates of the store
--- (Haskoin.Store.BlockStore.Import, Fleet.Member, Web, Database.Stalls).
+-- (Haskoin.Store.BlockStore.Import, Fleet.Member, Web).
 -- A change of the load here is a change of EXPECTED in check.py.
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Monad (forM, forM_, void, when)
@@ -88,12 +88,8 @@ main = do
             <*> newStatTiming s (key "waited") 1
             <*> newStatTiming s (key "held") 1
             <*> newStatGauge s (key "running") 0
-        -- Haskoin.Store.Database.Stalls
-        compaction <- newStatGauge s "db.pending_compaction_bytes" 0
-        delayed <- newStatGauge s "db.write_delayed" 0
-        -- the gauges that the store moves up and down
+        -- the gauge that the store moves up and down
         incrementGauge web.events 3
-        incrementGauge db.dataIters 7
         readings <- newIORef (0 :: Int)
         sojourns <- newIORef (0 :: Int)
         start <- getMonotonicTime
@@ -154,11 +150,6 @@ main = do
             setGauge web.capUsed 150
             setGauge web.capRoundTrip 40000
             setGauge web.capOverloaded (if even (second `div` 30) then 0 else 1)
-            setGauge compaction 1000000000
-            setGauge delayed 0
-            -- an iterator opened and closed: back to seven
-            incrementGauge db.dataIters 1
-            decrementGauge db.dataIters 1
           -- each tick at its own time, so that a slow one slows no rate
           now <- getMonotonicTime
           let due = start + fromIntegral (tick + 1) / fromIntegral ticks

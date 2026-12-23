@@ -11,26 +11,23 @@
 -- times. Then it runs the bootstrap to the tip, as the store does, with
 -- PROCESSORS (4) and MEMORY_MIB (4,096) of memory, as the store runs it,
 -- but with no node to check the coins with, and prints the time of each
--- step, then the rows of each column family that it wrote, and the rows
--- that the steps which write table files and the load wrote each second.
--- DIR is where the files and the database go: a temporary directory
+-- step. DIR is where the files and the database go: a temporary directory
 -- unless given. Run it on the release build, in a slice of four cores, to
 -- compare with the owner's server (@docs\/bootstrap.md@, "Measured").
 module Bootstrap (bootstrapBench) where
 
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, forM_, when)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
-import Database.RocksDB (columnFamilies, iterFirst, iterNext, iterValid, withIterCF)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), buildFolder)
+import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -112,14 +109,14 @@ run blocks txs processors memory dir = do
     [] -> error "the chain is too short for a bootstrap: it needs a block above the genesis block"
   t0 <- getMonotonicTime
   done <-
-    build
+    buildFolder
+      Folder {keep = 100}
       Build
         { net,
           shared = SharedFolder {blocks = folder, index = dir </> "index"},
           end = endHash,
           dbDir = dir </> "db",
           buildDir = dir </> "build",
-          cached = False,
           spanBits = productionSpanBits,
           processors,
           memory = memory * 1024 * 1024,
@@ -131,18 +128,6 @@ run blocks txs processors memory dir = do
   let timed = zipWith (\(t, s) next -> (s, next - t)) told (map fst (drop 1 told) <> [t1])
   printf "the bootstrap: %.1f s to block %d, %d coins\n" (t1 - t0) done.height done.coins
   forM_ timed $ \(s, d) -> printf "  %-50s %8.2f s\n" (T.unpack s) d
-  rows <- withLayeredReader net 20 (dir </> "db") Nothing Nothing $ \db ->
-    forM (zip db.familyNames (columnFamilies db.db)) $ \(name, cf) ->
-      (name,) <$> withIterCF db.db cf (\i -> iterFirst i >> count i 0)
-  forM_ rows $ \(name, n) -> printf "  rows of %-12s %12d\n" (T.unpack name) n
-  let total = sum (map snd rows)
-      writing = sum [d | (s, d) <- timed, "writing" `T.isPrefixOf` s]
-      loading = sum [d | (s, d) <- timed, "loading" `T.isPrefixOf` s]
-  printf
-    "%d rows: %.0f a second written to table files, %.0f a second loaded\n"
-    total
-    (rate total writing)
-    (rate total loading)
   where
     pay :: Int -> Int -> B.ByteString
     pay n i =
@@ -157,6 +142,3 @@ run blocks txs processors memory dir = do
             parent.header.bits
         )
     merkle ts = either error id (buildMerkleRoot (map txHash ts))
-    count i n = iterValid i >>= \v -> if v then iterNext i >> count i (n + 1 :: Int) else pure n
-    rate :: Int -> Double -> Double
-    rate n d = if d > 0 then fromIntegral n / d else 0

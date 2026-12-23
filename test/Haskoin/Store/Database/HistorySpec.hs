@@ -1,22 +1,18 @@
--- | Tests of the histories of addresses ("Haskoin.Store.Database.Types",
--- t'HistoryRow'): the codec of a row, the merge of rows added to, and
--- the rows that the import of blocks writes, in spans of 8 numbers, so
--- that a few blocks cross spans: a number at the edge of a span, a block
+-- | Tests of the histories of addresses
+-- ("Haskoin.Store.Database.Types"): the codec of a row, and the rows that
+-- the import of blocks writes, in spans of 8 numbers, so that a few blocks
+-- cross spans: a number at the edge of a span, a block
 -- that crosses one, a block of Bitcoin Cash whose child stands before its
 -- parent, and a coinbase that is in the chain already.
 module Haskoin.Store.Database.HistorySpec (spec) where
 
 import Conduit (runConduit, sinkList, (.|))
-import Control.Monad (forM_, replicateM_, when)
+import Control.Monad (forM_, replicateM_)
 import Data.Bits (shiftL)
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytewise (encode)
 import Data.List (nub, sort)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
-import Database.RocksDB (compactRange, flush, mergeCF, putCF)
-import Database.RocksDB.Query (retrieveCF)
 import Haskoin
   ( Address,
     Block (..),
@@ -38,12 +34,11 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..))
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), addrTxCF)
+import Haskoin.Store.Database.Chain qualified as C
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
 import Haskoin.Store.Database.Types
-  ( AddrTxKey (..),
-    Entry (..),
-    HistoryRow (..),
+  ( Entry (..),
     decodeEntries,
     encodeEntries,
     entryOf,
@@ -51,8 +46,8 @@ import Haskoin.Store.Database.Types
     newestEntries,
     rowNumbers,
   )
+import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.RocksHistories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -98,24 +93,6 @@ spec = describe "the histories of addresses" $ do
   it "refuse a row cut short, or with an entry of a number outside the span" $ do
     decodeEntries 3 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0 0])) `shouldSatisfy` either (const True) (const False)
     decodeEntries 3 0 (encodeEntries 4 [Entry 9 1 0 0]) `shouldSatisfy` either (const True) (const False)
-  prop "are the row written whole when the entries are merged one by one, the oldest first" $
-    forAll (entriesOf 3 `suchThat` (not . null . snd)) $ \(sp, es) ->
-      forAll (vectorOf (length es) arbitrary) $ \flushes ->
-        ioProperty . withDB btcRegTest $ \db -> do
-          let cf = addrTxCF db.db
-              whole = AddrTxKey (address 0x22) sp
-              appended = AddrTxKey (address 0x33) sp
-          putCF db.db cf (encode whole) (encodeEntries 3 es)
-          forM_ (zip (reverse es) flushes) $ \(e, toFile) -> do
-            mergeCF db.db cf (encode appended) (encodeEntries 3 [e])
-            when toFile (flush db.db (Just cf))
-          merged <- retrieveCF db.db cf appended
-          compactRange db.db (Just cf) Nothing Nothing
-          compacted <- retrieveCF db.db cf appended
-          wanted <- retrieveCF db.db cf whole
-          let bytes = fmap (\(HistoryRow b) -> b) :: Maybe HistoryRow -> Maybe ByteString
-          return $
-            bytes merged === bytes wanted .&&. bytes compacted === bytes wanted
 
   describe "as the import of blocks writes them" $ do
     it "have a number at the edge of a span, and a block that crosses a span" $
@@ -131,10 +108,10 @@ spec = describe "the histories of addresses" $ do
         Q.getHistoryRow db miner 1 `shouldReturn` [Entry 8 (5000000000 - 2000) 5000000000 1000]
         Q.getHistoryRow db payee 0 `shouldReturn` []
         Q.getHistoryRow db payee 1 `shouldReturn` [Entry 9 500 1000 500, Entry 8 1000 0 0]
-        -- the places of the numbers, newest first, from the top or from one
+        -- the places of the numbers, newest first, from the top or from a place
         refs db payee Nothing `shouldReturn` [BlockRef 7 2, BlockRef 7 1]
-        refs db payee (Just 8) `shouldReturn` [BlockRef 7 1]
-        refs db miner (Just 6) `shouldReturn` [BlockRef h 0 | h <- [6, 5 .. 1]]
+        refs db payee (Just (BlockRef 7 1)) `shouldReturn` [BlockRef 7 1]
+        refs db miner (Just (BlockRef 6 0)) `shouldReturn` [BlockRef h 0 | h <- [6, 5 .. 1]]
         Q.startNumber db (BlockRef 7 1) `shouldReturn` Just 8
         Q.startNumber db (BlockRef 8 0) `shouldReturn` Nothing
         Q.getTxHeads db 2 [miner, payee] `shouldReturn` [[BlockRef 7 1, BlockRef 7 0], [BlockRef 7 2, BlockRef 7 1]]
@@ -182,13 +159,13 @@ spec = describe "the histories of addresses" $ do
     child =
       Tx 1 [TxIn (OutPoint (txHash payment) 0) "" finalSequence] [TxOut (Satoshi 500) payeeScript] [] (LockTime 0)
 
--- | The places of the history of an address, newest first, from a number.
-refs :: (KnownNetwork n) => DatabaseReader n -> Address n -> Maybe Word64 -> IO [BlockRef]
+-- | The places of the history of an address, newest first, from a
+-- place or from the top.
+refs :: (KnownNetwork n) => DatabaseReader n -> Address n -> Maybe BlockRef -> IO [BlockRef]
 refs db a start =
-  Q.withPlaces db $ \places ->
-    Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
-      [iter] -> runConduit (Q.chainRefsC db places iter a start .| sinkList)
-      _ -> fail "one iterator wanted"
+  withChain db $ \c ->
+    C.withPlaces c $ \places ->
+      map fst <$> runConduit (C.chainTxsC c places start a .| sinkList)
 
 -- | A span and the entries of a row of it, newest first, in spans of so
 -- many bits: any of its numbers, with any amounts.
@@ -200,12 +177,6 @@ entriesOf bits = do
   return (sp, es)
   where
     amount = oneof [arbitrary, pure 0, pure maxBound, choose (0, 0xffff)]
-
--- | An address of a hash of this byte.
-address :: Word32 -> Address 'BtcRegTest
-address b = either error id (scriptToAddressBS p2pkh)
-  where
-    p2pkh = "\x76\xa9\x14" <> B.replicate 20 (fromIntegral b) <> "\x88\xac"
 
 -- | A new database with spans of 8 numbers.
 withDB :: Network n -> (DatabaseReader n -> IO a) -> IO a

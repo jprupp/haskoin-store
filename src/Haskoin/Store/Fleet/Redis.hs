@@ -118,7 +118,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
 import Haskoin (getLengthBytes, getList, putLengthBytes, putList)
-import Haskoin.Store.Database.Small (decodeSmall, runGetSmall)
+import Haskoin.Store.Codec (decodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (CategorySummary, MemSummary, PoolTokens)
 import Haskoin.Store.Fleet (Held (..), Time, nextBlock)
 import Haskoin.Store.Fleet.Atomic (Atomic)

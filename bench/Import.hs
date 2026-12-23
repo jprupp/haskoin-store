@@ -1,13 +1,14 @@
 -- | How long a full block takes to import, in stages with its reads made
 -- ahead.
 --
--- > haskoin-store-bench import [OUTPUTS [TXS [BLOCKS [CACHE_MIB [DIR]]]]] +RTS -N4
+-- > haskoin-store-bench import [OUTPUTS [TXS [BLOCKS [DIR]]]] +RTS -N4
 --
 -- It builds a regtest database with OUTPUTS unspent outputs (a million by
 -- default) over half as many addresses, with the rules of the store,
--- closes it so that RocksDB writes it all to table files. It then imports
--- blocks of TXS transactions (3,500) into it with 'importBlock' as the
--- store runs it.
+-- closes it and opens it again. It then imports blocks of TXS transactions
+-- (3,500) into it with 'importBlockTimed', as the store runs it. The blocks
+-- are written first to block and undo files, as a node writes them
+-- ("Haskoin.Store.Integration.BlockWriter"), which the import reads.
 --
 -- BLOCKS blocks (5) of two kinds are imported, in this order: blocks whose
 -- inputs spend outputs spread over the set, and blocks of chains
@@ -21,10 +22,7 @@
 -- in the block for one in ten, and pays an address that has outputs and a
 -- new one. So a block of 3,500 spends about 6,650 unspent outputs, adds a
 -- spender to the groups of as many transactions and changes 14,000
--- balances, about what a block of mainnet does. The import in stages reads
--- the outputs, and writes the balances as merge records, without reading
--- them ("Haskoin.Store.Database.Rocks.Merge"), and the spenders as keys of their
--- own. The
+-- balances, about what a block of mainnet does. The
 -- outputs of the set come from transactions of 50 outputs each, and a
 -- block spends outputs of thousands of them.
 --
@@ -32,43 +30,28 @@
 -- and outputs, in chains of a hundred ('chainLength'), and spends about
 -- 1,850 outputs of the set.
 --
--- The database is built by the import in stages, so the balances and the
--- spenders that it starts with are merge records in table files, as on a
--- store.
---
--- The block cache is CACHE_MIB (32), a fraction of the database, so that
--- most reads fetch and decompress a block of a table file, as on a store
--- of mainnet. DIR is where the databases go: a temporary directory unless
--- given.
+-- DIR is where the database and the block files go: a temporary directory
+-- unless given.
 module Import (importBench) where
 
-import BenchStore (quiet)
 import Control.Concurrent (getNumCapabilities)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.HashSet qualified as HashSet
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Word (Word64)
 import Haskoin
+import Haskoin.Store.BlockFiles (openNodeReader)
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Cores (stopwatch)
-import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Rocks.Logic (importBlock, initBest)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader
-  ( DatabaseReader (..),
-    withLayeredReader,
-  )
-import Haskoin.Store.Database.Rocks.Writer
-  ( BatchReport (..),
-    BlockTimes (..),
-    Writer,
-    runWriterReport,
-  )
+import Haskoin.Store.Database.Folder (storeOptions)
+import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockTimed, initBest)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
+import Haskoin.Store.Integration.BlockWriter (ChainWriter, maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import System.Directory (createDirectory)
@@ -86,9 +69,7 @@ data Plan = Plan
     -- | transactions in a measured block
     txs :: !Int,
     -- | measured blocks of each kind
-    blocks :: !Int,
-    -- | block cache of RocksDB, in bytes
-    cache :: !Int
+    blocks :: !Int
   }
 
 importBench :: [String] -> IO ()
@@ -98,10 +79,9 @@ importBench args = do
         Plan
           { outputs = number 0 1000000,
             txs = number 1 3500,
-            blocks = number 2 5,
-            cache = number 3 32 * 1024 * 1024
+            blocks = number 2 5
           }
-      inDir = case drop 4 args of
+      inDir = case drop 3 args of
         dir : _ -> withTempDirectory dir "haskoin-store-import-"
         [] -> withSystemTempDirectory "haskoin-store-import-"
   inDir (run plan)
@@ -113,8 +93,11 @@ run plan dir = do
   printf "building a database with %d unspent outputs at %d addresses\n" plan.outputs (addresses plan)
   hFlush stdout
   let base = dir </> "base"
+      folder = dir </> "blocks"
   createDirectory base
-  (tip, took) <- stopwatch (build plan base)
+  writer <- newChainWriter net folder maxBlockFileSize
+  _ <- writeChainBlock writer 0 (genesisBlock @'BtcRegTest)
+  (tip, took) <- stopwatch (build writer folder plan base)
   printf "built in %.1f s\n" took
   -- the blocks to measure, each kind with outputs of the set of its own
   let n = plan.blocks
@@ -131,9 +114,9 @@ run plan dir = do
       (insideOf blocks)
   putStrLn ""
   hFlush stdout
-  ((spread, chained), best) <- open plan base $ \db -> do
-    a <- mapM (measure db importBlock) empty
-    b <- mapM (measure db importBlock) emptyChained
+  ((spread, chained), best) <- open base folder $ \db -> do
+    a <- mapM (measure writer db) empty
+    b <- mapM (measure writer db) emptyChained
     ((a, b),) <$> Q.getBestBlock db
   when (best /= Just (headerHash (fst tip2))) $
     fail "the database did not end at the last block"
@@ -154,12 +137,9 @@ run plan dir = do
         ]
 
 -- | Print the mean time of a block, and of its stages.
-report :: String -> [(BlockTimes, BatchReport)] -> IO ()
-report title results = do
-  let batches = map snd results
-      average f = sum (map f batches) `div` max 1 (length batches)
+report :: String -> [BlockTimes] -> IO ()
+report title times = do
   printf "%s (milliseconds a block, mean of %d)\n" title (length times)
-  printf "  one batch a block: %d keys set or deleted, %d bytes\n" (average (.operations)) (average (.bytes))
   line "prepare" (.prepare)
   line "read ahead" (.prefetch)
   line "  unspent outputs" (.unspentReads)
@@ -169,39 +149,24 @@ report title results = do
   putStrLn ""
   hFlush stdout
   where
-    times = map fst results
     total t = t.prepare + t.prefetch + t.apply + t.write
     mean f = 1000 * sum (map f times) / fromIntegral (max 1 (length times))
     line :: String -> (BlockTimes -> Double) -> IO ()
     line name f = printf "  %-40s %10.1f\n" name (mean f)
 
--- | Open a database as the store does, with a block cache of the size of
--- the plan and Bloom filters.
-open :: Plan -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
-open plan dir = withLayeredReader net 32 dir (Just plan.cache) Nothing
+-- | Open a database as a store does, with the node's files for its reads.
+open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
+open dir folder f =
+  withStoreReader net False 32 dir storeOptions Nothing $ \db -> do
+    reader <- openNodeReader net folder >>= either (fail . show) return
+    f db {blockFiles = Just reader}
 
--- | Import a block and say how long each stage took.
-measure ::
-  DatabaseReader 'BtcRegTest ->
-  (Writer 'BtcRegTest -> Block 'BtcRegTest -> Store.BlockNode -> IO (BlockData 'BtcRegTest, [a])) ->
-  (Block 'BtcRegTest, Store.BlockNode) ->
-  IO (BlockTimes, BatchReport)
-measure db rules (block, node) = do
-  inside <- newIORef 0
-  ((_, batch), whole) <- stopwatch . runWriterReport net db quiet $ \w -> do
-    (_, took) <- stopwatch (rules w block node)
-    modifyIORef' inside (+ took)
-  applied <- readIORef inside
-  return . (,batch) $ case batch.block of
-    Just t -> t
-    Nothing ->
-      BlockTimes
-        { prepare = 0,
-          prefetch = 0,
-          unspentReads = 0,
-          apply = applied,
-          write = whole - applied
-        }
+-- | Write a block to the node's files, import it, and say how long each
+-- stage of the import took.
+measure :: ChainWriter -> DatabaseReader 'BtcRegTest -> (Block 'BtcRegTest, Store.BlockNode) -> IO BlockTimes
+measure writer db (block, node) = do
+  places <- writeChainBlock writer node.height block
+  importBlockTimed db block node places >>= either (fail . show) (return . snd)
 
 chunks :: Int -> [a] -> [[a]]
 chunks _ [] = []
@@ -271,19 +236,17 @@ spendable plan =
 -- | Build the database: the genesis block, a block with the coin, and the
 -- blocks of the funding transactions. Gives the header and height of the
 -- last block.
-build :: Plan -> FilePath -> IO (BlockHeader, BlockHeight)
-build plan dir = open plan dir $ \db -> do
-  void (runWriterReport net db quiet initBest)
+build :: ChainWriter -> FilePath -> Plan -> FilePath -> IO (BlockHeader, BlockHeight)
+build writer folder plan dir = open dir folder $ \db -> do
+  initBest db >>= either (fail . show) return
   let first = mine net.genesisHeader 1 []
       go parent [] = return parent
       go (header, height) (txs : more) = do
         let next = mine header (height + 1) txs
-        add db next
+        _ <- measure writer db next
         go (tipOf next) more
-  add db first
+  _ <- measure writer db first
   go (tipOf first) (chunks perBlock (funding plan))
-  where
-    add db (block, node) = void (runWriterReport net db quiet (\w -> importBlock w block node))
 
 tipOf :: (Block 'BtcRegTest, Store.BlockNode) -> (BlockHeader, BlockHeight)
 tipOf (block, node) = (block.header, node.height)

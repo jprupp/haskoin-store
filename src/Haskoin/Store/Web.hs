@@ -205,6 +205,7 @@ import Haskoin.Store.Api.Mempool qualified as Api
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.Api.XPubs qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
+import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -216,7 +217,6 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),

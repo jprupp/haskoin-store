@@ -473,7 +473,7 @@ flowchart TD
   flush["1. the end: the block 100 below the node's best; the node flushes its files"] --> map
   map["2. map the node's files: which block is where, with its undo record"] --> scan
   scan["3. scan every block file, on every core, in C"] --> recs
-  recs[("transaction rows, spends, address records, block facts")] --> join
+  recs[("transaction ids, spends, address records, block facts")] --> join
   join["4. join every spend to its output: who spends each output"] --> tables
   tables["5. write the blocks, transactions, ids, txids and spenders tables"] --> addr
   addr["6. sort the address records into buckets; write the addresses, coins and tokens tables"] --> check

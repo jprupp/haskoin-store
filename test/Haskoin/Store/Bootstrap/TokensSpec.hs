@@ -1,6 +1,6 @@
 -- | The tokens of Bitcoin Cash in a bootstrap: what the transactions of
 -- the chain leave in the four token indexes, as the import of the blocks
--- leaves it ("Haskoin.Store.Database.Rocks.Logic").
+-- leaves it ("Haskoin.Store.Database.Step").
 module Haskoin.Store.Bootstrap.TokensSpec (spec) where
 
 import Control.Monad (forM_)

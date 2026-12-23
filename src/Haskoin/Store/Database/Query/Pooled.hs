@@ -651,7 +651,7 @@ inChain = \case
 
 -- | A transaction in a list of those of some addresses, before the ids of
 -- the page are read: one of the pool, with its id, or one of the chain by
--- its place alone, as the index of an address has it (under t'AddrTxKey'),
+-- its place alone, as the index of an address has it,
 -- with its slot, where its id is ('Q.placeAt').
 data Row
   = Pooled !TxRef

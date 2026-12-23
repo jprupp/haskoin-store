@@ -74,27 +74,24 @@ ghc-options:
 - -Wunused-packages
 library:
   source-dirs: src
-  # the merge operators of the database, which RocksDB calls from its own
-  # threads: see cbits/haskoin_store_merge.h; and the bell of the probes of
-  # the scheduler's delay (Haskoin.Store.Web.Congestion);
+  # the bell of the probes of the scheduler's delay
+  # (Haskoin.Store.Web.Congestion);
   # and the kernels of the bootstrap build, taken from haskoin-indexer
   # (docs/bootstrap.md): they do almost all the processor work of a
   # bootstrap. -O2 so that the C is always optimised, also when the Haskell
   # is built without optimisation, as haskell-dev does.
   c-sources:
-    - cbits/haskoin_store_merge.c
     - cbits/haskoin_store_probe.c
     - cbits/haskoin_store_read.c
     - cbits/haskoin_store_coins.c
+    - cbits/haskoin_store_map.c
     - cbits/haskoin_store_memory.c
     - cbits/haskoin_store_route.c
     - cbits/haskoin_store_scan.c
     - cbits/haskoin_store_sort.c
     - cbits/haskoin_store_spend.c
-    - cbits/haskoin_store_table.c
+    - cbits/haskoin_store_spread.c
   include-dirs: cbits
-  # librocksdb's writer of table files, which haskoin_store_table.c calls
-  extra-libraries: rocksdb
   cc-options: -Wall -Wextra -O2
   dependencies:
     - aeson ^>= 2.2.5.1
@@ -121,7 +118,6 @@ library:
     - file-embed ^>= 0.0.16.0
     - filepath ^>= 1.5.5.0
     - hashable ^>= 1.5.1.0
-    - hashtables ^>= 1.4.2
     - haskoin-client ^>= 1.0.0
     - haskoin-core >= 5.0.0 && < 5.1
     - hedis ^>= 0.16.4
@@ -130,9 +126,7 @@ library:
     - http-types ^>= 0.12.6
     - network ^>= 3.2.12.0
     - nqe ^>= 0.7.2
-    - rocksdb-haskell-jprupp ^>= 3.0.0
-    - rocksdb-query ^>= 0.9.0
-    # the folder of flat files that replaces RocksDB
+    # the folder of flat files that holds the chain
     # (Haskoin.Store.Database.Schema, Haskoin.Store.Database.Step)
     - sediment >= 0.1 && < 0.2
     # the keys of the compressed scripts of undo data
@@ -307,8 +301,6 @@ tests:
       - nqe ^>= 0.7.2
       - process ^>= 1.6.26.1
       - QuickCheck >= 2.16 && < 2.18
-      - rocksdb-haskell-jprupp ^>= 3.0.0
-      - rocksdb-query ^>= 0.9.0
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
       - secp256k1-haskell >= 3.3.0 && < 3.4
@@ -359,7 +351,6 @@ benchmarks:
       # the lines of the log of the store (Haskoin.Store.Log)
       - fast-logger >= 3.2.7 && < 3.4
       - filepath ^>= 1.5.5.0
-      - haskoin-client ^>= 1.0.0
       - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
@@ -369,7 +360,6 @@ benchmarks:
       - network ^>= 3.2.12.0
       - nqe ^>= 0.7.2
       - random ^>= 1.3.1
-      - rocksdb-haskell-jprupp ^>= 3.0.0
       - stm ^>= 2.5.3.1
       - streaming-commons ^>= 0.2.3
       - testbed ^>= 0.3.0

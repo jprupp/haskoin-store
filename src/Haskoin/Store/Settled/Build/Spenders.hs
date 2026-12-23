@@ -127,11 +127,10 @@ import Haskoin.Store.Settled.Build.Drive
   )
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
-    RecordKind (Spends),
     ScanFolders (..),
     ScanSettings (..),
-    bucketFile,
     readSettled,
+    spendsFile,
     storedRecords,
     totalsFile,
     txIdsFile,
@@ -573,7 +572,7 @@ joinRange run work blocks table slots part cost =
         (twinSpends, joining) <- timed (joinPiece piece count 0 0)
         modifyIORef' cost (<> mempty {bytesRead = spendSize * count, reading, joining, twinSpends})
   where
-    path = bucketFile run.folders Spends work.range
+    path = spendsFile run.folders work.range
     -- Joins the records of a piece from a rank, and gives the count of
     -- those that the whole ids settled
     joinPiece :: Ptr Word8 -> Int -> Int -> Int -> IO Int

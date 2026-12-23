@@ -19,7 +19,6 @@
 -- > BUILD/scan/fees.dat           the fee of each transaction
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
--- > BUILD/scan/txs/00000.dat      the rows of the transactions of a bucket
 -- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
 -- > BUILD/scan/facts/00000.dat    what the blocks of a block file need for their rows
 -- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
@@ -31,10 +30,9 @@
 --   t'Haskoin.Store.Settled.Scan.BuildRecord.TxFee'.
 -- * @totals.dat@ is flat too: the record of a block is at 52 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A bucket file holds whole records of its kind, in no order: 24 bytes
---   for a spend record and 40 for a transaction row ('recordSize'), as
---   "Haskoin.Store.Settled.Scan.BuildRecord" and "Haskoin.Store.Bootstrap.Table"
---   lay them out, every number with its most significant byte first.
+-- * A file of spends holds whole spend records, in no order: 24 bytes
+--   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out,
+--   every number with its most significant byte first.
 -- * A file of fundings holds the 68-byte address records of the outputs
 --   of one block file ('fundingsFile'), and a file of facts the
 --   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
@@ -44,17 +42,13 @@
 --   ('Haskoin.Store.NodeFiles.ChainMap.Doubt'): it names the undo record
 --   that the scan chose for each such block, a t'SettledUndo'.
 --
--- The file of a bucket of transactions with rank N of C holds the rows
--- whose id, its first 4 bytes read as a number, times C, divided by 2^32,
--- gives N ('Haskoin.Store.Settled.Kernel.Route.Even'): the buckets in
--- their order hold the ids in their order. The file of a range of heights
--- holds the spend records of the outputs that the blocks of the range
--- made, whichever block spends them.
+-- The file of a range of heights holds the spend records of the outputs
+-- that the blocks of the range made, whichever block spends them.
 --
 -- == What the step leaves
 --
--- A t'Marker' says what the scan wrote: the later steps take the counts,
--- the buckets and the ranges from it, and never from a plan that they
+-- A t'Marker' says what the scan wrote: the later steps take the counts
+-- and the ranges from it, and never from a plan that they
 -- would compute again.
 --
 -- This module names the files and lays out their records;
@@ -70,10 +64,8 @@ module Haskoin.Store.Settled.Build.ScanFiles
     totalsFile,
     fundingsFile,
     factsFile,
-    RecordKind (..),
-    recordSize,
-    kindFolder,
-    bucketFile,
+    spendsFolder,
+    spendsFile,
 
     -- * The undo records of the doubts
     SettledUndo (..),
@@ -233,33 +225,13 @@ fundingsFile folders file = scanFolder folders </> "fundings" </> printf "%05d.d
 factsFile :: ScanFolders -> Int -> FilePath
 factsFile folders file = scanFolder folders </> "facts" </> printf "%05d.dat" file
 
--- | The two kinds of record that go to bucket files.
-data RecordKind
-  = -- | by the range of the height of the output that is spent
-    Spends
-  | -- | the rows of the transactions (@struct haskoin_store_scan_tx_row@),
-    -- by the start of their id, in the order of the keys of the family
-    -- @tx@
-    Txs
-  deriving (Eq, Show, Enum, Bounded)
+-- | The folder of the files of the spend records.
+spendsFolder :: ScanFolders -> FilePath
+spendsFolder folders = scanFolder folders </> "spends"
 
--- | Bytes of a record of a kind.
-recordSize :: RecordKind -> Int
-recordSize = \case
-  Spends -> 24
-  Txs -> 40
-
--- | The folder of the bucket files of a kind.
-kindFolder :: ScanFolders -> RecordKind -> FilePath
-kindFolder folders kind = scanFolder folders </> name
-  where
-    name = case kind of
-      Spends -> "spends"
-      Txs -> "txs"
-
--- | The file of a bucket of a kind, by the rank of the bucket, from 0.
-bucketFile :: ScanFolders -> RecordKind -> Int -> FilePath
-bucketFile folders kind bucket = kindFolder folders kind </> printf "%05d.dat" bucket
+-- | The spend records of a range of heights, by its rank, from 0.
+spendsFile :: ScanFolders -> Int -> FilePath
+spendsFile folders range = spendsFolder folders </> printf "%05d.dat" range
 
 -- | What a complete step 2 leaves for the steps after it.
 data Marker = Marker
@@ -281,15 +253,12 @@ data Marker = Marker
     -- tip.
     heightRanges :: !(VU.Vector BlockHeight),
     -- | the records in the file of each range of heights
-    spendCounts :: !(VU.Vector Int),
-    -- | The rows in the file of each bucket of transactions. The count
-    -- of the buckets is the length.
-    txCounts :: !(VU.Vector Int)
+    spendCounts :: !(VU.Vector Int)
   }
   deriving (Eq, Show)
 
 -- | The records of the bytes of a file that holds whole records of one
--- kind, such as a bucket file: a copy. 'Nothing' when the bytes are not
+-- kind, such as a file of spends: a copy. 'Nothing' when the bytes are not
 -- a whole count of records. For a file that fits in memory twice.
 storedRecords :: forall a. (Storable a) => ByteString -> Maybe (VS.Vector a)
 storedRecords bytes

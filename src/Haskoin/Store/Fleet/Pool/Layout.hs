@@ -109,7 +109,7 @@ import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word16, Word32, Word64, Word8)
-import Haskoin.Store.Database.Small (runGetSmall)
+import Haskoin.Store.Codec (runGetSmall)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), addReceived)
 import Haskoin.Store.Fleet.Pool.Types
 

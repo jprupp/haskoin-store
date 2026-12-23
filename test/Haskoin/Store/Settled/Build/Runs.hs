@@ -76,27 +76,24 @@ overwriteAt path at bytes = do
   file <- BS.readFile path
   BS.writeFile path (BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file)
 
--- | A plan of three scans, with this count of buckets of keys (of the
--- addresses and of the transactions), these
--- ranges of heights and these bytes for each buffer.
-planWith :: Int -> [BlockHeight] -> Int -> Plan
-planWith keyBuckets ranges bufferBytes =
+-- | A plan of three scans, with these ranges of heights and these bytes
+-- for each buffer.
+planWith :: [BlockHeight] -> Int -> Plan
+planWith ranges bufferBytes =
   Plan
     { scanners = 3,
       readers = 2,
       filesInMemory = 4,
-      keyBuckets,
       heightRanges = VU.fromList ranges,
-      idBuckets = keyBuckets,
       bufferBytes
     }
 
--- | Four buckets of addresses, three ranges of heights, and buffers of
--- 136 bytes: two address records or five spend records.
+-- | Three ranges of heights, and buffers of 136 bytes: five spend
+-- records.
 plain :: Plan
-plain = planWith 4 [0, 100, 200] 136
+plain = planWith [0, 100, 200] 136
 
--- | One scan of one file at a time and one bucket of each kind: the
+-- | One scan of one file at a time and one range of heights: the
 -- records are in the files in the order of the scan.
 inOrder :: Plan
 inOrder =
@@ -104,9 +101,7 @@ inOrder =
     { scanners = 1,
       readers = 1,
       filesInMemory = 1,
-      keyBuckets = 1,
       heightRanges = VU.fromList [0],
-      idBuckets = 1,
       bufferBytes = 4096
     }
 

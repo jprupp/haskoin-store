@@ -151,7 +151,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
-import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), buildFolder)
 import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Logic (takeBack)
 import Haskoin.Store.Database.Query qualified as Q
@@ -1095,14 +1095,14 @@ walletJoinBench args = do
   -- the bootstrap
   t0 <- nanos
   done <-
-    build
+    buildFolder
+      Folder {keep = 100}
       Build
         { net,
           shared = SharedFolder {blocks = wblocks, index = wblocks </> "index"},
           end = meta.end,
           dbDir = work </> "db",
           buildDir = work </> "build",
-          cached = False,
           spanBits = productionSpanBits,
           processors = cfg.procs,
           memory = cfg.memoryMiB * 1024 * 1024,

@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Fourteen other things are measured without a server, each by its own
+-- Thirteen other things are measured without a server, each by its own
 -- command, @haskoin-store-bench NAME@, and its own module:
 --
 -- * @micro@: the pure functions that encode a response;
@@ -30,8 +30,6 @@
 -- * @import@: the import of full blocks ("Import");
 -- * @catchup@: the import of a chain of heavy blocks from a node's files, as
 --   the follower takes them in ("Catchup");
--- * @merge@: what the merge records of those blocks cost the readers of the
---   database ("Merge");
 -- * @admission@: how the limit on long requests behaves under load
 --   ("Admission");
 -- * @rawblock@: a raw block from the node's block files ("RawBlock");
@@ -104,7 +102,6 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
-import Merge (mergeBench)
 import Network.Socket (close)
 import Offsets (offsetsBench)
 import PoolBlock (poolBlockBench)
@@ -126,7 +123,6 @@ main = do
     "import" : more -> importBench more
     "catchup" : more -> catchupBench more
     "bootstrap" : more -> bootstrapBench more
-    "merge" : more -> mergeBench more
     "admission" : more -> admissionBench more
     "rawblock" : more -> rawBlockBench more
     "xpub-load" : more -> xpubLoadBench more

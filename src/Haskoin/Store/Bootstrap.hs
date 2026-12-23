@@ -13,12 +13,11 @@
 --
 -- = What it builds
 --
--- The database that the import of every block from the genesis block
--- would leave, key for key ("Haskoin.Store.Database.Rocks.Logic"), up to
--- the block that it is given as its end. The store then imports the blocks
--- above it, as it imports every new block. A property test
--- compares the two databases (@Haskoin.Store.Bootstrap.EqualSpec@ of the
--- tests).
+-- The folder that the import of every block from the genesis block would
+-- leave, folded ("Haskoin.Store.Database.Schema"), up to the block that it
+-- is given as its end. The store then imports the blocks above it, as it
+-- imports every new block. A property test compares the two folders
+-- (@Haskoin.Store.Bootstrap.EqualSpec@ of the tests).
 --
 -- What the bootstrap writes is what an import writes, the places of each
 -- block in the node's files too. But all of it is in the files of the
@@ -35,9 +34,8 @@
 --
 -- No block is imported. Every block is read with its undo record, in no
 -- order, on every core, and what it says goes to temporary files that are
--- sorted afterwards. Every table file of the database is then written
--- whole, from start to end, and the database takes the files in with no
--- compaction ("Haskoin.Store.Bootstrap.Table"):
+-- sorted afterwards. Every file of the folder is then written whole, from
+-- start to end:
 --
 -- 1. __The map__ of the node's files, up to the block where the
 --    bootstrap ends ("Haskoin.Store.Bootstrap.Survey").
@@ -47,17 +45,16 @@
 --    and the facts of each block.
 -- 3. __The join__ ("Haskoin.Store.Settled.Build.Spenders"): the spender
 --    of each output, in a flat file, and a bit for each unspent output.
--- 4. __The tables__: the transactions; the fundings, each with its
---    spender, spread to the buckets of their addresses, then the history
---    and the balance of each address ("Haskoin.Store.Bootstrap.Rows");
---    the spenders; the coins and the unspent outputs of each address,
---    read again from the block files ("Haskoin.Store.Bootstrap.Coins");
---    the blocks ("Haskoin.Store.Bootstrap.Blocks").
+-- 4. __The files__: the arrays of the blocks and the transactions, and the
+--    index of the ids ("Haskoin.Store.Bootstrap.Blocks"); the spenders; the
+--    fundings, each with its spender, spread to the buckets of their
+--    addresses, then the history and the balance of each address
+--    ("Haskoin.Store.Bootstrap.Rows"); the coins, read again from the block
+--    files ("Haskoin.Store.Bootstrap.Coins"); the tokens of Bitcoin Cash
+--    ("Haskoin.Store.Bootstrap.Tokens").
 -- 5. __The check__ of the count and the amount of the coins against what
---    the node says of its own ('checkCoins'), before anything is written
---    to the database.
--- 6. __The load__: the table files into the database, then the tokens of
---    Bitcoin Cash ("Haskoin.Store.Bootstrap.Tokens"), the best block, and
+--    the node says of its own ('checkCoins').
+-- 6. __The manifest__, which makes the files a folder: the end block, and
 --    the first block file that the follower watches.
 --
 -- The import indexes an output of the genesis block that pays an address;
@@ -66,7 +63,7 @@
 -- genesis block paid an address would stop the bootstrap at once, rather
 -- than give a database that differs from the import's.
 --
--- = The memory of the build of a sediment folder
+-- = The memory of the build
 --
 -- Every phase plans within a budget @M@: the memory that the machine
 -- gives, and at most 1 GiB and 320 MiB for each processor
@@ -124,15 +121,11 @@ module Haskoin.Store.Bootstrap
     Settings (..),
     Bootstrapped (..),
     BootstrapFailed (..),
-    bootstrap,
+    bootstrapFolder,
 
     -- * The build itself
     Build (..),
-    build,
-
-    -- * Into a sediment folder
     Folder (..),
-    bootstrapFolder,
     buildFolder,
 
     -- * Memory
@@ -142,7 +135,7 @@ where
 
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, unless, when)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
@@ -155,10 +148,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
-import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
-import Database.RocksDB (columnFamilies, ingestFilesCF)
-import Database.RocksDB.Query (insertOp, writeBatch)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -174,37 +164,28 @@ import Haskoin
   )
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcConfig, call, getBlockHash, getBlockchainInfo)
 import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader)
-import Haskoin.Store.Bootstrap.Blocks (BlockArrays (..), blockArrays, blockTables)
+import Haskoin.Store.Bootstrap.Blocks (BlockArrays (..), blockArrays)
 import Haskoin.Store.Bootstrap.Coins
   ( Extracted (..),
     bucketsFor,
     coinRecordsOf,
-    coinTables,
     coinTaskBytes,
     extractAtOnce,
     extractCoins,
-    isBip30Unspendable,
-    loadAtOnce,
   )
 import Haskoin.Store.Bootstrap.KeyBuckets (drainKeyBuckets, keyBucketsFor, newKeyBuckets)
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows
   ( addressBucketsFor,
     addressRecordsOf,
-    addressTablesOf,
     bytesPerFunding,
     spreadFile,
-    txTables,
   )
+import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
-import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, addressRecordSize, familyTable, spenderTable)
-import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps, tokenRecords)
-import Haskoin.Store.Data (BlockRef (..))
+import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenRecords)
+import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Database.Records (txNumber32)
-import Haskoin.Store.Database.Rocks.BlockIndex (leftForGoodOps, settleBlockMode)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
-import Haskoin.Store.Database.Rocks.TxSlots (slotsFile)
-import Haskoin.Store.Database.Rocks.Version (checkVersion)
 import Haskoin.Store.Database.Schema
   ( addressesKeySize,
     addressesName,
@@ -221,7 +202,7 @@ import Haskoin.Store.Database.Schema
     versionTag,
   )
 import Haskoin.Store.Database.Schema qualified as Schema
-import Haskoin.Store.Database.Types (BestKey (..), BlockMode (..))
+import Haskoin.Store.Database.Types (BlockMode (..))
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
@@ -235,20 +216,18 @@ import Haskoin.Store.NodeFiles.ChainMap
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
-import Haskoin.Store.Settled.Build.Scan (Scanned (..), planOf, scanToFiles)
+import Haskoin.Store.Settled.Build.Scan (Scanned (..), scanToFiles)
 import Haskoin.Store.Settled.Build.Scan qualified as Scan
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
-    RecordKind (..),
     ScanFolders (..),
     ScanSettings (..),
-    bucketFile,
     factsFile,
     feesFile,
     fundingsFile,
     txsFile,
   )
-import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..), reservedFiles)
+import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, spendersFile, unspentFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
@@ -269,12 +248,10 @@ data Settings (n :: Net) = Settings
     -- | the node's RPC: its best block, the flush of its files, and its
     -- coins
     rpc :: !RpcConfig,
-    -- | the folder of the database, which must be empty
+    -- | the folder of the database, which has no manifest
     dbDir :: !FilePath,
     -- | the folder of the temporary files, deleted at the end
     buildDir :: !FilePath,
-    -- | the options of the database, as the store opens it
-    cached :: !Bool,
     processors :: !Int,
     logger :: !Logger
   }
@@ -297,37 +274,6 @@ instance Exception BootstrapFailed
 failed :: String -> IO a
 failed = throwIO . BootstrapFailed . T.pack
 
--- | Builds the database of a store from the files of its node, up to its
--- best block, after the node flushed its files, with half the memory that
--- the system has available. The action is told each step. At its end it
--- gives back to the system the memory that @malloc@ holds free
--- ('giveBackFreeMemory'), so that the store does not keep it as long as it
--- serves. Throws t'BootstrapFailed'.
-bootstrap :: (KnownNetwork n) => Settings n -> (Text -> IO ()) -> IO Bootstrapped
-bootstrap s tell = do
-  height <- (.blocks) <$> (call s.rpc getBlockchainInfo >>= either (failed . ("getblockchaininfo: " <>) . show) pure)
-  when (height == 0) $ failed "the node's chain has the genesis block alone, and gives a bootstrap nothing to build"
-  hash <- call s.rpc (getBlockHash height) >>= either (failed . ("getblockhash: " <>) . show) pure
-  nodeFlush s.rpc >>= either (failed . ("the node did not flush its files: " <>)) pure
-  machine <- readMachine s.processors Nothing
-  build
-    Build
-      { net = s.net,
-        shared = s.shared,
-        end = hash,
-        dbDir = s.dbDir,
-        buildDir = s.buildDir,
-        cached = s.cached,
-        spanBits = productionSpanBits,
-        processors = machine.processors,
-        memory = machine.memory,
-        checkCoins = \h at ours -> (>>= agreesWithNode h ours) <$> nodeCoinsOf s.rpc at,
-        tell
-      }
-    -- The build has let go of its tables and its files: what malloc holds
-    -- free goes back to the system before the store follows its node
-    <* giveBackFreeMemory
-
 -- | What the build is given: what the bootstrap gives it, or a test that
 -- has no node.
 data Build (n :: Net) = Build
@@ -337,10 +283,9 @@ data Build (n :: Net) = Build
     end :: !BlockHash,
     dbDir :: !FilePath,
     buildDir :: !FilePath,
-    cached :: !Bool,
     -- | the bits of a number that a row of a history leaves out
-    -- ('Haskoin.Store.Database.Rocks.Reader.spanBits'): those of the store that
-    -- opens the database
+    -- ("Haskoin.Store.Database.Schema"): those of the store that opens the
+    -- folder
     spanBits :: !Int,
     processors :: !Int,
     -- | the memory, in bytes, that the build may hold
@@ -351,21 +296,12 @@ data Build (n :: Net) = Build
     tell :: !(Text -> IO ())
   }
 
--- | Builds the database, as the head of the module says, with the node's
--- folder open for the time of the build.
-build :: (KnownNetwork n) => Build n -> IO Bootstrapped
-build b = bracket open closeBlockReader (buildWith b)
-  where
-    open = openNodeReader b.net b.shared.blocks >>= either (failed . displayException) pure
-
--- | What the scan and the join of a build give the tables.
+-- | What the scan and the join of a build give the files of the folder.
 data Front (n :: Net) = Front
   { -- | the tasks that hold a bucket or a block file each, at once
     atOnce :: !Int,
     cores :: !Int,
     memory :: !Int,
-    -- | the buckets of the addresses
-    keyBuckets :: !Int,
     marker :: !Marker,
     top :: !BlockHeight,
     blocks :: !Blocks,
@@ -396,7 +332,6 @@ scanFront b node = do
   b.tell "mapping the node's files"
   survey <- surveyFolder (2 * cores) node >>= either (failed . describeSurveyError) pure
   chainMap <- either (failed . describeMapError) pure (chainTo b.end survey.tree survey.pairing)
-  let plan = planOf settings chainMap
   b.tell "scanning the blocks"
   scanned <-
     scanToFiles settings node chainMap survey.pairing.doubts (\_ -> pure ())
@@ -413,7 +348,6 @@ scanFront b node = do
       { atOnce,
         cores,
         memory = machine.memory,
-        keyBuckets = plan.keyBuckets,
         marker,
         top,
         blocks,
@@ -424,112 +358,17 @@ scanFront b node = do
       }
   where
     -- The import writes an output of the genesis block that has an
-    -- address under its address ('Haskoin.Store.Database.Rocks.Logic.addChainTx'), and
+    -- address under its address ("Haskoin.Store.Database.Step"), and
     -- the coins leave out the genesis block, which no node counts. No
     -- network has one: their genesis blocks pay to a public key.
     genesisPaysAddress =
       or [isRight (scriptToAddressBS @n o.script) | tx <- (genesisBlock @n).txs, o <- tx.outputs]
 
--- | The work of @build@, once the node's folder is open.
-buildWith :: forall n. (KnownNetwork n) => Build n -> BlockReader n -> IO Bootstrapped
-buildWith b node = do
-  Front {atOnce, cores, memory, keyBuckets, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
-  b.tell "writing the transactions"
-  txFiles <-
-    txTables atOnce (options "tx") tables [bucketFile folders Txs n | n <- [0 .. VU.length marker.txCounts - 1]]
-  b.tell "writing the history and the balance of each address"
-  addressBuckets <- spreadAddresses b atOnce keyBuckets chain firstOutputs firstTxs
-  (addrTxFiles, balanceFiles) <-
-    addressTablesOf
-      atOnce
-      (options "addr-tx", options "balance")
-      (feesFile folders)
-      firstTxs
-      b.spanBits
-      tables
-      addressBuckets
-  b.tell "writing the spender of each output"
-  spenderFiles <- spenders atOnce marker firstOutputs firstTxs
-  b.tell "reading the coins"
-  bits <- B.readFile (unspentFile folders)
-  let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
-  found <- extractCoins atOnce (2 * atOnce) node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
-  b.tell "checking the coins with the node"
-  b.checkCoins top endHash (found.coins, found.amount) >>= either failed pure
-  b.tell "writing the coins and the unspent outputs of each address"
-  (coins, unspentFiles, addrOutFiles) <-
-    coinTables
-      (loadAtOnce cores memory)
-      b.net
-      (options "unspent", options "addr-out")
-      b.buildDir
-      (buckets, keyBuckets)
-      (\_ _ -> pure ())
-  unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
-  b.tell "writing the blocks"
-  blockFiles <-
-    createDirectoryIfMissing True b.dbDir
-      >> blockTables b.net options tables (slotsFile b.dbDir) chain (map (factsFile folders) (fileNumbers chain))
-  b.tell "loading the tables into the database"
-  let files =
-        [("tx", f) | f <- txFiles]
-          <> [("addr-tx", f) | f <- addrTxFiles]
-          <> [("balance", f) | f <- balanceFiles]
-          <> [("spender", f) | f <- spenderFiles]
-          <> [("unspent", f) | f <- unspentFiles]
-          <> [("addr-out", f) | f <- addrOutFiles]
-          <> blockFiles
-  withLayeredReader b.net 20 b.dbDir Nothing Nothing $ \db -> do
-    checkVersion (const (pure ())) db
-    settleBlockMode (const (pure ())) db (SharedFilesMode b.shared.blocks b.shared.index)
-    let families = zip (map T.unpack db.familyNames) (columnFamilies db.db)
-    unless (all ((`elem` map fst families) . fst) files) $ failed "a table file has no column family"
-    forM_ families $ \(name, cf) -> do
-      let these = [f | (n, f) <- files, n == name]
-      unless (null these) (ingestFilesCF db.db cf True these)
-    tokens <- chainTokens atOnce node blocks top bits
-    mapM_ (writeBatch db.db) (chunksOf 20000 (tokenOps db.db tokens))
-    writeBatch db.db [insertOp BestKey endHash, leftForGoodOps (leftForGood chain)]
-  removePathForcibly b.buildDir
-  pure Bootstrapped {height = top, hash = endHash, coins}
-  where
-    folders = foldersOf b
-    tables = tablesOf b
-    options :: String -> TableOptions
-    options name = maybe (error ("no column family " <> name)) id (familyTable b.cached name)
-    -- The spenders of each range of heights of the scan, from the part of
-    -- the range in the file of spenders and the places of its
-    -- transactions.
-    spenders atOnce marker firstOutputs firstTxs = do
-      let starts = VU.toList marker.heightRanges
-          ranges = zip starts (drop 1 starts <> [marker.tipHeight + 1])
-      fmap concat . pooled atOnce (zip [0 :: Int ..] ranges) $ \(n, (low, high)) -> do
-        let slice v =
-              VS.map (subtract (v VS.! fromIntegral low)) $
-                VS.slice (fromIntegral low) (fromIntegral (high - low) + 1) v
-            outputs = slice firstOutputs
-            txs = slice firstTxs
-            path = tables </> printf "spender-%05d.sst" n
-            outputCount = fromIntegral (VS.last outputs)
-            txCount = fromIntegral (VS.last txs)
-        rows <-
-          withFd (spendersFile folders) ReadOnly $ \fd -> withMemory (8 * outputCount) $ \part ->
-            withFd (txsFile folders) ReadOnly $ \tfd -> withMemory (8 * txCount) $ \places -> do
-              readAt
-                (spendersFile folders)
-                fd
-                (8 * fromIntegral (firstOutputs VS.! fromIntegral low))
-                part
-                (8 * outputCount)
-              readAt (txsFile folders) tfd (8 * fromIntegral (firstTxs VS.! fromIntegral low)) places (8 * txCount)
-              spenderTable (options "spender") path part low txs outputs places firstTxs
-        pure [path | rows > 0]
-
 -- | The folders of the scan of a build.
 foldersOf :: Build n -> ScanFolders
 foldersOf b = ScanFolders {index = b.buildDir, build = b.buildDir </> "steps"}
 
--- | The folder of the tables and buckets of a build.
+-- | The folder of the buckets of a build.
 tablesOf :: Build n -> FilePath
 tablesOf b = b.buildDir </> "tables"
 
@@ -555,14 +394,6 @@ spreadAddresses :: Build n -> Int -> Int -> V.Vector ChainBlock -> VS.Vector Wor
 spreadAddresses b atOnce count chain firstOutputs firstTxs = do
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
-      -- the earlier of two coinbases with one id, which the later one
-      -- replaced
-      dropped =
-        B.concat
-          [ B.drop 1 (encode (BlockRef c.block.height 0))
-          | c :: ChainBlock <- toList chain,
-            isBip30Unspendable c.block.height c.block.hash
-          ]
   -- the handles are closed on every exit, an exception too
   opened <- newIORef []
   let open p = do
@@ -587,17 +418,12 @@ spreadAddresses b atOnce count chain firstOutputs firstTxs = do
                       partOutputs = fromIntegral outputs,
                       firstOutputs,
                       firstTxs,
-                      dropped,
                       buckets = fromIntegral count
                     }
             spreadFile it handles (fundingsFile folders file)
       )
       `finally` closeAll
   pure paths
-
--------------------------------------------------------------------------------
--- Into a sediment folder
--------------------------------------------------------------------------------
 
 -- | What the build of a sediment folder takes beyond a t'Build', whose
 -- @dbDir@ is the folder.
@@ -607,10 +433,15 @@ data Folder = Folder
     keep :: !Int
   }
 
--- | Like 'bootstrap', into a sediment folder (@dbDir@, which has no
--- manifest), up to 100 blocks below the node's best block, so that the
--- follower takes the last ones as steps that it can take back. The
--- address keys use the seed of the folder's manifest ('seedOf').
+-- | Builds the folder of a store from the files of its node, up to 100
+-- blocks below the node's best block, so that the follower takes the last
+-- ones as steps that it can take back, after the node flushed its files.
+-- It plans with a part of the memory that the system has available
+-- ('folderMemory'). The action is told each step. At its end it gives back
+-- to the system the memory that @malloc@ holds free ('giveBackFreeMemory'),
+-- so that the store does not keep it as long as it serves. The address
+-- keys use the seed of the folder's manifest ('seedOf'). Throws
+-- t'BootstrapFailed'.
 bootstrapFolder :: (KnownNetwork n) => Int -> Settings n -> (Text -> IO ()) -> IO Bootstrapped
 bootstrapFolder keep s tell = do
   best <- (.blocks) <$> (call s.rpc getBlockchainInfo >>= either (failed . ("getblockchaininfo: " <>) . show) pure)
@@ -626,7 +457,6 @@ bootstrapFolder keep s tell = do
         end = hash,
         dbDir = s.dbDir,
         buildDir = s.buildDir,
-        cached = s.cached,
         spanBits = productionSpanBits,
         processors = machine.processors,
         memory = folderMemory machine,
@@ -796,9 +626,3 @@ agreesWithNode h ours theirs
           ]
   where
     shown (count, amount) = show count <> " coins of " <> show amount <> " satoshis"
-
--- | A list in pieces of so many.
-chunksOf :: Int -> [a] -> [[a]]
-chunksOf n xs = case splitAt n xs of
-  ([], _) -> []
-  (some, rest) -> some : chunksOf n rest

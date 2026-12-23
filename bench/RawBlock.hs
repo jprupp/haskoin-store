@@ -24,7 +24,6 @@
 -- a directory on the disk of a store to time the import on that disk.
 module RawBlock (rawBlockBench) where
 
-import BenchStore (quiet)
 import Control.Monad (forM, unless, void)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (lazyByteString, toLazyByteString)

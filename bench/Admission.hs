@@ -19,7 +19,7 @@
 --   once, 32,000 reads a second, like the disk of a production store; each
 --   is followed by 50 µs of computing. A read waits for its turn at the
 --   disk in Haskell, and then in a safe foreign call (@usleep@), which gives
---   the capability back, as a read of RocksDB does.
+--   the capability back, as a read of the database does.
 --
 -- * @switch@: @disk@ for the first half of the run, then @cpu@.
 --

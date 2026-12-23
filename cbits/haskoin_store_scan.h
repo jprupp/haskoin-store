@@ -266,9 +266,10 @@ struct haskoin_store_scan_block {
  * bytes, with its most significant byte first, and each record starts
  * with what it is sorted by. The chain has billions of these records: a
  * later pass that only turned their bytes would be waste. The router
- * kernel (haskoin_store_route.h) puts the records of an array in
- * buckets by the number that their first 4 bytes are: the height of a
- * spend record, and the route of an address record.
+ * kernel (haskoin_store_route.h) puts the spend records of an array in
+ * buckets by the number that their first 4 bytes are, the height. An
+ * address record starts with its route, which keeps the order of the
+ * addresses.
  */
 
 /* Bytes of the start of an id that a record keeps. */
@@ -338,15 +339,15 @@ int haskoin_store_scan_compact_address(
 
 /*
  * The route of a compact address on a network with these kinds: a number
- * of 32 bits that names the bucket of its record, through
- * haskoin_store_route_even.
+ * of 32 bits at the start of its record, which cuts the addresses into
+ * ranges.
  *
  * It must keep the order of the addresses: when the bytes of one compact
  * address are below those of another, its route is not above the other
- * one's. The buckets in their order then hold the addresses in their
- * order, and the sorted buckets one after the other are the sorted
+ * one's. Ranges of routes in their order then hold the addresses in their
+ * order, and the sorted ranges one after the other are the sorted
  * records. And it must spread the records evenly enough over the 2^32
- * numbers that buckets of the same width hold about as much.
+ * numbers that ranges of the same width hold about as much.
  *
  * The first bytes of a compact address keep the order, and spread
  * badly: the tag is one of six values, and most addresses have one or
@@ -377,7 +378,7 @@ int haskoin_store_scan_compact_address(
  * The table of Bitcoin is for a network with
  * HASKOIN_STORE_SCAN_WITNESS, and the table of Bitcoin Cash for any
  * other. The shares are in round figures: a share that is wrong makes
- * buckets of unequal sizes, and nothing worse.
+ * ranges of unequal sizes, and nothing worse.
  */
 uint32_t haskoin_store_scan_address_route(
     const uint8_t compact[HASKOIN_STORE_SCAN_COMPACT_ADDRESS], uint32_t kinds);

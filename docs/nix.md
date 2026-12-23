@@ -250,8 +250,7 @@ the versions of the programs of the tests in the flake and in `release` of `test
    (`stack ls dependencies`, with the lock file read only); one that
    Stack does not build at all, such as network-run, is a note;
 3. each Hackage extra-dep of `stack.yaml`, against what Nix builds:
-   `flake.nix`'s version, or nixpkgs' own when `flake.nix` names none
-   (hashtables 1.4.2, which nixpkgs has);
+   `flake.nix`'s version, or nixpkgs' own when `flake.nix` names none;
 4. each revision of Hackage that `flake.nix` applies, against the hash
    of the `.cabal` in `stack.yaml.lock`;
 5. the versions of the flake's `test-programs` (Bitcoin Core, Bitcoin

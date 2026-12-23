@@ -5,7 +5,6 @@
 -- and on the arguments that it must refuse.
 module Haskoin.Store.Settled.Kernel.RouteSpec (spec) where
 
-import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
@@ -18,104 +17,75 @@ import Foreign.Ptr (castPtr)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.Kernel.Route
 import System.IO.Unsafe (unsafePerformIO)
-import Test.Hspec hiding (Selector)
+import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, choose, chooseInt, elements, forAll, frequency, ioProperty, vectorOf, (===))
 
 spec :: Spec
 spec = do
-  describe "routeRecords by ranges of the same width" $ do
-    it "cuts the numbers into 4 quarters: 40000000 starts the second, 80000000 the third and c0000000 the fourth" $
-      routeRecords
-        Even
-        4
-        64
-        4
-        ( foldMap
-            hex
-            ["00000000", "c0000000", "3fffffff", "40000000", "ffffffff", "7fffffff", "80000000", "bfffffff"]
-        )
-        `shouldBe` Right
-          [ foldMap hex ["00000000", "3fffffff"],
-            foldMap hex ["40000000", "7fffffff"],
-            foldMap hex ["80000000", "bfffffff"],
-            foldMap hex ["c0000000", "ffffffff"]
-          ]
-    it
-      "cuts the numbers into 3 thirds, which no bits of the number name: 55555556 starts the second and \
-      \aaaaaaab the third"
-      $
-      -- 3 × 0x55555555 = 0xffffffff, below 2^32. 3 × 0xaaaaaaaa =
-      -- 0x1fffffffe, below 2 × 2^32.
-      routeRecords Even 3 64 4 (foldMap hex ["aaaaaaab", "55555556", "55555555", "aaaaaaaa"])
-        `shouldBe` Right [hex "55555555", foldMap hex ["55555556", "aaaaaaaa"], hex "aaaaaaab"]
-    it
-      "reads the number from the first 4 bytes of a record, most significant byte first, and copies the whole \
-      \record"
-      $
-      -- 2 buckets: 80 in the first byte is the second half, and 80 in
-      -- the fourth byte is not
-      routeRecords Even 2 64 6 (foldMap hex ["80000000aaaa", "00000080bbbb", "ffffffffcccc"])
-        `shouldBe` Right [hex "00000080bbbb", foldMap hex ["80000000aaaa", "ffffffffcccc"]]
-    it "keeps the records of a bucket in the order of the array" $
-      routeRecords Even 1 64 5 (foldMap hex ["0900000001", "0100000002", "0500000003"])
-        `shouldBe` Right [foldMap hex ["0900000001", "0100000002", "0500000003"]]
-    it "gives an empty bucket for a range that no record is in" $
-      routeRecords Even 3 64 4 (hex "ffffffff") `shouldBe` Right ["", "", hex "ffffffff"]
-    it "gives empty buckets for no record" $
-      routeRecords Even 2 64 4 "" `shouldBe` Right ["", ""]
-    it "gives the same buckets with buffers of one record, which are written out at each record" $
-      routeRecords Even 2 4 4 (foldMap hex ["90000000", "10000000", "a0000000", "20000000", "b0000000"])
-        `shouldBe` Right [foldMap hex ["10000000", "20000000"], foldMap hex ["90000000", "a0000000", "b0000000"]]
-
   describe "routeRecords by a table" $ do
     it "puts each record in the bucket that the table gives its number" $
       -- Numbers 0, 1 and 2 go to buckets 2, 0 and 1
       routeRecords
-        (Table (VS.fromList [2, 0, 1]))
+        (VS.fromList [2, 0, 1])
         3
         64
         5
         (foldMap hex ["00000000aa", "00000001bb", "00000002cc", "00000001dd"])
         `shouldBe` Right [foldMap hex ["00000001bb", "00000001dd"], hex "00000002cc", hex "00000000aa"]
+    it
+      "reads the number from the first 4 bytes of a record, most significant byte first, and copies the whole \
+      \record"
+      $
+      -- 128 is 80 in the fourth byte, and 258 is 01 in the third and 02 in
+      -- the fourth
+      routeRecords
+        (VS.generate 259 (\n -> if n == 128 then 1 else if n == 258 then 2 else 0))
+        3
+        64
+        6
+        (foldMap hex ["00000102aaaa", "00000080bbbb", "00000000cccc"])
+        `shouldBe` Right [hex "00000000cccc", hex "00000080bbbb", hex "00000102aaaa"]
+    it "keeps the records of a bucket in the order of the array" $
+      routeRecords (VS.replicate 10 0) 1 64 5 (foldMap hex ["0000000901", "0000000102", "0000000503"])
+        `shouldBe` Right [foldMap hex ["0000000901", "0000000102", "0000000503"]]
+    it "gives an empty bucket for a bucket that no record names" $
+      routeRecords (VS.fromList [2]) 3 64 4 (hex "00000000") `shouldBe` Right ["", "", hex "00000000"]
+    it "gives empty buckets for no record" $
+      routeRecords (VS.fromList [0]) 2 64 4 "" `shouldBe` Right ["", ""]
+    it "gives the same buckets with buffers of one record, which are written out at each record" $
+      routeRecords
+        (VS.fromList [0, 0, 1, 1, 1])
+        2
+        4
+        4
+        (foldMap hex ["00000002", "00000000", "00000003", "00000001", "00000004"])
+        `shouldBe` Right [foldMap hex ["00000000", "00000001"], foldMap hex ["00000002", "00000003", "00000004"]]
     it "stops at the third record, whose number 3 is past the end of a table of 3 numbers" $
       routeRecords
-        (Table (VS.fromList [0, 0, 0]))
+        (VS.fromList [0, 0, 0])
         1
         64
         4
         (foldMap hex ["00000000", "00000002", "00000003", "00000001"])
         `shouldBe` Left (NoBucket 2)
     it "stops at the second record, whose number has bucket 2 in the table, when there are 2 buckets" $
-      routeRecords (Table (VS.fromList [1, 2])) 2 64 4 (foldMap hex ["00000000", "00000001"])
+      routeRecords (VS.fromList [1, 2]) 2 64 4 (foldMap hex ["00000000", "00000001"])
         `shouldBe` Left (NoBucket 1)
     it "stops at the first record when the table is empty" $
-      routeRecords (Table VS.empty) 2 64 4 (hex "00000000") `shouldBe` Left (NoBucket 0)
+      routeRecords VS.empty 2 64 4 (hex "00000000") `shouldBe` Left (NoBucket 0)
 
   describe "routeRecords refuses" $ do
     it "records of 3 bytes, shorter than their number" $
-      routeRecords Even 2 64 3 (hex "000000") `shouldBe` Left BadLayout
+      routeRecords (VS.fromList [0, 1]) 2 64 3 (hex "000000") `shouldBe` Left BadLayout
     it "buffers of 5 bytes for records of 6" $
-      routeRecords Even 2 5 6 (hex "000000000000") `shouldBe` Left BadLayout
+      routeRecords (VS.fromList [0, 1]) 2 5 6 (hex "000000000000") `shouldBe` Left BadLayout
     it "9 bytes of records of 4 bytes" $
-      routeRecords Even 2 64 4 (BS.replicate 9 0) `shouldBe` Left BadLayout
+      routeRecords (VS.fromList [0, 1]) 2 64 4 (BS.replicate 9 0) `shouldBe` Left BadLayout
     it "a record size of 0" $
-      routeRecords Even 2 64 0 "" `shouldBe` Left BadLayout
-
-  describe "bucketOf" $ do
-    it "gives the half of a number among 2 buckets" $
-      map (bucketOf Even 2) [0, 0x7fffffff, 0x80000000, 0xffffffff] `shouldBe` [Just 0, Just 0, Just 1, Just 1]
-    it "gives bucket 299 of 300 to the largest number, and bucket 150 to 2^31" $
-      -- 2^31 × 300 / 2^32 = 150
-      map (bucketOf Even 300) [0xffffffff, 0x80000000] `shouldBe` [Just 299, Just 150]
-    it "gives the bucket of the table, and none past its end or for a bucket that does not exist" $
-      map (bucketOf (Table (VS.fromList [1, 0, 5])) 2) [0, 1, 2, 3] `shouldBe` [Just 1, Just 0, Nothing, Nothing]
+      routeRecords (VS.fromList [0, 1]) 2 64 0 "" `shouldBe` Left BadLayout
 
   describe "on records of every shape of 'routingGrid'" $ do
-    it
-      "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
-      \divided by 2^32, is its rank"
-      $ [c | c <- routingGrid, uncurry (/=) (byRanges c)] `shouldBe` []
     it "routeRecords by a table gives each bucket the records whose number the table sends there" $
       [c | c <- routingGrid, uncurry (/=) (byTable c)] `shouldBe` []
     it
@@ -124,10 +94,6 @@ spec = do
       $ mapM_ (\c -> fullBuffers c >>= \(got, wanted) -> (c, got) `shouldBe` (c, wanted)) routingGrid
 
   describe "on generated records" $ do
-    prop
-      "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
-      \divided by 2^32, is its rank"
-      $ forAll routing (uncurry (===) . byRanges)
     prop "routeRecords by a table gives each bucket the records whose number the table sends there" $
       forAll routing (uncurry (===) . byTable)
     prop
@@ -135,33 +101,27 @@ spec = do
       \to drain"
       $ forAll routing (ioProperty . fmap (uncurry (===)) . fullBuffers)
 
--- | What 'routeRecords' by ranges gives, and the plain partition.
-byRanges :: (Int, Int, Int, [ByteString]) -> (Either RouteError [ByteString], Either RouteError [ByteString])
-byRanges (count, capacity, size, records) =
-  ( routeRecords Even count capacity size (BS.concat records),
-    Right
-      [ BS.concat
-          [ record
-          | record <- records,
-            (toInteger (numberOf record) * toInteger count) `div` 2 ^ (32 :: Int) == toInteger bucket
-          ]
-      | bucket <- [0 .. count - 1]
-      ]
-  )
-
 -- | What 'routeRecords' by a table gives, and the plain partition: number
 -- N goes to bucket N modulo the count, in a table of 50.
 byTable :: (Int, Int, Int, [ByteString]) -> (Either RouteError [ByteString], Either RouteError [ByteString])
 byTable (count, capacity, size, records) =
-  ( routeRecords (Table table) count capacity size (BS.concat numbered),
+  ( routeRecords (tableOf count) count capacity size (BS.concat numbered),
     Right
       [ BS.concat [record | record <- numbered, fromIntegral (BS.index record 3) `mod` count == bucket]
       | bucket <- [0 .. count - 1]
       ]
   )
   where
-    table = VS.fromList [fromIntegral (n `mod` count) | n <- [0 .. 49 :: Int]]
-    numbered = [BS.pack [0, 0, 0, fromIntegral (numberOf record `mod` 50)] <> BS.drop 4 record | record <- records]
+    numbered = map inTable records
+
+-- | The table that sends number N to bucket N modulo this count, for the
+-- numbers below 50.
+tableOf :: Int -> VS.Vector Word32
+tableOf count = VS.fromList [fromIntegral (n `mod` count) | n <- [0 .. 49 :: Int]]
+
+-- | The record with its number modulo 50, which 'tableOf' has.
+inTable :: ByteString -> ByteString
+inTable record = BS.pack [0, 0, 0, fromIntegral (numberOf record `mod` 50)] <> BS.drop 4 record
 
 -- | What 'route' and 'drain' give of the buffers: whether it routed, that
 -- every buffer given is a whole count of records that fit in a buffer, and
@@ -173,8 +133,8 @@ fullBuffers (count, capacity, size, records) = do
   given <- newIORef []
   let note _ _ bytes = modifyIORef' given (bytes :)
   routed <- withBuckets count capacity $ \buckets -> do
-    routed <- BS.useAsCStringLen (BS.concat records) $ \(bytes, _) ->
-      route Even buckets size (castPtr bytes) (length records) note
+    routed <- BS.useAsCStringLen (BS.concat (map inTable records)) $ \(bytes, _) ->
+      route (tableOf count) buckets size (castPtr bytes) (length records) note
     drain buckets note
     pure routed
   sizes <- readIORef given
@@ -231,18 +191,6 @@ routing = do
           (8, BS.pack <$> vectorOf 4 (choose (0, 255)))
         ]
 
--- | The bucket of a number among this count of buckets: what the kernel
--- computes for each record. 'Nothing' when a table has no bucket for the
--- number: the plain partition that the kernel must agree with.
-bucketOf :: Selector -> Int -> Word32 -> Maybe Int
-bucketOf selector count number = case selector of
-  -- The number times the count of buckets, divided by 2^32
-  Even | count > 0 -> Just (fromIntegral ((toInteger number * toInteger count) `shiftR` 32))
-  Even -> Nothing
-  Table table -> case table VS.!? fromIntegral number of
-    Just bucket | fromIntegral bucket < count -> Just (fromIntegral bucket)
-    _ -> Nothing
-
 -- | The records of an array, by bucket: for each of this count of
 -- buckets, the records whose number names it, in the order in which the
 -- array has them. The arguments are the count of buckets, the size of a
@@ -252,8 +200,8 @@ bucketOf selector count number = case selector of
 -- of the bootstrap does. The size of the buffers changes nothing in the
 -- result. Bytes that are not a
 -- whole count of records are a 'BadLayout'.
-routeRecords :: Selector -> Int -> Int -> Int -> ByteString -> Either RouteError [ByteString]
-routeRecords selector asked capacity recordSize records
+routeRecords :: VS.Vector Word32 -> Int -> Int -> Int -> ByteString -> Either RouteError [ByteString]
+routeRecords table asked capacity recordSize records
   | recordSize <= 0 || BS.length records `mod` recordSize /= 0 = Left BadLayout
   | otherwise = unsafePerformIO $ withBuckets asked capacity $ \buckets -> do
       -- The parts of each bucket, last first
@@ -262,7 +210,7 @@ routeRecords selector asked capacity recordSize records
             part <- BS.packCStringLen (castPtr bytes, size)
             modifyIORef' parts (IntMap.insertWith (<>) bucket [part])
       routed <- unsafeUseAsCStringLen records $ \(bytes, size) ->
-        route selector buckets recordSize (castPtr bytes) (size `div` recordSize) keep
+        route table buckets recordSize (castPtr bytes) (size `div` recordSize) keep
       drain buckets keep
       byBucket <- readIORef parts
       pure

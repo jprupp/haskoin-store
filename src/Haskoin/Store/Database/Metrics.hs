@@ -24,9 +24,7 @@ data DataMetrics = DataMetrics
     -- | balances read (@db.balances@)
     dataBalanceCount :: !StatCounter,
     -- | unspent outputs read (@db.unspents@)
-    dataUnspentCount :: !StatCounter,
-    -- | open iterators (@db.iterators@)
-    dataIters :: !StatGauge
+    dataUnspentCount :: !StatCounter
   }
 
 -- | Register the database metrics with a StatsD client. Samples are sent at a rate of one in ten.
@@ -37,7 +35,6 @@ createDataMetrics s = do
   dataTxCount <- newStatCounter s "db.txs" n
   dataBalanceCount <- newStatCounter s "db.balances" n
   dataUnspentCount <- newStatCounter s "db.unspents" n
-  dataIters <- newStatGauge s "db.iterators" 0
   return DataMetrics {..}
   where
     n = 10

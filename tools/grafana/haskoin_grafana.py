@@ -382,8 +382,8 @@ def build():
     b.add(graph("Import time of a block, by stage", "The mean time that a block took to import (store.block), "
                 "over the blocks of each bucket, and its stages: working out what the import needs (prepare), "
                 "reading ahead what the rules will read (prefetch, and of that the unspent outputs that the block "
-                "spends), the rules in memory (apply) and writing the batch to RocksDB (write). A slow prefetch "
-                "is the disk or RocksDB's cache; the other stages are mostly CPU. Every block is sent "
+                "spends), the rules in memory (apply) and writing the step to the database (write). A slow "
+                "prefetch is the disk; the other stages are mostly CPU. Every block is sent "
                 "(store.block_*).", "ms", query(mean(timer("store_block")), "Whole block"),
                 *[query(mean(timer("store_" + k)), label) for k, label in stages]), 6, 8)
     b.add(graph("Import of the latest block, by stage", "The same times of the latest block, kept until the next "
@@ -412,17 +412,7 @@ def build():
              ("unspents", "Unspent outputs")]
     b.add(graph("Database reads by kind", "Items read from the database a second, by what was read (db.*)."
                 + SCALED, "ops", *[query(rate(counter("db_" + k)), label) for k, label in reads], stack=True,
-                legend="table"), 12, 8)
-    b.add(graph("Open iterators", "Iterators open on RocksDB (db.iterators). The store sends each change as "
-                "+n or -n and Telegraf adds them up: a datagram lost, or a store started again with iterators "
-                "open, leaves this off until Telegraf starts again.", "none",
-                query(last(gauge("db_iterators")), "$tag_host"), decimals=0), 4, 8)
-    b.add(graph("Pending compaction", "Bytes that RocksDB has to compact, over every column family "
-                "(db.pending_compaction_bytes).", "bytes",
-                query(last(gauge("db_pending_compaction_bytes")), "$tag_host")), 4, 8)
-    b.add(states("Writes", "Writes to RocksDB: flowing, delayed or stopped (db.write_delayed). Delayed or stopped "
-                 "writes mean that compaction is not keeping up.", gauge("db_write_delayed"),
-                 {0: ("Flowing", "green"), 1: ("Delayed", "yellow"), 2: ("Stopped", "red")}), 4, 8)
+                legend="table"), 24, 8)
 
     # ---- Fleet cache
     b.start_row("Fleet cache of xpubs", collapsed=True)

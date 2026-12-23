@@ -17,7 +17,7 @@ jobs:
   stack:
     uses: jprupp/tools/.github/workflows/haskell-stack.yml@master
     with:
-      apt-packages: librocksdb-dev libsecp256k1-dev pkg-config zlib1g-dev
+      apt-packages: libsecp256k1-dev pkg-config zlib1g-dev
       docs-check: true
       line-length: 120
       test-timing: true

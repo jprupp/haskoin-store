@@ -7,18 +7,17 @@
 --
 -- The plan of step 2 of the first build, the scan that writes its
 -- records to files: how many files are scanned and read at once, how
--- many buckets the records go to, and how large the buffers are.
+-- many files the spend records go to, and how large the buffers are.
 --
 -- == The problem
 --
 -- The bootstrap runs on any Linux machine, from 4 cores and 8 GB of
 -- memory, so nothing here is a constant of one machine. Step 2 must fit
--- in the memory that it is given. And it decides, for the steps after
--- it, how large their inputs are: step 3 loads what one range of
--- heights needs, step 4 sorts one bucket of addresses in memory, and
--- step 5 one bucket of ids. A bucket that does not fit in the memory of
--- a later task cannot be made smaller once it is written. So the count
--- of buckets comes from the memory too, before the first block is read.
+-- in the memory that it is given. And it decides how large the inputs of
+-- step 3 are, which loads what one range of heights needs. A range that
+-- does not fit in the memory of its task cannot be made smaller once its
+-- file is written. So the count of the ranges comes from the memory too,
+-- before the first block is read.
 --
 -- == What is known, and what is estimated
 --
@@ -28,19 +27,19 @@
 -- known only after the scan. 'estimateRecords' takes them from the bytes
 -- of the blocks, with the ratios of the whole of mainnet.
 --
--- An estimate that is too high costs nothing but more buckets. An
--- estimate that is too low makes each bucket larger than planned, so
--- the plan gives a later task a bucket of half its share of the memory
--- (@margin@). The other half is for what the task builds from its
--- bucket, and for an estimate that is wrong: with the true counts at
--- twice the estimate, the bucket alone still fits. Past that, a later
--- step is slower and not wrong: the marker of step 2 gives it the true
--- size of every bucket, and it runs fewer tasks at once.
+-- An estimate that is too high costs nothing but more ranges. An
+-- estimate that is too low makes each range larger than planned, so the
+-- plan gives a task of step 3 a range of half its share of the memory
+-- (@margin@). The other half is for what the task builds from its range,
+-- and for an estimate that is wrong: with the true counts at twice the
+-- estimate, the range alone still fits. Past that, step 3 is slower and
+-- not wrong: the marker of step 2 gives it the true size of every range,
+-- and it runs fewer tasks at once.
 --
 -- == The memory of step 2
 --
 -- A file that is scanned holds its block file, its undo file, the arrays
--- of the scanner, and one buffer for each bucket. A file that is read
+-- of the scanner, and one buffer for each range. A file that is read
 -- ahead holds its two files. 'planScan' gives each processor a scan,
 -- then as many files read ahead as scans, then the largest buffers that
 -- fit, up to @largestBuffer@. With less memory it gives up the reads
@@ -56,16 +55,6 @@
 -- the files in memory is the bound: 'filesInMemory'. When it is the
 -- count of the scans, a file is read only when a scan has ended, which
 -- is the plan of a machine with little memory.
---
--- == What the plan cannot do
---
--- The buckets of addresses hold about the same count of addresses, and
--- not the same count of records: all the records of one address are in
--- one bucket. On mainnet some addresses have millions of outputs, and a
--- few buckets are many times the median one. More buckets do not make
--- such a bucket smaller. The marker of step 2 has the count of the
--- records of each file: step 4 must take its tasks from these, and not
--- from the plan.
 --
 -- Everything here is pure. "Haskoin.Store.Settled.Build.Scan" runs the plan.
 module Haskoin.Store.Settled.Build.ScanPlan
@@ -83,7 +72,6 @@ module Haskoin.Store.Settled.Build.ScanPlan
     planScan,
     reservedFiles,
     planMemory,
-    bucketFiles,
 
     -- * The ranges of heights
     heightRanges,
@@ -151,10 +139,7 @@ data Estimate = Estimate
   { -- | the outputs of the chain
     outputs :: !Int,
     -- | the spend records: the inputs that spend an output
-    spends :: !Int,
-    -- | The address records, one for each output that has an address.
-    -- The estimate is the one of the outputs: nearly all have one.
-    addresses :: !Int
+    spends :: !Int
   }
   deriving (Eq, Show)
 
@@ -163,7 +148,7 @@ data Estimate = Estimate
 --
 -- See the head of the module for what a wrong estimate costs.
 estimateRecords :: ChainSize -> Estimate
-estimateRecords size = Estimate {outputs, spends, addresses = outputs}
+estimateRecords size = Estimate {outputs, spends}
   where
     spends = perMillion 4600
     outputs = perMillion 5200
@@ -179,102 +164,76 @@ data Plan = Plan
     -- those that wait for a scan, and those that are scanned. At least
     -- 'scanners'.
     filesInMemory :: !Int,
-    -- | The buckets of the address records of the spread: ranges of the
-    -- same width of their route, in the order of the addresses
-    -- ("Haskoin.Store.Bootstrap.Rows"). The table files of the addresses
-    -- load one bucket.
-    keyBuckets :: !Int,
     -- | The ranges of heights of the spend records: the first height of
-    -- each, rising, from 0. Step 3 loads what one range needs.
+    -- each, rising, from 0. Each range has a file, which step 2 holds
+    -- open. Step 3 loads what one range needs.
     heightRanges :: !(VU.Vector BlockHeight),
-    -- | The buckets of the rows of the transactions, by the start of
-    -- their id: the table files of @tx@ load one bucket.
-    idBuckets :: !Int,
-    -- | bytes of the buffer of each bucket, for each scan
+    -- | bytes of the buffer of each range, for each scan
     bufferBytes :: !Int
   }
   deriving (Eq, Show)
 
--- | How much of the memory of a later task its bucket may take, by the
+-- | How much of the memory of a task of step 3 its range may take, by the
 -- estimate: one part in this many.
 margin :: Int
 margin = 2
 
--- | The fewest buckets that a plan has for each processor. A later step
--- runs one task for each processor, and each task takes the next bucket:
--- with few buckets for each, the last tasks run alone at the end.
+-- | The fewest ranges that a plan has for each processor. Step 3 runs
+-- one task for each processor, and each task takes the next range: with
+-- few ranges for each, the last tasks run alone at the end.
 tasksApart :: Int
 tasksApart = 8
 
--- | The smallest buffer of a bucket that a plan has, in bytes. Below it,
--- a write to a bucket file is a few blocks of the file system, and the
+-- | The smallest buffer of a range that a plan has, in bytes. Below it,
+-- a write to the file of a range is a few blocks of the file system, and the
 -- calls of the system cost more than the copies.
 smallestBuffer :: Int
 smallestBuffer = 16 * 1024
 
--- | The largest buffer of a bucket that a plan has, in bytes. Above it,
+-- | The largest buffer of a range that a plan has, in bytes. Above it,
 -- memory buys nothing: the writes are already as large as the system
 -- sends them to the drive.
 largestBuffer :: Int
 largestBuffer = 256 * 1024
 
--- | The bucket files of a plan, which step 2 holds open all at once: one
--- for each bucket of the transactions, and one for each range of
--- heights.
-bucketFiles :: Plan -> Int
-bucketFiles plan = plan.idBuckets + VU.length plan.heightRanges
-
 -- | The plan of step 2 for a machine and a chain, with the numbers of
 -- 'Haskoin.Store.Settled.Scan.Plan.firstTxNumbers' for the ranges of heights.
 --
--- The buckets come first, from what a later task may hold: the memory,
--- less what a later step holds once (a bit for each output, and 256
--- bytes for each block), shared by as many tasks as processors. One
--- part in @margin@ of that share is the size of:
+-- The ranges come first, from what a task of step 3 may hold: the memory,
+-- less what the step holds once (a bit for each output, and 256 bytes for
+-- each block), shared by as many tasks as processors. One part in
+-- @margin@ of that share is what a range of heights needs: 16 bytes for
+-- each transaction (its place and the start of its id), 8 for each output
+-- (its spender and its input) and 24 for each spend record.
 --
--- * a bucket of addresses of the spread: 68 bytes for each address
---   record;
--- * what a range of heights needs in step 3: 16 bytes for each
---   transaction (its place and the start of its id), 8 for each output
---   (its spender and its input) and 24 for each spend record;
--- * a bucket of transactions: 40 bytes for each transaction.
---
--- Each count is also at least @tasksApart@ times the processors, so that
--- the tasks of a later step, one for each processor, end at about the
--- same time. The bucket files of the scan, those of the transactions and
--- of the ranges, are open all at once, as those of the addresses are in
--- the spread, so their count is then cut down to what the process may
--- open, less 4 files for each processor and 64 for the rest of the
--- program. The files that are scanned and read at once and the buffers
--- then come from the memory: see the head of the module.
+-- The count is also at least @tasksApart@ times the processors, so that
+-- the tasks of step 3, one for each processor, end at about the same
+-- time. The files of the ranges are open all at once in step 2, so their
+-- count is then cut down to what the process may open, less 4 files for
+-- each processor and 64 for the rest of the program. The files that are
+-- scanned and read at once and the buffers then come from the memory: see
+-- the head of the module.
 planScan :: Machine -> ChainSize -> VU.Vector Int -> Plan
 planScan machine size firstTxs =
   Plan
     { scanners,
       readers = if filesInMemory > scanners then filesInMemory - scanners else scanners,
       filesInMemory,
-      keyBuckets,
       heightRanges = ranges,
-      idBuckets,
       bufferBytes = max smallestBuffer (min largestBuffer (spare `div` (scanners * files)))
     }
   where
     processors = max 1 machine.processors
     estimate = estimateRecords size
-    -- What one task of a later step may hold
+    -- What one task of step 3 may hold
     share = max 1 ((machine.memory - estimate.outputs `div` 8 - 256 * size.blocks) `div` processors)
-    bucketsFor bytes = max (tasksApart * processors) (ceilDiv (margin * bytes) share)
+    rangeBytes = 16 * size.transactions + 8 * estimate.outputs + 24 * estimate.spends
+    wanted = max (tasksApart * processors) (ceilDiv (margin * rangeBytes) share)
     -- Cut down to the files that may be open
-    allowed = max 3 (machine.openFiles - reservedFiles processors)
-    wantedIds = bucketsFor (40 * size.transactions)
-    wantedRanges = bucketsFor (16 * size.transactions + 8 * estimate.outputs + 24 * estimate.spends)
-    cut wanted
-      | wantedIds + wantedRanges <= allowed = wanted
-      | otherwise = max 1 (wanted * allowed `div` (wantedIds + wantedRanges))
-    keyBuckets = max 1 (min allowed (bucketsFor (68 * estimate.addresses)))
-    idBuckets = cut wantedIds
-    ranges = heightRanges (cut wantedRanges) firstTxs
-    files = idBuckets + VU.length ranges
+    allowed = max 1 (machine.openFiles - reservedFiles processors)
+    ranges = heightRanges (min allowed wanted) firstTxs
+    -- A chain of no block has no range
+    files = max 1 (VU.length ranges)
     -- The memory of so many scans with so many files in memory, with the
     -- smallest buffers
     needs scans held =
@@ -304,7 +263,7 @@ reservedFiles processors = 4 * processors + 64
 planMemory :: Plan -> ChainSize -> Int
 planMemory plan size =
   fixedMemory size
-    + plan.scanners * (size.largestScan + bucketFiles plan * plan.bufferBytes)
+    + plan.scanners * (size.largestScan + VU.length plan.heightRanges * plan.bufferBytes)
     + (plan.filesInMemory - plan.scanners) * size.largestFile
 
 -- | What step 2 holds once, in bytes: for each block, 52 bytes of totals
@@ -354,7 +313,7 @@ heightRanges wanted firstTxs
 -- | The range of each height of a chain of this count of blocks, for
 -- ranges that start at these heights: the table that routes a spend
 -- record by the height of the output that it spends
--- ('Haskoin.Store.Settled.Kernel.Route.Table').
+-- ('Haskoin.Store.Settled.Kernel.Route.route').
 rangeTable :: Int -> VU.Vector BlockHeight -> VS.Vector Word32
 rangeTable blocks starts = VS.fromListN (max 0 blocks) (go 0 0)
   where

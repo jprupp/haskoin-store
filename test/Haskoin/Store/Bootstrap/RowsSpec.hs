@@ -14,9 +14,10 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
+import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (drainKeyBuckets, newKeyBuckets)
 import Haskoin.Store.Bootstrap.Rows
-import Haskoin.Store.Bootstrap.Table (TableError (..), addressRecordSize)
+import Haskoin.Store.Bootstrap.Spread (addressRecordSize)
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
@@ -92,12 +93,12 @@ spec = describe "the records of the addresses" $ do
     length rows `shouldBe` 3
   it "refuse a place outside its block, an address of no script, a short file of the fees and a cut bucket" $ do
     let good = record (compact 2) (2, 0) 10 Nothing
-        refusal why (TableError _ given) = given == why
+        refusal why (FileError _ given) = given == why
     rowsOf 1 fees [[record (compact 2) (1, 3) 10 Nothing]] `shouldThrow` refusal "a place outside its block"
     rowsOf 1 fees [[record (compact 2) (2, 0) 10 (Just (5, 0))]] `shouldThrow` refusal "a place outside the chain"
     rowsOf 1 fees [["\9" <> B.drop 1 good]] `shouldThrow` refusal "an address record has a tag that no script has"
     rowsOf 1 (B.drop 1 fees) [[good]] `shouldThrow` refusal "a transaction has no fee in the file of the fees"
-    rowsOf 1 fees [[B.drop 1 good]] `shouldThrow` (const True :: TableError -> Bool)
+    rowsOf 1 fees [[B.drop 1 good]] `shouldThrow` (const True :: FileError -> Bool)
   it "are planned in buckets of a size, within the files that may be open, and in the memory of a bucket" $ do
     let size = addressBucketBytes
     [addressBucketsFor 100 0, addressBucketsFor 100 size, addressBucketsFor 100 (size + 1), addressBucketsFor 100 (1000 * size), addressBucketsFor 0 size]

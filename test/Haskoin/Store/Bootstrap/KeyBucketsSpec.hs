@@ -12,9 +12,9 @@ import Data.Map.Strict qualified as M
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
+import Haskoin.Store.Bootstrap.FileError (FileError)
 import Haskoin.Store.Bootstrap.KeyBuckets
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
-import Haskoin.Store.Bootstrap.Table (TableError)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (getFileSize)
@@ -70,11 +70,11 @@ spec = do
       [keyBucketsFor 100 0, keyBucketsFor 100 100, keyBucketsFor 100 101, keyBucketsFor 1 maxBound, keyBucketsFor 0 5]
         `shouldBe` [1, 1, 2, 65536, 5]
     it "refuse two records of one key, a key of another size, and a bucket that is cut" $ do
-      throwsTable . withBuckets 2 $ \kb -> do
+      throwsFile . withBuckets 2 $ \kb -> do
         withKeyWriter kb $ \put -> put (keyOf 1) "a" >> put (keyOf 1) "b"
         drained kb
-      throwsTable . withBuckets 2 $ \kb -> withKeyWriter kb $ \put -> put "short" "a"
-      forM_ [1, 13, 15] $ \size -> throwsTable . withBuckets 1 $ \kb -> do
+      throwsFile . withBuckets 2 $ \kb -> withKeyWriter kb $ \put -> put "short" "a"
+      forM_ [1, 13, 15] $ \size -> throwsFile . withBuckets 1 $ \kb -> do
         withKeyWriter kb $ \put -> put (keyOf 1) "ab"
         B.readFile (V.head kb.paths) >>= B.writeFile (V.head kb.paths) . B.take size
         drained kb
@@ -94,5 +94,5 @@ spec = do
                    ]
       placeNumber firsts 3 1 `shouldSatisfy` isLeft
   where
-    throwsTable :: IO a -> Expectation
-    throwsTable action = (action >> pure ()) `shouldThrow` (const True :: TableError -> Bool)
+    throwsFile :: IO a -> Expectation
+    throwsFile action = (action >> pure ()) `shouldThrow` (const True :: FileError -> Bool)

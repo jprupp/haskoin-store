@@ -283,7 +283,7 @@ The store sends each sample as it is taken, and no statistics of its own: the St
 works them out. Of the commonest, it sends one sample in ten, marked `@0.1` so that the server counts it ten
 times: the timings of the kinds of request, `web.server_errors`, `web.client_errors`, the reads of the database
 and the counters of the fleet's cache. The others are sent whole. A gauge is sent when it changes;
-`web.events_connected` and `db.iterators` as changes, `+1` and `-1`, which the server adds up.
+`web.events_connected` as changes, `+1` and `-1`, which the server adds up.
 
 The metrics of the web server:
 
@@ -295,7 +295,7 @@ The metrics of the web server:
 | `web.events_connected` | gauge | Clients connected to the stream of events |
 
 Counters of the items read from the database: `db.best_block`, `db.blocks`, `db.txs`, `db.balances` and
-`db.unspents`; gauge of the iterators open on the database: `db.iterators`.
+`db.unspents`.
 
 The metrics of the block store:
 

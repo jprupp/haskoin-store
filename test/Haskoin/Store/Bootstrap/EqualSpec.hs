@@ -1,35 +1,24 @@
--- | A database built by the bootstrap ("Haskoin.Store.Bootstrap") is the
--- database of a store that followed the same chain from the genesis
--- block, key for key and value for value, in every column family: on
--- made-up chains of block files, of Bitcoin and of Bitcoin Cash, with
--- coinbases and payments to every kind of script, outputs spent in their
--- own block and later, and addresses paid and spent many times. The
--- bootstrap ends at any block, the tip too, and the blocks after it are
--- imported one by one, as the follower does. Then a reorganisation of any
--- depth takes blocks back, those that the bootstrap wrote too, and takes
--- in a branch: the two databases are still the same, also for an amount
--- of tokens received that passes 2^64 - 1. The rows of the histories, with
--- the amounts of their entries, have spans of 8 numbers, so that a chain
--- crosses many spans and a block crosses spans. The tests against real
--- nodes are in "Haskoin.Store.StartSpec". A sediment folder built by the
--- bootstrap is, table for table, what the steps of the chain from the
--- genesis block give ("Haskoin.Store.Database.StepSpec"), at its end and
--- after the steps of the later blocks.
+-- | A sediment folder built by the bootstrap ("Haskoin.Store.Bootstrap") is,
+-- table for table, what the steps of the chain from the genesis block give
+-- ("Haskoin.Store.Database.StepSpec"), at its end and after the steps of the
+-- later blocks: on made-up chains of block files, of Bitcoin and of Bitcoin
+-- Cash, with coinbases and payments to every kind of script, outputs spent
+-- in their own block and later, and addresses paid and spent many times.
+-- The bootstrap ends at any block, the tip too. The rows of the histories,
+-- with the amounts of their entries, have spans of 8 numbers, so that a
+-- chain crosses many spans and a block crosses spans. The tests against
+-- real nodes are in "Haskoin.Store.StartSpec".
 module Haskoin.Store.Bootstrap.EqualSpec (spec, chainOf, ceilingChain) where
 
 import Control.Exception (bracket)
-import Control.Monad (foldM, forM, forM_, replicateM_, void)
+import Control.Monad (foldM, forM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.Int (Int64)
 import Data.List (sort)
 import Data.Map.Strict qualified as M
-import Data.Maybe (fromJust, listToMaybe)
-import Data.Text (Text)
-import Data.Text qualified as T
-import Data.Word (Word32, Word64)
-import Database.RocksDB (columnFamilies, iterEntry, iterFirst, iterNext, withIter, withIterCF)
+import Data.Maybe (fromJust)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
@@ -46,11 +35,8 @@ import Haskoin
     TxIn (..),
     TxOut (..),
     bchRegTest,
-    blockSubsidy,
     btcRegTest,
-    buildMerkleRoot,
     encodeTokenPrefix,
-    fasterBlocksHeight,
     finalSequence,
     genesisBlock,
     headerHash,
@@ -61,15 +47,10 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readUndoData)
-import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), build, buildFolder)
-import Haskoin.Store.Common (mainBlockTime)
-import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), buildFolder)
+import Haskoin.Store.Database.PlainChain (chainFrom, expectedSubsidies)
 import Haskoin.Store.Database.Records qualified as R
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest, revertBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Rocks.Writer (getBestBlock, runWriterReport)
 import Haskoin.Store.Database.Schema (addressesName, coinsName, idsName, spendersName, tokensName, txidsName, txsName)
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (StepInput (..), blockStep)
@@ -77,8 +58,6 @@ import Haskoin.Store.Database.StepSpec (Model (..), apply, emptyModel, locate, r
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Prepared (prepareBlock)
 import Sediment (ArraySpec (..), RunSpec (..), Schema (..))
@@ -92,43 +71,24 @@ import Test.Hspec
 import Test.QuickCheck
 
 -- | Each test is a group of its own, so that each runs in a process of its
--- own (@slow-specs@ of haskell-dev): each writes two databases at every case.
+-- own (@slow-specs@ of haskell-dev): each builds a folder at every case.
 spec :: Spec
 spec = do
-  equalOn btcRegTest
-  equalOn bchRegTest
   folderOn btcRegTest
   folderOn bchRegTest
   describe "The bootstrap across the switch of Bitcoin Cash to one-minute blocks" $ do
     it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
       -- the switch at the median time past of any block of the chain, or
-      -- after it; the branch of the reorganisation has blocks two hours
-      -- apart, and switches earlier than the chain that it replaces
+      -- after it
       property . forAll (chainOf bchRegTest) $ \blocks ->
         forAll (choose (0, length blocks + 2)) $ \k ->
-          forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
+          forAll (choose (1, length blocks)) $ \end ->
             let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
-             in ioProperty (sameDatabases (setFasterBlocksTime time bchRegTest) 7200 blocks end back)
-  describe "The bootstrap of a category whose tokens received pass 2^64 - 1" $
-    it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
-      once . ioProperty $
-        conjoin <$> sequence [sameDatabases bchRegTest 600 ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
+             in ioProperty (sameFolder (setFasterBlocksTime time bchRegTest) blocks end)
   describe "The bootstrap into a sediment folder of a category whose tokens received pass 2^64 - 1" $
     it "builds the folder of tokens that the steps give when the amount received passes 2^64 - 1" $
       once . ioProperty $
         conjoin <$> sequence [sameFolder bchRegTest ceilingChain end | end <- [1, 2, 4, 6, 7]]
-
--- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
--- tokens, goes from one address to another and back, and comes to the first
--- three times in all: its amount received stops at 2^64 - 1 in the sixth
--- block. Every coinbase pays an address.
-equalOn :: (KnownNetwork n) => Network n -> Spec
-equalOn net =
-  describe ("The bootstrap on " <> net.name) $
-    it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
-      property . forAll (chainOf net) $ \blocks ->
-        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
-          ioProperty (sameDatabases net 600 blocks end back)
 
 -- | The bootstrap into a sediment folder: what the steps of the chain from
 -- the genesis block give, table for table, at the end of the bootstrap,
@@ -153,24 +113,8 @@ sameFolder net txss end =
     writer <- newChainWriter net folder maxBlockFileSize
     let genesis = genesisBlock @n
     genesisPlaces <- writeChainBlock writer 0 genesis
-    (_, written) <-
-      foldM
-        ( \(parent, acc) txs -> do
-            let header =
-                  mineHeader $
-                    BlockHeader
-                      0x20000000
-                      (headerHash parent.header)
-                      (merkle txs)
-                      (parent.header.timestamp + 600)
-                      parent.header.bits
-                block = Block header txs
-                node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
-            places <- writeChainBlock writer node.height block
-            pure (node, acc <> [(block, node, places)])
-        )
-        (genesisNode net, [])
-        txss
+    written <- forM (chainFrom 600 (genesisNode net) txss) $ \(block, node) ->
+      (block,node,) <$> writeChainBlock writer node.height block
     createDirectory (dir </> "index")
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
@@ -195,7 +139,6 @@ sameFolder net txss end =
             end = headerHash endNode.header,
             dbDir = path,
             buildDir = dir </> "build",
-            cached = False,
             spanBits,
             processors = 2,
             memory = 256 * 1024 * 1024,
@@ -217,7 +160,6 @@ sameFolder net txss end =
         .&&. verdict "after the later blocks" (sameTables (sorted whole) (sorted builtLate))
         .&&. counterexample "a run of the folder is empty" (all (not . M.null) [M.findWithDefault M.empty name builtLate.runs | name <- filled])
   where
-    merkle txs = either error id (buildMerkleRoot (map txHash txs))
     spanBits = 3
     -- the payloads of a key of the index in one order: the steps give them
     -- in the order of the numbers, the folder in that of its tiers; and no
@@ -297,8 +239,10 @@ folderModel path schema = do
   S.close sediment
   pure model
 
--- | A chain of Bitcoin Cash that moves one category of tokens, whose
--- amount received passes 2^64 - 1, between two addresses.
+-- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
+-- tokens, goes from one address to another and back, and comes to the first
+-- three times in all: its amount received stops at 2^64 - 1 in the sixth
+-- block. Every coinbase pays an address.
 ceilingChain :: [[Tx 'BchRegTest]]
 ceilingChain = [coinbase h : maybe [] pure (lookup h moves) | h <- [1 .. 7]]
   where
@@ -386,207 +330,3 @@ scriptOf net = do
       <> case net.bech32Prefix of
         Just _ -> ["\x00\x14" <> h20, "\x00\x20" <> h32, "\x51\x20" <> h32]
         Nothing -> ["\xaa\x20" <> h32 <> "\x87"]
-
--- | The chain written to block files, followed from the genesis block into
--- one database, and bootstrapped into another up to the block of a height,
--- with the blocks after it imported: every family of the two is the same.
--- Then each takes back so many blocks, and takes in a branch of one block
--- more, of coinbases alone, its blocks so many seconds apart: every family
--- is still the same. The blocks of the chain are ten minutes apart. The
--- subsidy of each block of the followed chain, at its tip and after the
--- reorganisation, is the one that its ticks give ('expectedSubsidies'), and
--- so is that of the block after its best block, whatever its time.
-sameDatabases :: forall n. (KnownNetwork n) => Network n -> Word32 -> [[Tx n]] -> Int -> Int -> IO Property
-sameDatabases net branchStep txss end back =
-  withSystemTempDirectory "haskoin-store-equal-" $ \dir -> do
-    let folder = dir </> "blocks"
-    writer <- newChainWriter net folder maxBlockFileSize
-    let genesis = genesisBlock @n
-    _ <- writeChainBlock writer 0 genesis
-    (_, written) <-
-      foldM
-        ( \(parent, acc) txs -> do
-            let header =
-                  mineHeader $
-                    BlockHeader
-                      0x20000000
-                      (headerHash parent.header)
-                      (merkle txs)
-                      (parent.header.timestamp + 600)
-                      parent.header.bits
-                block = Block header txs
-                node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
-            places <- writeChainBlock writer node.height block
-            pure (node, acc <> [(block, node, places)])
-        )
-        (genesisNode net, [])
-        txss
-    createDirectory (dir </> "index")
-    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
-    B.writeFile (dir </> "index" </> "000003.log") "log"
-    let importAll db blocks = forM_ blocks $ \(block, node, places) ->
-          runWriterReport net db quiet (\wr -> void (importBlockAt wr block node places))
-        (early, late) = splitAt end written
-        (_, endNode, _) = last early
-        -- take back so many blocks, and take in a branch
-        reorganise branch db = do
-          replicateM_ back $ runWriterReport net db quiet $ \wr ->
-            getBestBlock wr >>= maybe (error "no best block") (revertBlock wr)
-          importAll db branch
-    -- the bootstrap, before the node writes the branch
-    done <-
-      build
-        Build
-          { net,
-            shared = SharedFolder {blocks = folder, index = dir </> "index"},
-            end = headerHash endNode.header,
-            dbDir = dir </> "built",
-            buildDir = dir </> "build",
-            cached = False,
-            spanBits,
-            processors = 2,
-            memory = 256 * 1024 * 1024,
-            checkCoins = \_ _ _ -> pure (Right ()),
-            tell = \_ -> pure ()
-          }
-    -- the branch: blocks that build on the block below the last so many,
-    -- written after the chain, as a node writes the blocks of a branch
-    let forkAt = length written - back
-        forkNode = case drop (forkAt - 1) written of
-          (_, n, _) : _ | forkAt > 0 -> n
-          _ -> genesisNode net
-    (_, branch) <-
-      foldM
-        ( \(parent, acc) () -> do
-            let height = parent.height + 1
-                tag = heightBytes (fromIntegral height) <> "\x01"
-                coinbase = Tx 1 [TxIn nullOutPoint tag finalSequence] [TxOut (Satoshi 5000000000) pkh] [] (LockTime 0)
-                header =
-                  mineHeader $
-                    BlockHeader
-                      0x20000000
-                      (headerHash parent.header)
-                      (merkle [coinbase])
-                      (parent.header.timestamp + branchStep)
-                      parent.header.bits
-                block = Block header [coinbase]
-                node = BlockNode {header, height, work = parent.work + headerWork header}
-            places <- writeChainBlock writer node.height block
-            pure (node, acc <> [(block, node, places)])
-        )
-        (forkNode, [])
-        (replicate (back + 1) ())
-    reader <- openNodeReader net folder >>= either (fail . show) pure
-    let open :: FilePath -> (DatabaseReader n -> IO a) -> IO a
-        open path action =
-          withLayeredReader net 20 path Nothing Nothing $ \db ->
-            action db {blockFiles = Just reader, spanBits}
-    ((followed, paidAtTip), (followedAfter, paidAfter)) <- open (dir </> "followed") $ \db -> do
-      _ <- runWriterReport net db quiet initBest
-      importAll db written
-      atTip <- (,) <$> families db <*> subsidies net db
-      reorganise branch db
-      (atTip,) <$> ((,) <$> families db <*> subsidies net db)
-    built <- do
-      done.height `shouldBe` endNode.height
-      open (dir </> "built") $ \db -> do
-        importAll db late
-        atTip <- families db
-        reorganise branch db
-        (atTip,) <$> families db
-    closeBlockReader reader
-    -- the chain fills every family of the chain, so that none is equal
-    -- because both are empty
-    let filled = ["tx", "addr-tx", "addr-out", "balance", "unspent", "spender", "block", "height", "number"]
-    let (builtBefore, builtAfter) = built
-    pure $
-      counterexample
-        ("an empty family: " <> show [n | (n, rows) <- builtBefore, n `elem` filled, null rows])
-        (all (\(n, rows) -> n `notElem` filled || not (null rows)) builtBefore)
-        .&&. counterexample (firstDifference followed builtBefore) (followed == builtBefore)
-        .&&. counterexample
-          ("after the reorganisation:\n" <> firstDifference followedAfter builtAfter)
-          (followedAfter == builtAfter)
-        .&&. paidAtTip === expectedSubsidies net (timesOf (genesisNode net : [n | (_, n, _) <- written]) <> [maxBound])
-        .&&. counterexample
-          "after the reorganisation"
-          ( paidAfter
-              === expectedSubsidies
-                net
-                ( timesOf (genesisNode net : [n | (_, n, _) <- take forkAt written] <> [n | (_, n, _) <- branch])
-                    <> [maxBound]
-                )
-          )
-  where
-    merkle txs = either error id (buildMerkleRoot (map txHash txs))
-    timesOf nodes = [n.header.timestamp | n <- nodes]
-    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
-    pkh = "\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac"
-    -- spans of 8 numbers, so that the histories of a chain of 8 to 30
-    -- blocks cross many spans, and blocks cross spans
-    spanBits = 3
-
--- | The subsidy of each block of the main chain of a database, from the
--- genesis block to its best block, then that of the block after it, which
--- @\/blockchain\/q\/bcperblock@ gives ('Haskoin.Store.Common.nextSubsidy').
-subsidies :: (KnownNetwork n) => Network n -> DatabaseReader n -> IO [Word64]
-subsidies net db = do
-  best <- Q.getBestBlock db >>= maybe (error "no best block") (fmap fromJust . Q.getBlock db)
-  paid <- forM [0 .. best.height] $ \h -> do
-    found <- mapM (Q.getBlock db) =<< Q.getBlocksAtHeight db h
-    case [bd.subsidy.get | Just bd <- found, bd.main] of
-      [one] -> pure one
-      other -> error ("blocks of the main chain at height " <> show h <> ": " <> show (length other))
-  switched <- fasterBlocksHeight net (mainBlockTime (Q.getBlocksAtHeight db) (Q.getBlock db)) best.height
-  pure (paid <> [blockSubsidy net switched (best.height + 1)])
-
--- | The subsidy of each block of a chain of regtest, from the times of its
--- blocks, stated without the functions of haskoin-core: 50 coins up to the
--- first block whose median time past (of the eleven blocks up to it) is at
--- or after the switch of the network, that one included, and 5 coins, a
--- tenth, after it. A chain of the tests is shorter than the 150 blocks of a
--- halving of regtest.
-expectedSubsidies :: Network n -> [Word32] -> [Word64]
-expectedSubsidies net times
-  | length times > 150 = error "a chain longer than a halving of regtest"
-  | otherwise = [if maybe False (h >) switched then 500000000 else 5000000000 | h <- [0 .. length times - 1]]
-  where
-    mtp h =
-      let window = take (min h 10 + 1) (drop (h - min h 10) times)
-       in sort window !! (length window `div` 2)
-    switched = case net.fasterBlocksTime of
-      Nothing -> Nothing
-      Just time -> listToMaybe [h | h <- [0 .. length times - 1], mtp h >= time]
-
--- | Every key and value of every column family, the default one too, but
--- for three keys of the default family that the import does not write:
--- the version of the database and the folder of the node's files, which
--- the start of a store writes, and the first block file that is not left
--- for good, which the follower writes as the watch sees flushes and the
--- bootstrap at its end.
-families :: DatabaseReader n -> IO [(Text, [(ByteString, ByteString)])]
-families db = do
-  defaults <- filter ((`notElem` started) . fst) <$> withIter db.db (\iter -> iterFirst iter >> go iter)
-  named <- forM (zip db.familyNames (columnFamilies db.db)) $ \(name, cf) ->
-    (name,) <$> withIterCF db.db cf (\iter -> iterFirst iter >> go iter)
-  pure (("default", defaults) : named)
-  where
-    started = map B.singleton [0x0a, 0x1a, 0x1d]
-    go iter =
-      iterEntry iter >>= \case
-        Nothing -> pure []
-        Just e -> iterNext iter >> (e :) <$> go iter
-
--- | What differs first between the families of two databases.
-firstDifference :: [(Text, [(ByteString, ByteString)])] -> [(Text, [(ByteString, ByteString)])] -> String
-firstDifference a b =
-  case [(name, x, y) | ((name, xs), (_, ys)) <- zip a b, xs /= ys, let (x, y) = differ xs ys] of
-    [] -> "no difference"
-    (name, x, y) : _ -> unlines ["family " <> T.unpack name, "followed: " <> show x, "built:    " <> show y]
-  where
-    differ xs ys = case dropWhile (uncurry (==)) (zip xs ys) of
-      (x, y) : _ -> (Just x, Just y)
-      [] -> (drop (length ys) xs `at` 0, drop (length xs) ys `at` 0)
-    at l i = case drop i l of
-      e : _ -> Just e
-      [] -> Nothing

@@ -5,11 +5,11 @@
 -- in @test\/data\/chains\/@: "Haskoin.Store.Database.ChainGoldenSpec" asks
 -- the reader of the sediment folder the same questions and compares.
 --
--- This module does not use RocksDB. It holds what both sides share: the
--- chains (the same bytes in every run), the blocks mined from them, and
--- 'answers', which turns the reads of a reader into text, one line for each
--- question. The writer of the golden files, which does use RocksDB, is
--- "Haskoin.Store.Database.ChainGoldenRecordSpec"; it goes with RocksDB.
+-- It holds the chains (the same bytes in every run), the blocks mined from
+-- them, and 'answers', which turns the reads of a reader into text, one line
+-- for each question. The writer of the files needed RocksDB and went with it:
+-- it is in the history of the repository, in the test module
+-- @ChainGoldenRecordSpec@.
 --
 -- A chain has a trunk: blocks from height 1, imported first. Then the
 -- trunk is taken back to the height @keep@ and the @branch@ is imported on

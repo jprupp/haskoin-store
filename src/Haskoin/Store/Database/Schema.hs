@@ -35,7 +35,7 @@
 -- +------------+------------+---------------------------------+-------------------------+
 --
 -- The manifest of the folder also holds tags: 'versionTag', 'blockModeTag'
--- and 'leftForGoodTag', which were keys of the RocksDB database.
+-- and 'leftForGoodTag'.
 module Haskoin.Store.Database.Schema
   ( -- * Tables
     Name,
@@ -185,24 +185,22 @@ tokensKeySize :: Int
 tokensKeySize = tokensKeyLength
 
 -- | The version of the database that this store writes and reads, the one
--- that the bootstrap records too. A RocksDB database of the same number is
--- told apart by its files, not by its number.
+-- that the bootstrap records too.
 -- Raised when a change of the tables makes older folders unreadable, or
 -- wrong ("Haskoin.Store.Database.Version").
 storeVersion :: Word32
 storeVersion = 35
 
--- | The tag of the version of the store's data: was @VersionKey@.
+-- | The tag of the version of the store's data.
 versionTag :: ByteString
 versionTag = "store-version"
 
--- | The tag of where the store reads the node's files: was
--- @BlockModeKey@. Set at the build.
+-- | The tag of where the store reads the node's files. Set at the build.
 blockModeTag :: ByteString
 blockModeTag = "block-mode"
 
 -- | The tag of the first block file of the node that is not left for
--- good: was @LeftForGoodKey@. Written at each fold.
+-- good. Written at each fold.
 leftForGoodTag :: ByteString
 leftForGoodTag = "left-for-good"
 

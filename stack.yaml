@@ -9,7 +9,6 @@ ghc-options:
 nix:
   packages:
   - perl
-  - rocksdb
   - secp256k1
   - zlib
   - pkg-config
@@ -21,28 +20,23 @@ nix:
 packages:
   - .
 extra-deps:
-  - hashtables-1.4.2
   # TEMPORARY: haskoin-core 5.0.0 and the libraries below carry work on their
   # master that no release on Hackage has yet (some under the version number
-  # of the release). Each is a commit of its master, except: haskoin-core,
-  # haskoin-client and rocksdb-query are on their branches own-serial,
-  # bytewise on first-release (until it is on Hackage), sediment on fast-reads, warpy on fast-split and rocksdb-haskell
-  # on perf-loop. At the release of each, replace its entry with the version
+  # of the release). Each is a commit of its master, except: haskoin-core
+  # and haskoin-client are on their branches own-serial, bytewise on
+  # first-release (until it is on Hackage), sediment on fast-reads and warpy
+  # on fast-split. At the release of each, replace its entry with the version
   # on Hackage (as `nqe-0.7.2`), and its git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
   - git: https://github.com/jprupp/haskoin-client
     commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
-  - git: https://github.com/jprupp/rocksdb-query
-    commit: 040d50b225139d3f8509cca491ff88fbd51527be
   - git: https://github.com/jprupp/bytewise
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
   # fast-reads until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
     commit: 11cf6c195d3a06a83313b363574ad51c961f29bb
-  - git: https://github.com/jprupp/rocksdb-haskell
-    commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
   - git: https://github.com/jprupp/warpy
     commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
   - git: https://github.com/jprupp/warpy-server

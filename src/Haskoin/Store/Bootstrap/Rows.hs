@@ -6,35 +6,30 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The table files of the families @tx@, @addr-tx@ and @balance@ from the
--- bucket files of a bootstrap, and the spread of the fundings into the
--- buckets of the addresses (@docs\/bootstrap.md@).
+-- The records of the run @addresses@, the history and the balance of each
+-- address, from the fundings that the scan of a bootstrap found: first
+-- spread into the buckets of the addresses, then a bucket at a time
+-- (@docs\/bootstrap.md@).
 --
 -- = The buckets
 --
--- A bucket file holds records of a fixed size, in no order. The buckets
--- of a kind follow each other in the order of the keys of their family:
--- a transaction goes to the bucket of the first bytes of its id, an
--- address record to the bucket of its route, which keeps the order of
--- the addresses ("Haskoin.Store.Settled.Kernel.ScanRecords"). So a
--- bucket sorted where it is, in memory ("Haskoin.Store.Settled.Kernel.Sort"),
--- makes a table file that overlaps no other of its family, and the
--- database takes them all to its last level with no compaction.
+-- A bucket file holds address records of a fixed size, in no order. A
+-- record goes to the bucket of the route of its address
+-- ("Haskoin.Store.Settled.Kernel.ScanRecords"), so an address is in one
+-- bucket. A bucket is sorted where it is, in memory
+-- ("Haskoin.Store.Settled.Kernel.Sort").
 --
 -- = Memory
 --
--- A task holds one bucket, and the sort a spare of 1 MiB at most. The
--- caller chooses the count of buckets so that a bucket is a small share
--- of the memory of the bootstrap. For a sediment folder a task also
--- holds a flat array of the entries of the bucket, and takes its memory
--- from what the tasks share, by the true size of its bucket
--- ('addressTaskBytes'), so a few large buckets run with fewer others.
+-- A task holds one bucket, the spare of the sort, and a flat array of the
+-- entries of the bucket. It takes its memory from what the tasks share, by
+-- the true size of its bucket ('addressTaskBytes'), so a few large buckets
+-- run with fewer others.
 module Haskoin.Store.Bootstrap.Rows
-  ( txTables,
-    addressTablesOf,
+  ( -- * The spread
     spreadFile,
 
-    -- * Into a sediment folder
+    -- * The records
     addressBucketsFor,
     addressBucketBytes,
     addressTaskBytes,
@@ -57,19 +52,10 @@ import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
+import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (KeyBuckets, withKeyWriter, writerBuffer)
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
-import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.Bootstrap.Table
-  ( Spread (..),
-    TableError (..),
-    TableOptions,
-    addressRecordSize,
-    addressTables,
-    spreadFundings,
-    txRecordSize,
-    txTable,
-  )
+import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, spreadFundings)
 import Haskoin.Store.Database.Records
   ( BalVal (..),
     Entry (..),
@@ -87,10 +73,8 @@ import Haskoin.Store.Settled.Build.Tasks (inThreads, newRoom, withRoom)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
 import System.Directory (doesFileExist, getFileSize, removeFile)
-import System.FilePath ((</>))
 import System.IO (Handle, hPutBuf)
 import System.Posix.IO (OpenMode (ReadOnly))
-import Text.Printf (printf)
 
 -- | A bucket file read whole into memory of the C heap, sorted by a key,
 -- then given to a writer, and deleted. A bucket that is not there, which
@@ -100,54 +84,13 @@ withSortedBucket layout path write = do
   there <- doesFileExist path
   size <- if there then fromIntegral <$> getFileSize path else pure 0
   when (size `mod` layout.recordSize /= 0) $
-    throwIO (TableError path "a bucket file does not hold whole records")
+    throwIO (FileError path "a bucket file does not hold whole records")
   withMemory size $ \memory -> do
     when (size > 0) $ withFd path ReadOnly $ \fd -> readAt path fd 0 memory size
-    sortBuffer layout memory size >>= either (\e -> throwIO (TableError path (show e))) pure
+    sortBuffer layout memory size >>= either (\e -> throwIO (FileError path (show e))) pure
     result <- write (castPtr memory) (size `div` layout.recordSize)
     when there (removeFile path)
     pure result
-
--- | The table files of @tx@ from the buckets of the transactions, in
--- their order, so many at once: a record is the id, then the inverted
--- height and position, and is sorted whole, so that of two transactions
--- with one id the later comes first ('txTable'). Gives the files that
--- have rows.
-txTables :: Int -> TableOptions -> FilePath -> [FilePath] -> IO [FilePath]
-txTables atOnce options dir buckets =
-  fmap concat . pooled atOnce (zip [0 :: Int ..] buckets) $ \(n, bucket) -> do
-    let path = dir </> printf "tx-%05d.sst" n
-    rows <- withSortedBucket (Layout txRecordSize 0 txRecordSize) bucket (txTable options path)
-    pure [path | rows > 0]
-
--- | The table files of @addr-tx@ and @balance@ from the buckets of the
--- address records of the spread, in their order, so many at once: sorted
--- by the address, then the place of the funding. The rows of the
--- histories number the transactions by the first number of each height,
--- then the count of the chain, and have spans of the bits given
--- ('addressTables'). Gives the files of each family that have rows.
-addressTablesOf ::
-  Int ->
-  (TableOptions, TableOptions) ->
-  -- | the file of the fees of the transactions, by number
-  FilePath ->
-  -- | the number of the first transaction of each height, then the count
-  -- of the chain
-  VS.Vector Word64 ->
-  -- | the bits of a span
-  Int ->
-  FilePath ->
-  [FilePath] ->
-  IO ([FilePath], [FilePath])
-addressTablesOf atOnce (txOptions, balanceOptions) feesPath chainFirsts bits dir buckets = do
-  written <- pooled atOnce (zip [0 :: Int ..] buckets) $ \(n, bucket) -> do
-    let txPath = dir </> printf "addr-tx-%05d.sst" n
-        balancePath = dir </> printf "balance-%05d.sst" n
-    (rows, balances) <-
-      withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
-        addressTables (txPath, txOptions) (balancePath, balanceOptions) feesPath chainFirsts bits records count
-    pure ([txPath | rows > 0], [balancePath | balances > 0])
-  pure (concatMap fst written, concatMap snd written)
 
 -- | Spreads the fundings of a file of the scan into the buckets of the
 -- addresses, with the place of their spenders, and deletes the file: the
@@ -159,7 +102,7 @@ spreadFile spread buckets path = do
   bytes <- B.readFile path
   let count = B.length bytes `div` addressRecordSize
   unless (B.length bytes `mod` addressRecordSize == 0) $
-    throwIO (TableError path "a file of fundings does not hold whole records")
+    throwIO (FileError path "a file of fundings does not hold whole records")
   unsafeUseAsCStringLen bytes $ \(fundings, _) ->
     withMemory (count * addressRecordSize) $ \out -> do
       counts <- spreadFundings spread {buckets = fromIntegral (length buckets)} (castPtr fundings) count out
@@ -168,10 +111,6 @@ spreadFile spread buckets path = do
         unless (n == 0) . withMVar bucket $ \h ->
           hPutBuf h (out `plusPtr` (fromIntegral start * addressRecordSize)) (fromIntegral n * addressRecordSize)
   removeFile path
-
--------------------------------------------------------------------------------
--- Into a sediment folder
--------------------------------------------------------------------------------
 
 -- | How many buckets the fundings of a chain are spread to, for address
 -- records of so many bytes in all: about 'addressBucketBytes' each, and
@@ -240,7 +179,7 @@ addressRecordsOf ::
 addressRecordsOf threads memory keyed feesPath firsts bits out buckets = do
   feesSize <- getFileSize feesPath
   when (fromIntegral feesSize < 8 * VS.last firsts) $
-    throwIO (TableError feesPath "a transaction has no fee in the file of the fees")
+    throwIO (FileError feesPath "a transaction has no fee in the file of the fees")
   let shared = max 1 memory
   room <- newRoom shared
   withFees feesPath (fromIntegral feesSize) $ \feeOf ->
@@ -266,18 +205,18 @@ withFees path size use
   where
     open = withCString path $ \cpath -> do
       bytes <- c_map_file cpath (fromIntegral size)
-      when (bytes == nullPtr) . throwIO $ TableError path "the file of the fees cannot be mapped, or is not of the size that it was given"
+      when (bytes == nullPtr) . throwIO $ FileError path "the file of the fees cannot be mapped, or is not of the size that it was given"
       pure bytes
 
 outside :: FilePath -> Int -> Word32 -> IO a
 outside path size number =
-  throwIO . TableError path $
+  throwIO . FileError path $
     "the fee of transaction " <> show number <> " is outside the file of the fees, of " <> show size <> " bytes"
 
-foreign import ccall unsafe "haskoin_store_table.h haskoin_store_map_file"
+foreign import ccall unsafe "haskoin_store_map.h haskoin_store_map_file"
   c_map_file :: CString -> CSize -> IO (Ptr Word8)
 
-foreign import ccall unsafe "haskoin_store_table.h haskoin_store_unmap_file"
+foreign import ccall unsafe "haskoin_store_map.h haskoin_store_unmap_file"
   c_unmap_file :: Ptr Word8 -> CSize -> IO ()
 
 -- | The bytes of an entry of 'addressRowsOf': which address of the bucket
@@ -289,7 +228,7 @@ entrySize = 24
 
 -- | Gives a writer the records of @addresses@ of so many address records,
 -- sorted by address: see 'addressRecordsOf'. The path is the bucket's,
--- for the t'TableError' of a record that is refused.
+-- for the t'FileError' of a record that is refused.
 addressRowsOf ::
   FilePath ->
   (ByteString -> ByteString) ->
@@ -308,7 +247,7 @@ addressRowsOf path keyed feeOf firsts bits records count put =
     addresses entries size 0 0
   where
     refuse :: String -> IO a
-    refuse = throwIO . TableError path
+    refuse = throwIO . FileError path
     recordAt i = records `plusPtr` (i * addressRecordSize) :: Ptr Word8
     amountAt i = be64At (recordAt i) (compactAddressSize + 8)
     unspentAt i = (== maxBound) <$> be64At (recordAt i) (compactAddressSize + 16)

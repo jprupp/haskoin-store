@@ -81,7 +81,6 @@ import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCount)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
-import Haskoin.Store.Database.Reader (withSnapshotReader)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)

@@ -1,13 +1,11 @@
--- | Tests of "Haskoin.Store.Database.Step": that the step of each block has
--- all that the import of RocksDB writes of it.
+-- | Tests of "Haskoin.Store.Database.Step": that the steps of the blocks of
+-- a chain write all that the chain says.
 --
--- The check is a difference between two imports of the same chain. One is
--- the import of today ("Haskoin.Store.Database.Rocks.Logic"), into RocksDB. The other
--- applies the steps of the blocks to a model of the tables: arrays of
--- bytes, a map of the slots, a map of the index and maps of the runs, each
--- record combined into the one before with the combine of its run
--- ("Haskoin.Store.Database.Schema"). After the chain, what RocksDB holds is
--- put in the layout of the folder, key by key, and it must be the model:
+-- The steps are applied to a model of the tables: arrays of bytes, a map of
+-- the slots, a map of the index and maps of the runs, each record combined
+-- into the one before with the combine of its run
+-- ("Haskoin.Store.Database.Schema"). After the chain it must be the model
+-- worked out from the whole chain at once ("Haskoin.Store.Database.PlainChain"):
 -- balances, rows of histories, unspent outputs of addresses, tokens,
 -- spenders, the numbers of the txids, the records of the transactions and
 -- those of the blocks.
@@ -25,46 +23,32 @@ module Haskoin.Store.Database.StepSpec
     locate,
     records,
     sameTables,
+
+    -- * The tables that a chain fills
+    plainModel,
   )
 where
 
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytewise (Serial, decode, encode)
+import Data.Bytewise (encode)
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromJust)
-import Data.Word (Word32, Word64)
+import Data.Word (Word64)
 import Haskoin
-import Haskoin.Store.BlockFiles (readUndoData)
 import Haskoin.Store.BlockHead (BlockHead (..))
-import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
-import Haskoin.Store.Data (BlockRef (..), TxRef (..))
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
+import Haskoin.Store.Database.Places (blockTxPlaces)
+import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Records qualified as R
-import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader
-  ( DatabaseReader (..),
-    addrOutCF,
-    addrTxCF,
-    balanceCF,
-    catOutCF,
-    catTxCF,
-    holderCF,
-    spenderCF,
-    tokBalCF,
-    txCF,
-  )
-import Haskoin.Store.Database.Rocks.TxSlots (readRecords, recordId, recordPlace)
 import Haskoin.Store.Database.Schema
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (Source (..), StepInput (StepInput, source), blockStep)
 import Haskoin.Store.Database.Types qualified as T
-import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Prepared (ImportException (..), PreparedBlock, prepareBlock)
-import Haskoin.Store.RocksHistories
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Sediment.Schema (Step (..), StepId (..))
@@ -74,17 +58,17 @@ import Test.QuickCheck
 spec :: Spec
 spec = describe "blockStep" $ do
   forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) ->
-    it ("gives what the import writes to RocksDB, for a chain of payments on " <> net.name) $
+    it ("writes what the chain says, for a chain of payments on " <> net.name) $
       property . forAll chain $ \plans -> ioProperty $ do
-        (expected, found) <- compareImports net (paymentBlocks net plans)
+        (expected, found) <- compareModels net (paymentBlocks net plans)
         return (either (`counterexample` False) (const (property True)) (sameTables expected found))
-  it "gives what the import writes to RocksDB, for tokens of Bitcoin Cash" $ do
-    (expected, found) <- compareImports bchRegTest tokenBlocks
+  it "writes what the chain says, for tokens of Bitcoin Cash" $ do
+    (expected, found) <- compareModels bchRegTest tokenBlocks
     sameTables expected found `shouldBe` Right ()
     -- the chain moved tokens: the run of the tokens has records
     fmap M.size (M.lookup tokensName found.runs) `shouldSatisfy` maybe False (> 0)
-  it "gives what the import writes to RocksDB, for a long chain of spends inside one block" $ do
-    (expected, found) <- compareImports btcRegTest (chained 300)
+  it "writes what the chain says, for a long chain of spends inside one block" $ do
+    (expected, found) <- compareModels btcRegTest (chained 300)
     sameTables expected found `shouldBe` Right ()
   it "fails as an orphan for an output that the folder does not have" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0]]
@@ -224,7 +208,7 @@ locate m o = do
     unless' c = if c then Just () else Nothing
 
 -------------------------------------------------------------------------------
--- The two imports
+-- The steps of a chain, and what it says
 -------------------------------------------------------------------------------
 
 -- | The keyed hash of the tests: SHA-256 stands for SipHash.
@@ -235,45 +219,32 @@ keyedHash = encode . sha256
 bits :: Int
 bits = 3
 
--- | Import the blocks (the genesis block first) into RocksDB with the
--- import of today, and as steps into a model, and give the model of what
--- RocksDB holds and the model of the steps.
-compareImports :: (KnownNetwork n) => Network n -> [Block n] -> IO (Model, Model)
-compareImports net blocks =
-  withSteps net blocks $ \db model _ -> (,model) <$> fromRocks net db blocks
+-- | The model of what a chain says (its blocks, the genesis block first) and
+-- the model of its steps.
+compareModels :: (KnownNetwork n) => Network n -> [Block n] -> IO (Model, Model)
+compareModels net blocks =
+  withSteps net blocks $ \chain model _ -> return (plainModel net keyedHash bits chain, model)
 
--- | Import the blocks into RocksDB and, through their steps, into a model,
--- then give the action the database, the model, and the input of each step
--- with its prepared block and node.
+-- | Import the blocks, through their steps, into a model, then give the
+-- action what the chain says, the model, and the input of each step with its
+-- prepared block and node.
 withSteps ::
-  forall n a.
   (KnownNetwork n) =>
   Network n ->
   [Block n] ->
-  (DatabaseReader n -> Model -> [(StepInput n, PreparedBlock n, BlockNode)] -> IO a) ->
+  (PlainChain n -> Model -> [(StepInput n, PreparedBlock n, BlockNode)] -> IO a) ->
   IO a
 withSteps net blocks action =
-  withSystemTempDirectory "haskoin-store-step-" $ \dir ->
-    openLayered net dir $ \db0 -> do
-      let db = db0 {spanBits = bits}
-          schema = Schema.tables (net.name == bchRegTest.name)
-      (model, _, inputs) <- foldM (step db schema) (emptyModel, Nothing, []) blocks
-      action db model (reverse inputs)
+  withPlainChain net (zip later (drop 1 nodes)) $ \_ plain -> do
+    (model, inputs) <- foldM step (emptyModel, []) plain.blocks
+    action plain model (reverse inputs)
   where
-    step db schema (m, parent, done) block = do
-      let node = case parent of
-            Nothing -> genesisNode net
-            Just p -> BlockNode block.header (p.height + 1) 0
-      importWritten net db block node >>= either (fail . show) return
-      let h = headerHash block.header
-      places <- getBlockFileVal db h >>= maybe (fail "no places") return
-      undo <- case places.undo of
-        Nothing -> return Nothing
-        Just at -> case db.blockFiles of
-          Nothing -> fail "no block files"
-          Just bf -> readUndoData bf at block.header.prev >>= either fail (return . Just)
-      bh <- Q.getBlockHead db h >>= maybe (fail "no head") return
-      pb <- prepareBlock net block
+    later = drop 1 blocks
+    nodes = scanl onto (genesisNode net) later
+    onto p b = BlockNode b.header (p.height + 1) (p.work + headerWork b.header)
+    schema = Schema.tables (net.name == bchRegTest.name)
+    step (m, done) b = do
+      pb <- prepareBlock net b.block
       let input =
             StepInput
               net
@@ -281,138 +252,89 @@ withSteps net blocks action =
               bits
               (records m txsName R.txRecordSize)
               m.grown
-              bh.subsidy
-              places
-              undo
+              b.head.subsidy
+              b.places
+              b.undo
               (locate m)
-      s <- either (fail . show) return (blockStep input pb node)
-      unless (s.id == StepId {height = node.height, hash = encode h}) $ fail "the step of another block"
-      return (apply schema m s, Just node, (input, pb, node) : done)
+      s <- either (fail . show) return (blockStep input pb b.node)
+      unless (s.id == StepId {height = b.node.height, hash = encode b.hash}) $ fail "the step of another block"
+      return (apply schema m s, (input, pb, b.node) : done)
 
--- | What RocksDB holds, in the layout of the folder.
-fromRocks :: forall n. (KnownNetwork n) => Network n -> DatabaseReader n -> [Block n] -> IO Model
-fromRocks net db blocks = do
-  heads <- forM blocks $ \b -> do
-    let h = headerHash b.header
-    bh <- Q.getBlockHead db h >>= maybe (fail "no head") return
-    places <- getBlockFileVal db h >>= maybe (fail "no places") return
-    return (h, b, bh, places)
-  let firstOf = M.fromList [(bh.height, bh.first) | (_, _, bh, _) <- heads]
-      number = \case
-        BlockRef {height, position} -> fromIntegral (firstOf M.! height) + position
-        r -> error ("a place in the mempool: " <> show r)
-      -- the output number of each output, from the blocks alone
-      txOutputs = [(fromIntegral n :: Word32, length tx.outputs) | (n, tx) <- zip [0 :: Int ..] (concatMap (.txs) blocks)]
-      outputOf = M.fromList (zip [(n, i) | (n, k) <- txOutputs, i <- [0 .. fromIntegral k - 1 :: Word32]] [0 :: Word64 ..])
-      key = R.addressKey keyedHash
-      decodeOr :: (Serial a) => String -> ByteString -> a
-      decodeOr what bytes = either (\e -> error (what <> ": " <> e)) id (decode bytes)
-      tokenDump cf
-        | net.name == bchRegTest.name = dump db (cf db.db)
-        | otherwise = return []
-  balances <- dump db (balanceCF db.db)
-  rows <- dump db (addrTxCF db.db)
-  outs <- dump db (addrOutCF db.db)
-  spenders <- dump db (spenderCF db.db)
-  txids <- dump db (txCF db.db)
-  tokBals <- tokenDump tokBalCF
-  holders <- tokenDump holderCF
-  catTxs <- tokenDump catTxCF
-  catOuts <- tokenDump catOutCF
-  let addresses =
-        [ (R.balanceKey (key a), R.encodeBalance (decodeOr "balance" v))
-        | (k, v) <- balances,
-          let T.BalKey a = decodeOr @(T.BalKey n) "balance key" k
-        ]
-          <> [ (R.rowKey (key a) sp, v)
-             | (k, v) <- rows,
-               T.AddrTxKey a sp <- [decodeOr @(T.AddrTxKey n) "row key" k]
-             ]
-      coins =
-        [ (R.coinKey (key a) (number br) op.index, R.encodeCoin a op.hash amount s)
-        | (k, v) <- outs,
-          T.AddrOutKey a br op <- [decodeOr @(T.AddrOutKey n) "output key" k],
-          let R.OutVal amount s = decodeOr "output" v
-        ]
-      tokenRuns =
-        [ (R.tokensKey (R.TokBalOf (key a) c), R.encodeTokBal (decodeOr "token balance" v))
-        | (k, v) <- tokBals,
-          T.TokBalKey a c <- [decodeOr @(T.TokBalKey n) "token key" k]
-        ]
-          <> [ (R.tokensKey (R.HolderOf c (R.addressBytes a)), R.encodeTokBal (decodeOr "holder" v))
-             | (k, v) <- holders,
-               T.HolderKey c a <- [decodeOr @(T.HolderKey n) "holder key" k]
-             ]
-          <> [ (R.tokensKey (R.CatTxOf c (number t.block)), R.catTxMarker)
-             | (k, _) <- catTxs,
-               T.CatTxKey c t <- [decodeOr @T.CatTxKey "category tx key" k]
-             ]
-          <> [ (R.tokensKey (R.CatOutOf c (number br) op.index), R.encodeOutVal (decodeOr "category output" v))
-             | (k, v) <- catOuts,
-               T.CatOutKey c br op <- [decodeOr @T.CatOutKey "category output key" k]
-             ]
-      slots =
+-- | What a chain says, in the tables of the folder: the keyed hash of the
+-- addresses, and the bits of a span.
+plainModel :: forall n. (KnownNetwork n) => Network n -> (ByteString -> ByteString) -> Int -> PlainChain n -> Model
+plainModel net keyed spanBits chain' =
+  Model
+    { arrays =
         M.fromList
-          [ (outputOf M.! (number br, i), R.encodeSpender Spender {tx = number s.block, input = s.index})
-          | (k, v) <- spenders,
-            T.SpenderKey br i <- [decodeOr @T.SpenderKey "spender key" k],
-            let s = decodeOr @T.SpenderVal "spender" v
+          [ (blocksName, B.concat (map blockRecord chain'.blocks)),
+            (txsName, B.concat (concatMap txRecords chain'.blocks)),
+            (idsName, B.concat [R.encodeTxId t.txid | t <- chain'.txs])
+          ],
+      slots = M.fromList [(o.number, R.encodeSpender Spender {tx = fromIntegral n, input}) | o <- chain'.outputs, Just (n, input) <- [o.spender]],
+      grown = fromIntegral (length chain'.outputs),
+      bound = fromIntegral (length chain'.txs),
+      index = M.fromList [(R.txidKey t.txid, [R.encodeTxNumber (fromIntegral t.number)]) | t <- chain'.txs],
+      runs =
+        M.fromList $
+          [(addressesName, M.fromList addresses), (coinsName, M.fromList coins)]
+            <> [(tokensName, M.fromList tokens) | not (null tokens)]
+    }
+  where
+    key :: Address n -> R.AddressKey
+    key = R.addressKey keyed
+    outputsOf b = [length tx.outputs | tx <- b.block.txs]
+    blockRecord b =
+      R.encodeBlockRecord
+        R.BlockRecord
+          { header = b.head.header,
+            hash = b.hash,
+            work = b.head.work,
+            size = b.head.size,
+            weight = b.head.weight,
+            count = fromIntegral b.head.count,
+            first = b.head.first,
+            firstOutput = b.firstOutput,
+            outputCount = fromIntegral (sum (outputsOf b)),
+            outputs = b.head.outputs,
+            fee = b.head.fee,
+            subsidy = b.head.subsidy,
+            block = b.places.block,
+            undo = b.places.undo
+          }
+    -- the first transaction comes after the header and the count
+    txRecords b =
+      let sizes = [B.length (encode tx) | tx <- b.block.txs]
+          start = 80 + B.length (encode (VarInt (fromIntegral (length sizes))))
+          undoPlaces = either error id (blockTxPlaces net start sizes b.undo)
+       in [ R.encodeTxRecord R.TxRecord {offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}
+          | (i, offset, firstOutput) <- zip3 [0 .. length sizes - 1] (scanl (+) start sizes) (scanl (+) 0 (outputsOf b))
           ]
-      index =
-        M.fromList
-          [ (R.txidKey h, [R.encodeTxNumber (number (decodeOr "tx ref" v))])
-          | (k, v) <- txids,
-            T.TxKey h <- [decodeOr @T.TxKey "tx key" k]
-          ]
-  txRecords <- forM heads $ \(_, b, bh, _) -> do
-    bytes <- readRecords db.slots bh.slot bh.count
-    let firsts = scanl (+) 0 (map (length . (.outputs)) b.txs)
-    forM (zip [0 .. length b.txs - 1] firsts) $ \(i, fo) ->
-      case (recordPlace bytes i, recordId bytes i) of
-        (Just (offset, coins'), Just h) ->
-          return (R.encodeTxRecord R.TxRecord {offset, coins = coins', firstOutput = fromIntegral fo}, R.encodeTxId h)
-        _ -> fail "no record of a transaction"
-  let firstOutputs = scanl (+) 0 [sum (map (length . (.outputs)) b.txs) | b <- blocks]
-      blockRecord ((h, b, bh, places), fo) =
-        R.encodeBlockRecord
-          R.BlockRecord
-            { header = bh.header,
-              hash = h,
-              work = bh.work,
-              size = bh.size,
-              weight = bh.weight,
-              count = fromIntegral bh.count,
-              first = bh.first,
-              firstOutput = fromIntegral fo,
-              outputCount = fromIntegral (sum (map (length . (.outputs)) b.txs)),
-              outputs = bh.outputs,
-              fee = bh.fee,
-              subsidy = bh.subsidy,
-              block = places.block,
-              undo = places.undo
-            }
-      allTxs = concat txRecords
-      txCount = fromIntegral (length allTxs)
-  return
-    Model
-      { arrays =
-          M.fromList
-            [ (blocksName, B.concat (map blockRecord (zip heads firstOutputs))),
-              (txsName, B.concat (map fst allTxs)),
-              (idsName, B.concat (map snd allTxs))
-            ],
-        slots,
-        grown = fromIntegral (last firstOutputs),
-        bound = txCount,
-        index,
-        runs =
-          M.fromList $
-            [(addressesName, M.fromList addresses), (coinsName, M.fromList coins)]
-              <> [(tokensName, M.fromList tokenRuns) | not (null tokenRuns)]
-      }
+    coinsAt undoPlaces i = maybe (error "no place of a transaction") snd (T.txPlace undoPlaces i)
+    addresses =
+      [(R.balanceKey (key a), R.encodeBalance v) | (a, v) <- M.toList (balances chain')]
+        <> [ (R.rowKey (key a) sp, R.encodeEntries spanBits entries)
+           | (a, history) <- M.toList (histories chain'),
+             (sp, entries) <- M.toList (M.fromListWith (flip (<>)) [(R.spanOf spanBits e.number, [e]) | e <- history])
+           ]
+    coins =
+      [ (R.coinKey (key a) (fromIntegral o.maker) o.point.index, R.encodeCoin a o.point.hash o.value o.script)
+      | (a, os) <- M.toList (coinsOf chain'),
+        o <- os
+      ]
+    tokens =
+      concat
+        [ [(R.tokensKey (R.TokBalOf (key a) c), R.encodeTokBal v), (R.tokensKey (R.HolderOf c (R.addressBytes a)), R.encodeTokBal v)]
+        | ((a, c), v) <- M.toList (tokenBalances chain')
+        ]
+        <> [(R.tokensKey (R.CatTxOf c (fromIntegral t.number)), R.catTxMarker) | c <- categories chain', t <- categoryTxs chain' c]
+        <> [ (R.tokensKey (R.CatOutOf c (fromIntegral o.maker) o.point.index), R.encodeOutVal (R.OutVal o.value o.script))
+           | c <- categories chain',
+             o <- categoryCoins chain' c
+           ]
 
--- | The model of RocksDB and that of the steps are the same, or the first
--- part that differs.
+-- | The expected model and the one found are the same, or the first part
+-- that differs.
 sameTables :: Model -> Model -> Either String ()
 sameTables expected found
   | expected == found = Right ()
@@ -435,7 +357,7 @@ sameTables expected found
            ]
     firstDiff :: (Ord k, Show k, Eq v, Show v) => Map k v -> Map k v -> String
     firstDiff a b = case [(k, M.lookup k a, M.lookup k b) | k <- nub (M.keys a <> M.keys b), M.lookup k a /= M.lookup k b] of
-      (k, x, y) : _ -> "at " <> show k <> ": RocksDB " <> show x <> ", steps " <> show y
+      (k, x, y) : _ -> "at " <> show k <> ": expected " <> show x <> ", found " <> show y
       [] -> "no difference"
 
 -------------------------------------------------------------------------------

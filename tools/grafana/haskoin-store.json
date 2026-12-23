@@ -2163,7 +2163,7 @@
       "interval": "10s",
       "type": "timeseries",
       "title": "Import time of a block, by stage",
-      "description": "The mean time that a block took to import (store.block), over the blocks of each bucket, and its stages: working out what the import needs (prepare), reading ahead what the rules will read (prefetch, and of that the unspent outputs that the block spends), the rules in memory (apply) and writing the batch to RocksDB (write). A slow prefetch is the disk or RocksDB's cache; the other stages are mostly CPU. Every block is sent (store.block_*).",
+      "description": "The mean time that a block took to import (store.block), over the blocks of each bucket, and its stages: working out what the import needs (prepare), reading ahead what the rules will read (prefetch, and of that the unspent outputs that the block spends), the rules in memory (apply) and writing the step to the database (write). A slow prefetch is the disk; the other stages are mostly CPU. Every block is sent (store.block_*).",
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
@@ -2564,7 +2564,7 @@
           },
           "gridPos": {
             "h": 8,
-            "w": 12,
+            "w": 24,
             "x": 0,
             "y": 83
           },
@@ -2674,227 +2674,12 @@
               "hide": false
             }
           ]
-        },
-        {
-          "id": 37,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 4,
-            "x": 12,
-            "y": 83
-          },
-          "interval": "10s",
-          "type": "timeseries",
-          "title": "Open iterators",
-          "description": "Iterators open on RocksDB (db.iterators). The store sends each change as +n or -n and Telegraf adds them up: a datagram lost, or a store started again with iterators open, leaves this off until Telegraf starts again.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0,
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_db_iterators\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "$tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 38,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 4,
-            "x": 16,
-            "y": 83
-          },
-          "interval": "10s",
-          "type": "timeseries",
-          "title": "Pending compaction",
-          "description": "Bytes that RocksDB has to compact, over every column family (db.pending_compaction_bytes).",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bytes",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_db_pending_compaction_bytes\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "$tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 39,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 4,
-            "x": 20,
-            "y": 83
-          },
-          "interval": "10s",
-          "type": "state-timeline",
-          "title": "Writes",
-          "description": "Writes to RocksDB: flowing, delayed or stopped (db.write_delayed). Delayed or stopped writes mean that compaction is not keeping up.",
-          "fieldConfig": {
-            "defaults": {
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "text"
-              },
-              "custom": {
-                "fillOpacity": 80,
-                "lineWidth": 0
-              },
-              "mappings": [
-                {
-                  "type": "value",
-                  "options": {
-                    "0": {
-                      "text": "Flowing",
-                      "color": "green",
-                      "index": 0
-                    },
-                    "1": {
-                      "text": "Delayed",
-                      "color": "yellow",
-                      "index": 1
-                    },
-                    "2": {
-                      "text": "Stopped",
-                      "color": "red",
-                      "index": 2
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          },
-          "options": {
-            "mergeValues": true,
-            "showValue": "auto",
-            "alignValue": "left",
-            "rowHeight": 0.9,
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "single",
-              "sort": "none"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_db_write_delayed\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "$tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
         }
       ]
     },
     {
       "type": "row",
-      "id": 40,
+      "id": 37,
       "title": "Fleet cache of xpubs",
       "collapsed": true,
       "gridPos": {
@@ -2905,7 +2690,7 @@
       },
       "panels": [
         {
-          "id": 41,
+          "id": 38,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2983,7 +2768,7 @@
           ]
         },
         {
-          "id": 42,
+          "id": 39,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3087,7 +2872,7 @@
     },
     {
       "type": "row",
-      "id": 43,
+      "id": 40,
       "title": "Runtime: GHC's garbage collector",
       "collapsed": true,
       "gridPos": {
@@ -3098,7 +2883,7 @@
       },
       "panels": [
         {
-          "id": 44,
+          "id": 41,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3176,7 +2961,7 @@
           ]
         },
         {
-          "id": 45,
+          "id": 42,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3242,7 +3027,7 @@
           ]
         },
         {
-          "id": 46,
+          "id": 43,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3320,7 +3105,7 @@
           ]
         },
         {
-          "id": 47,
+          "id": 44,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3387,7 +3172,7 @@
           ]
         },
         {
-          "id": 48,
+          "id": 45,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3453,7 +3238,7 @@
           ]
         },
         {
-          "id": 49,
+          "id": 46,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"

@@ -5,13 +5,6 @@
 
 packages:
 - completed:
-    hackage: hashtables-1.4.2@sha256:4940cab94a15d469845ccf5225f9cb3d354c15e8127ebb58425c8b681f7721d9,10386
-    pantry-tree:
-      sha256: 65107f0c970351b971ea1f676a5e00b61e37c298a4c83c867d937f2a774501eb
-      size: 2895
-  original:
-    hackage: hashtables-1.4.2
-- completed:
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
     git: https://github.com/jprupp/haskoin-core
     name: haskoin-core
@@ -34,17 +27,6 @@ packages:
     commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
     git: https://github.com/jprupp/haskoin-client
 - completed:
-    commit: 040d50b225139d3f8509cca491ff88fbd51527be
-    git: https://github.com/jprupp/rocksdb-query
-    name: rocksdb-query
-    pantry-tree:
-      sha256: ae5ce1f32cb1d9ea5188d91d419a6d89877c302adb832456658c8cd79b7a7dfc
-      size: 816
-    version: 0.9.0
-  original:
-    commit: 040d50b225139d3f8509cca491ff88fbd51527be
-    git: https://github.com/jprupp/rocksdb-query
-- completed:
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
     git: https://github.com/jprupp/bytewise
     name: bytewise
@@ -66,17 +48,6 @@ packages:
   original:
     commit: 11cf6c195d3a06a83313b363574ad51c961f29bb
     git: https://github.com/jprupp/sediment
-- completed:
-    commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
-    git: https://github.com/jprupp/rocksdb-haskell
-    name: rocksdb-haskell-jprupp
-    pantry-tree:
-      sha256: 651885d5ad1906750273cc7fde63ae862c719645051698e5c066bcc68005db8f
-      size: 1450
-    version: 3.0.0
-  original:
-    commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
-    git: https://github.com/jprupp/rocksdb-haskell
 - completed:
     commit: 589c7d4ef5097d0f170206455e3cf9a5d1518274
     git: https://github.com/jprupp/warpy
