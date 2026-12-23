@@ -180,6 +180,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Coalesce (Coalesce, coalesced, newCoalesce)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Common
   ( Counted (..),
@@ -279,6 +280,7 @@ import System.Metrics.StatsD
     incrementCounter,
     newStatCounter,
   )
+import System.Timeout (timeout)
 
 -- | How a store takes part in a fleet.
 data MemberConfig = MemberConfig
@@ -437,7 +439,11 @@ data Member (n :: Net) = Member
     started :: !(TVar (Maybe BlockStart)),
     -- | the view of the pool in memory, and the mark of the newest state
     -- that a request read from Redis ("Haskoin.Store.Fleet.PoolView")
-    viewing :: !Viewing
+    viewing :: !Viewing,
+    -- | the read of Redis that says whether the pool is short, when that
+    -- view is not fresh: one for all who ask at the same moment
+    -- ('memberShortfall')
+    asking :: !(Coalesce D.Shortfall)
   }
 
 -- | The start of the timing of the pool after a block: the measure of how
@@ -522,6 +528,7 @@ newMember config redis db = do
   addrLists <- T.newAddrLists addrListBytes
   wholeJoins <- newIORef 0
   viewing <- newViewing
+  asking <- newCoalesce
   return Member {keys = fleetKeys config.prefix 32, ..}
 
 -- | Follow the news of the pool and keep the view of it in memory
@@ -592,16 +599,25 @@ noteSynced m = writeTVar m.synced True
 -- @restoring@ of the check @mempool@ and @rebuilding@ of the check
 -- @fleet@ of @\/health@. Taken from the view of the pool in memory when
 -- that is fresh ('memberFreshView'), so at most one second old; otherwise
--- read from Redis now, in one round trip ('fleetShortfall'). It is not
--- what the member noted at its last turn: the move or the restart takes
--- the transactions out of the shared pool and counts itself in one step,
--- so every store, keeper or not, says that the pool is short within a
--- second of it, whatever its last turn saw.
+-- read from Redis now, in one round trip ('fleetShortfall') for all who
+-- ask at the same moment, which throws if Redis does not answer it within
+-- 'shortfallWait'. It is not what the member noted at its last turn: the
+-- move or the restart takes the transactions out of the shared pool and
+-- counts itself in one step, so every store, keeper or not, says that the
+-- pool is short within a second of it, whatever its last turn saw.
 memberShortfall :: Member n -> IO D.Shortfall
 memberShortfall m =
   freshView m.viewing >>= \case
     Just v -> return v.shortfall
-    Nothing -> fleetShortfall m.redis m.keys
+    Nothing -> coalesced m.asking (timeout shortfallWait (fleetShortfall m.redis m.keys) >>= maybe mute return)
+  where
+    mute = throwIO (userError "Redis did not say in time whether the pool is short")
+
+-- | How long 'memberShortfall' waits for Redis, in microseconds: two
+-- seconds. hedis bounds the connection and not the answer of a command, so
+-- @\/health@ would wait for as long as a Redis that froze.
+shortfallWait :: Int
+shortfallWait = 2000000
 
 -- | Whether this store keeps the pool of its fleet, as its last turn took
 -- or renewed the keeping ('memberTurn'): @keeper@ of the check @fleet@

@@ -179,7 +179,8 @@ A replay after a move (`TipMoved`) always goes to Redis. A pin taken from a view
 because the tip moved three times or the pool was emptied within *W*, gets `gone`. The replay must not take the same
 view again, or it would spend its three tries at once.
 
-`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis.
+`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis, once for all
+the requests of the moment, and gives Redis two seconds: a Redis that does not say counts as a pool that is short.
 
 ## Why it is right
 

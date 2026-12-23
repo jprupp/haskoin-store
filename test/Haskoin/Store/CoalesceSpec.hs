@@ -1,8 +1,8 @@
--- | The runs of an action that calls share ("Haskoin.Store.Web.Config"),
+-- | The runs of an action that calls share ("Haskoin.Store.Coalesce"),
 -- when a caller is killed. Every wait is for an event: a run says that it
 -- started and ends when told to, and a caller waits when its thread is
 -- blocked.
-module Haskoin.Store.Web.ConfigSpec (spec) where
+module Haskoin.Store.CoalesceSpec (spec) where
 
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.Async (Async, asyncThreadId, wait, waitCatch, withAsync)
@@ -12,8 +12,8 @@ import Control.Monad (join, void)
 import Data.Either (isLeft)
 import Data.IORef (atomicModifyIORef', newIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..))
+import Haskoin.Store.Coalesce (coalesced, newCoalesce)
 import Haskoin.Store.Integration.Backoff (blockedWithin)
-import Haskoin.Store.Web.Config (coalesced, newCoalesce)
 import System.Timeout (timeout)
 import Test.Hspec
 

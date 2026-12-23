@@ -96,6 +96,7 @@ library
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
       Haskoin.Store.Check
+      Haskoin.Store.Coalesce
       Haskoin.Store.Codec
       Haskoin.Store.Common
       Haskoin.Store.Cores
@@ -421,6 +422,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.SpreadSpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CheckSpec
+      Haskoin.Store.CoalesceSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.CoresSpec
@@ -452,6 +454,7 @@ test-suite spec
       Haskoin.Store.Fleet.PoolSums
       Haskoin.Store.Fleet.PoolViewSpec
       Haskoin.Store.Fleet.RedisSpec
+      Haskoin.Store.Fleet.ShortfallSpec
       Haskoin.Store.FleetSpec
       Haskoin.Store.FollowSpec
       Haskoin.Store.Histories
@@ -529,7 +532,6 @@ test-suite spec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.AnswersSpec
       Haskoin.Store.Web.CertificatesSpec
-      Haskoin.Store.Web.ConfigSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
       Haskoin.Store.Web.ExposureSpec
