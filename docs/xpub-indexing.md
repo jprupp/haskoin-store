@@ -146,7 +146,7 @@ first, as a stream of groups. A group is one transaction with the members it tou
 Every endpoint that lists the transactions of addresses or keys uses it.
 
 - A member from a page brings its head. The join reads its history only when the page asked for goes below it.
-- A loose member brings its balance record: no transaction means no read, and otherwise one seek at its newest
+- A loose member brings its balance record: no transaction means no read, and otherwise one range read at its newest
   row.
 - A member that the pool touches starts with its postings.
 - Above the bound of a key the join knows everything. When it reaches the bound, it asks for the next pages of
@@ -155,8 +155,8 @@ Every endpoint that lists the transactions of addresses or keys uses it.
   skipped transaction is read. Numbers become places and ids once, for the page shown.
 - **An offset into the chain of one key** (`/xpub/X/transactions` past the key's transactions in the pool, with
   no start, and no address of the key past its cuts) passes over whole ranges by their counts. From the range
-  where it ends, each range is read alone: the row of that range of each address that it marks, by multi-gets
-  split over the cores, with no join and no iterator; the rest of the offset passes over its numbers, and older
+  where it ends, each range is read alone: the row of that range of each address that it marks, by reads of many keys
+  at once, split over the cores, with no join; the rest of the offset passes over its numbers, and older
   ranges are read the same way until the limit is reached. So such a request reads no page and no row outside the
   ranges it shows, whatever the size of the key. A root whose ranges are not built has them built by this
   request, from the whole history of the key, which answers it too; it is the only request at an offset that

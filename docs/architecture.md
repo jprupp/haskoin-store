@@ -22,10 +22,10 @@ follows one full node, Bitcoin Core or Bitcoin Cash Node, which does both. From 
 
 What the store builds lives in two places of its own; the node's files are the third:
 
-- an index of the whole chain in **RocksDB**, a key-value database that runs inside the store's process and keeps
-  its data on the store's disk. RocksDB keeps its keys sorted by their bytes, and the whole layout below rests on
-  that: to read a list, it jumps to the first key that starts the right way (a **seek**) and reads on in order (a
-  **scan**);
+- an index of the whole chain in a **sediment folder**: flat files on the store's disk, written once and never
+  changed, with a small text file, the manifest, that names them. The newest blocks are held in memory until they are
+  folded into the files. The files keep their keys sorted by their bytes, and the layout below rests on that: to read a
+  list, the store jumps to the first key that starts the right way (a **seek**) and reads on in order (a **scan**);
 - a mirror of the node's mempool in **Redis** (or Valkey, a compatible server), a key-value server in memory that
   several stores can share.
 
@@ -39,32 +39,16 @@ The words that every page shares (store, node, fleet, keeper, the pool, view, de
 | Word | What it means here |
 | --- | --- |
 | **block record, undo record** | One block as it sits in a `blk*.dat` file, and what the node writes beside it to take it back: the outputs that it spent, as they sit in a `rev*.dat` file. The store reads the undo record to take a block back too. |
-| **column family** | One of the separate key spaces of a RocksDB database, each with its own settings. A family holds one kind of key, or a few related kinds. |
-| **BlockRef**, **place** | The place of a transaction in the chain, in 9 bytes: one type byte, 4 bytes for the height of its block and 4 for its position in the block. Most keys name a transaction this way instead of by its 32-byte id. |
-| **merge record** | A RocksDB write that says how a value changes ("add 5"), without reading it first. |
+| **sediment folder**, **manifest** | The store's database: flat files that are written once, and a small text file, the manifest, that names the files in use. Writing a new manifest is the only commit. |
+| **table** | One of the sets of records in the folder (`blocks`, `txs`, `ids`, `txids`, `spenders`, `addresses`, `coins`, `tokens`). |
+| **step**, **recent layer**, **fold** | A step is what one block adds to every table. The steps that are not in the files yet are the recent layer, held in memory. A fold moves the oldest steps to the files and writes a new manifest. |
+| **tx number** | How many transactions come before a transaction in the main chain. It names a transaction in the tables. |
+| **combine** | The function that joins two records of one key into one ("add 5"), so that a block writes how a value changes without reading it first. |
 | **the node's best block**, **the store's tip**, **the fleet tip** | Three different blocks. The first is the newest block of the node's chain; the second is the newest block in this store's database; the third is the block that every store of a fleet answers from (below). |
 | **turn** | What a store does every two seconds, and at once at a new block: tell Redis which blocks it has, and, if it is the keeper, move the fleet tip (`memberLoop` of `Fleet.Member`). |
 | **xpub** | An extended public key: one key from which a wallet derives all its addresses. Requests about one ask about all its addresses at once. |
 | **reorganisation** | The node switches to another chain: some of its newest blocks are dropped and others take their place. |
 | **bootstrap** | Building an empty database straight from the node's files, far faster than importing every block. |
-
-### The colours of the figures
-
-Every figure of this page draws a field of a key or a value in the same colour for the same kind of thing. A dashed
-box has no fixed size.
-
-| Colour | What it is |
-| --- | --- |
-| grey | the **kind byte** that starts every key of the database, and says which kind of key it is |
-| dark blue | the **type byte** inside an address, which says which kind of address it is |
-| light blue | the hash of an address |
-| orange | a place in the chain (a BlockRef, or its height and position) |
-| green | a hash: the id of a transaction or of a block |
-| purple | a number: a count, an index, an offset, a height used as a number |
-| yellow | an amount of satoshis (1 bitcoin is 100,000,000 satoshis) |
-| red | an output script, the condition that spending an output must meet |
-| brown | a token category (CashTokens, the tokens of Bitcoin Cash) |
-| blue-grey | raw bytes: a block record, an undo record, a folder's path |
 
 ## The parts and how data flows
 
@@ -78,12 +62,12 @@ flowchart LR
   subgraph store["One store"]
     link["Node.Link"]
     follower["Follower"]
-    importer["Logic, Writer"]
+    importer["Logic, Step"]
     mirror["Mirror"]
     member["Fleet.Member"]
     web["Web server"]
   end
-  rocks[("RocksDB")]
+  folder[("Sediment folder")]
   redis[("Redis or Valkey")]
   client(["Clients"])
   rpc <--> link
@@ -91,10 +75,10 @@ flowchart LR
   link -- "wake" --> follower
   link -- "heard" --> mirror
   files -- "read only" --> follower
-  follower --> importer --> rocks
+  follower --> importer --> folder
   mirror -- "puts, withdrawals" --> member
   member -- "decisions" --> redis
-  rocks -- "view at the fleet tip" --> web
+  folder -- "view at the fleet tip" --> web
   redis -- "pool, xpub trees, tip" --> web
   web <--> client
 ```
@@ -111,10 +95,10 @@ The modules, in the order in which data passes through them:
 | The follower | `Haskoin.Store.Follower`, `Haskoin.Store.Follow` | Decides, one step at a time, which block to take in or take back, so that the store ends on the node's best chain. |
 | The watch | `Haskoin.Store.Node.Shared`, `Node.Watch` | Finds each block in the node's files by walking them, and knows which parts of those files are final: after a crash the node may write over the newest part. It watches the names and sizes of the files of the node's block index to see when the node flushed (wrote what it has to disk), and never reads that index. |
 | The reader of the node's files | `Haskoin.Store.BlockFiles` | Opens the node's `blocks` folder for reading only, with its key, and reads a block or an undo record at its place, or walks a whole file. The follower, the requests, the watch and the bootstrap all read through it. |
-| The import | `Haskoin.Store.Logic`, `Database.Writer` | Turns one block into one atomic RocksDB write: every index at once, or nothing. |
+| The import | `Haskoin.Store.Database.Logic`, `Database.Step` | Turns one block into one step: every table at once, or nothing. |
 | The mirror | `Haskoin.Store.Mirror`, `Mirror.Run`, `Mirror.Node` | Keeps the pool in Redis equal to the node's mempool, from what ZeroMQ says and what the RPC answers. Only the keeper runs it. |
 | The member | `Haskoin.Store.Fleet.Member` | The store as one of a fleet: it reports its blocks, moves the fleet tip, writes the pool. |
-| The web server | `Haskoin.Store.Web` | Answers requests from RocksDB, as it was at the fleet tip, with the pool on top. |
+| The web server | `Haskoin.Store.Web` | Answers requests from the folder, as it was at the fleet tip, with the pool on top. |
 | The wiring | `Haskoin.Store.Manager` | Starts them all in order and stops them together. |
 
 ### A new block
@@ -127,15 +111,15 @@ sequenceDiagram
   participant N as Node
   participant F as Follower
   participant W as Watch of the files
-  participant D as RocksDB
+  participant D as Folder
   participant M as Member
   participant R as Redis
   N->>F: hashblock (ZeroMQ)
   F->>N: getblockheader, getblockhash (RPC)
   F->>W: where is this block?
   W-->>F: file, offset, and its undo record
-  F->>D: import: one batch with every index and the places
-  F->>M: noteBest: take a view (a RocksDB snapshot)
+  F->>D: import: one step with every table and the places
+  F->>M: noteBest: take a view
   M->>R: turn: report my blocks
   M->>R: the keeper: move the fleet tip to its newest block
   Note over M,R: the same move publishes the pool without what the block confirmed
@@ -188,7 +172,7 @@ flowchart TD
   adm -- "yes" --> tip["read the fleet tip in Redis"]
   tip --> view{"no tip yet, or no view of it?"}
   view -- "yes: this store cannot answer" --> behind["503 behind-fleet"]
-  view -- "it has one" --> chain["RocksDB at that block: balance row"]
+  view -- "it has one" --> chain["the folder at that block: balance record"]
   chain --> pool["the pool in Redis: what the mempool adds"]
   pool --> answer(["one answer, of one block"])
 ```
@@ -198,8 +182,8 @@ refused with 429 (Too Many Requests: come back later) when the line is full. Lig
 `/events`, never wait.
 
 Every store of a fleet answers from the same block, the **fleet tip**: the keeper's newest block ([one-fleet.md,
-"Why"](one-fleet.md#why)). A store keeps a **view** of each recent block of its own, a RocksDB snapshot: the
-database as it was right after that block, which later writes do not change (`Database.Views`). So it can answer
+"Why"](one-fleet.md#why)). A store keeps a **view** of each recent block of its own: the
+database as it was right after that block, which later blocks do not change (`Database.Views`). So it can answer
 from a block older than its newest. A store answers 503 (Service Unavailable) with the error `behind-fleet` when
 Redis has no fleet tip yet, or when it has no view of that block: it has just started, or it is still building its
 database (`Web.Preparing`), or the tip moved past its views between two tries.
@@ -218,111 +202,113 @@ How many heavy requests run at once, and what waits: see [congestion-control.md]
 A **fleet** is the stores that share one Redis; a single store is a fleet of one and runs the same code. Redis
 holds what must be the same for every store: the fleet tip, the pool, the trees of xpubs (`xt*`), and the
 stream of events (`fleet:events`) that `/events` sends to its clients, a message for each new block and each new
-transaction. Each store keeps its own RocksDB, built from its own node. The design and its cost:
+transaction. Each store keeps its own folder, built from its own node. The design and its cost:
 [one-fleet.md](one-fleet.md). Why nothing that runs at once can break it: [concurrency.md](concurrency.md). What
 happens to the pool when the tip moves: [fleet-mempool.md](fleet-mempool.md), "In one step".
 
-## The database: RocksDB, key by key
+## The database: a folder of flat files
 
-The database holds the chain and nothing else: no mempool, and no bytes of any transaction. Every key starts with
-one byte that says its kind, the **kind byte**, so that keys never collide. Each column family holds one kind or a
-few related kinds, with settings that suit how they are read. The full table is in the header of
-`Haskoin.Store.Database.Types`; the families and their settings in `columnFamilyConfig` of
-`Haskoin.Store.Database.Reader`.
+The database holds the chain and nothing else: no mempool, and no bytes of any transaction. It is a **sediment
+folder**: flat files that are written once and never changed, and a small text file, the **manifest**, that names the
+files that make up the database now. A new manifest is written beside the old one and renamed over it, and that
+rename is the only commit. The files are made by the library `sediment`; the store gives it the tables below and the
+rules that join records (`Haskoin.Store.Database.Schema`, the bytes of every record in `Haskoin.Store.Database.Records`).
 
-Some families give RocksDB a **prefix length**: the first bytes of a key that every key of one list shares. For
-each file, RocksDB then keeps a **Bloom filter** of the prefixes in it, a small table that answers "surely not
-here" or "maybe here", so that a seek skips the files that cannot hold the list. The figure marks each prefix with
-a bracket.
+The newest 100 to 116 blocks are not in the files yet. Each block that the store imports is one **step**: what that
+block adds to every table. The steps not yet on disk are the **recent layer**, an immutable value in memory. Every 16
+blocks, a **fold** moves the oldest steps to the files and writes a new manifest. A **join** now and then rewrites the
+files of a table as one. The store folds and joins in a thread of its own, when the import tells it that there is a
+new block (an event, not a clock). A **view** is the files of one manifest and the layer at one step. It never
+changes, and a request reads one view.
 
-![Every column family, its keys and its values](figures/column-families.svg)
+| Table | What it is | Its key or index |
+| --- | --- | --- |
+| `blocks` | One record for each block of the main chain, of 200 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
+| `txs` | Where each transaction starts in its block's record, where its coins start in the block's undo record, and where its first output is. 12 bytes. | tx number |
+| `ids` | The id of each transaction, 32 bytes. | tx number |
+| `txids` | The tx number of an id. A hash index, with a seed that belongs to the folder. | txid |
+| `spenders` | The transaction and input that spend each output; all ones if nothing does. 8 bytes. | output number |
+| `addresses` | For each address: its balance, and its history, in rows of one span each. | address key, then a number of 4 bytes |
+| `coins` | The unspent outputs of each address: amount, and the script if it is not the usual script of the address. | address key, transaction number, output index |
+| `tokens` | The CashTokens records (below). Bitcoin Cash only. | kind, then 65 bytes |
 
-### The place of a transaction
+A **tx number** is the count of transactions before a transaction in the main chain, in 4 bytes; an **output number**
+is the same count of outputs. Both are the same on every store and after every rebuild. The first four tables are
+**arrays**: record number *n* is at offset *n* times the record size. `spenders` is a table of **slots**, written as the
+blocks come, which a later block fills. Each slot has a stamp, the spender's tx number, and a view has a bound, its
+count of transactions: a slot whose stamp is at or above the bound reads as empty, so a view never sees a spender that
+a newer block wrote. `addresses`, `coins` and `tokens` are **sorted runs**: records sorted by their key bytes, in
+files, with the layer holding the newest. To read a list, the store jumps to the first key that starts the right way
+(a **seek**) and reads on in order (a **scan**), and the library joins what the layer, the recent files and the base
+say. The store never sees the tiers.
 
-Most keys name a transaction by where it is in the chain, except the histories of addresses, which use its number
-(next section). A place is 9 bytes where an id is 32, and its bytes sort
-the newest transaction first, so a page of the coins of an address is one seek and a short scan:
-
-![The bytes of a BlockRef](figures/blockref.svg)
-
-A place names a transaction only through the block at that height, whose row lists the ids of its transactions.
-So the store first cuts a page of places or numbers, then reads the ids from the rows of the blocks involved, each
-block once (`getTxIdsAt` of `Database.Query`).
+![The three storage layers](figures/storage-layers.svg)
 
 ### The number of a transaction
 
-The history of an address must answer three questions fast: which are its newest transactions, how many to skip,
-and how much each moved, all without reading a transaction. So every transaction of the chain has a **number**:
-how many transactions come before it. The first transaction of block 0 is number 0, and the number of
-the first transaction of a block is stored with the block (`first` of its head).
+The history of an address must answer three questions fast: which are its newest transactions, how many to skip, and
+how much each moved, all without reading a transaction. So the history keeps numbers, not ids.
 
-- **The history of an address** is one row for each **span** of 65,536 numbers, about twenty Bitcoin blocks of
-  today (`addr-tx`): the key is `0x05`, the address and the span with every bit turned, so that the newest span
-  sorts first. The value is the **entries** of the address in that span, the newest first. An entry
-  is the low 16 bits of the number, one byte with the lengths of two amounts, and the amount that the transaction
-  pays to the address and the amount that it spends from it, each in as many bytes as it needs; an entry that
-  spends adds one byte with the length of the fee of the transaction and the fee (`encodeEntries` of
-  `Database.Types`). So the amounts and the fees are in the history, and the count of a span is one pass over
-  the lengths. A page of the newest entries of a long row decodes only the front of the row (`newestEntries`).
-- **The block of a number** is in the family `number`: the key is `0x1f` and the number of the first transaction
-  of a block, with every bit turned; the value is the height and the hash. One seek to the key of any number lands
-  on the block that holds it. The family has no prefix and no Bloom filter, since a seek crosses keys. It is the
-  last of the families, and is the one that keeps a store of an older layout out: RocksDB refuses to open a
-  database without all of its families.
-- **A number names a transaction only together with a block.** A reverted block's `number` row is deleted, and
-  its numbers are used again by the block that replaces it. So every reader has the block: its RocksDB view, or
-  the block hash of a tree in Redis.
-- **Spenders, coins and the other rows keep their places.** Only the histories and the heads use numbers.
-
-**The history merge operator.** A block adds entries to rows that it does not read. The import gathers them in a
-table, for each address and span, in the way of the balances: an entry for a row that the batch holds whole goes
-into that value; otherwise it joins a list of pending entries. At the end of the batch, a pending list is sorted
-by number, newest first, and written as one merge record, and RocksDB puts it in front of the row, with a
-function in C (`haskoin-store-history-1`, `Database.Merge`, `cbits/haskoin_store_merge.c`). Both functions join
-bytes and cannot fail. A row stays newest first, since every number of a block is above those of the blocks
-before it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not
-the order of the block, so entries are not written as they come. A revert reads the rows of the spans of the
-block and writes them whole, without the entries at or after the first number of the block.
-
-**The join.** The history of one address is read from the newest span down. The history of a wallet is the join of
-many such streams, and of the pool, newest first ([xpub-indexing.md](xpub-indexing.md#the-join)). A page of 50
-transactions of a wallet reads the rows of its newest spans, and the ids of 50 transactions.
+- **The history of an address** is one row for each **span** of 65,536 numbers, about twenty Bitcoin blocks of today.
+  The key is the address key and the span with every bit turned (`~span`), so that the newest span sorts first. The
+  value is the **entries** of the address in that span, the newest first. An entry is the low 16 bits of the number,
+  one byte with the lengths of two amounts, and the amount that the transaction pays to the address and the amount
+  that it spends from it, each in as many bytes as it needs; an entry that spends adds one byte with the length of the
+  fee of the transaction and the fee (`encodeEntries` of `Haskoin.Store.Database.Types`). So the amounts and the fees
+  are in the history, and the count of a span is one pass over the lengths. A page of the newest entries of a long row
+  decodes only the front of the row (`newestEntries`).
+- **The block of a number** is found in the `blocks` table, which holds the number of the first transaction of each
+  block: a search in memory (`heightOfNumber`). A place in the chain, with a height and a position, is worked out
+  from the number the same way.
+- **A number names a transaction only together with a block.** A block taken back frees its numbers, and the block that
+  replaces it uses them again. So every reader has the block: its view, or the block hash of a tree in Redis.
 
 ### Addresses
 
-An address in a key is a type byte and a hash. The first 22 bytes of every key of one address are the same: the
-kind byte, the type byte and 20 bytes of the hash. That is the prefix that the families of addresses give to
-RocksDB:
-
-![The keys of an address](figures/address-keys.svg)
+A key of `addresses` or `coins` names an address by 12 bytes: the first 12 bytes of SipHash-2-4 of the address bytes, keyed
+with the seed of the folder. The seed makes the key one that nobody can choose to collide with another. The key of a
+holder of a CashTokens category is the exception: it holds the address bytes themselves, because the API lists holders in
+the order of those bytes. The key of `addresses` is 16 bytes: the address key and 4 bytes that say what the record is. 0 is
+the balance of the address, and `~span` is a row of its history. Both sort under the address, balance first.
 
 ### Balances, without a read
 
-A block changes the balance of every address that it pays or spends from. Reading each balance to change it was
-most of the reads of a block. So the import writes, for each address, a **merge record** instead: a small record
-that holds only the change to each of the five numbers of a balance. RocksDB adds those changes to the stored
-balance later, with a function in C (`Database.Merge`, `cbits/haskoin_store_merge.c`): when the key is read, or
-when it rewrites its files in the background (a **compaction**). Reading a balance is a few microseconds slower.
-Taking a block back, which is rare, still reads the balance and writes it whole.
-
-![A balance and its merge records](figures/balance-merge.svg)
+A block changes the balance of every address that it pays or spends from. Reading each balance to change it was most of
+the reads of a block. So a step holds, for each address, a record that has only the change to each of the five numbers of
+a balance. When two records of one key meet, the library calls a function of the store (`combine`) that adds them. It
+meets in the layer, at a fold and at a join, and when a key is read. A balance is a few numbers, each in as many bytes as
+it needs. A change may hold a number that wrapped below zero: the sums are modulo 2^64, so a change is a sum. A row of
+history joins in the same way: the entries of the newer record go in front of those of the older one, and two entries of
+one number become one. The other tables keep the newer record; an empty record deletes. `Haskoin.Store.Database.Records`
+holds all of these rules.
 
 ### A transaction's bytes, from the node's files
 
-The `tx` family says only where a transaction is. Its bytes, and the coins that it spends (the outputs, from its
-undo record), are read in the node's files, at the places that the import of its block recorded
-(`Haskoin.Store.Database.Bodies`):
+The database says only where a transaction is. Its bytes, and the coins that it spends (the outputs, from its undo
+record), are read in the node's files (`Haskoin.Store.Database.Bodies`), in these steps:
 
-![How a transaction is read from the node's files](figures/tx-read.svg)
+| Step | Read | Gives |
+| --- | --- | --- |
+| 1 | `txids`, then `ids` to confirm the candidate | the tx number of the id |
+| 2 | `blocks` (in memory) | the block that holds the number, and the places of its block record and undo record |
+| 3 | `txs`, the record of the number and the next one | where the transaction starts and ends in the block record, and where its coins start and end in the undo record |
+| 4 | two reads of the node's files | the bytes, and the coins |
 
-If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that
-the store recorded. So the bytes are taken only if they hash to the id.
+If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that the store
+recorded. So the bytes are taken only if they hash to the id.
 
-A block is taken back from the node's files too, from its block record and its undo record, at any depth: the node
-keeps both for every block, on its chain or off it. The store keeps no copy of either. The one case that a copy
-would serve is rare: the node crashes before it flushes, forgets the store's newest blocks, writes other blocks
-over their places, and then makes a chain without them. Then the store cannot take its block back, and stops for
-good, saying that only a new database mends it ([shared-files.md](shared-files.md), "A block that the files lost").
+The unspent output of an outpoint has no row of its own. It is read from the transaction in the node's files, if the slot
+of its output in `spenders` is empty.
+
+**Taking a block back.** A view above the files is dropped, not undone: the store drops the steps above the parent of the
+block, and no file is read or written. The block is kept in memory, with the ids of its transactions, as a block taken
+back, for the requests that still read the views of before and for the fleet, which needs it to find the way between two tips.
+That memory is lost at a restart. The store takes back up to 100 blocks this way, which is as many as the layer holds.
+A deeper reorganisation is a rebuild ([A reorganisation](#a-reorganisation)).
+
+**The tags.** The manifest also holds a few lines of the store's own: the version of the layout (`store-version`), the
+node's folders (`block-mode`, [block-files.md](block-files.md)) and the first block file that the node may still write in
+(`left-for-good`, [shared-files.md](shared-files.md)).
 
 ## Extended public keys
 
@@ -406,8 +392,8 @@ The rules behind it, decisions of the project:
 
 ## A reorganisation
 
-The store follows a reorganisation of any depth, and never answers from a database that is half-way between two
-chains.
+The store follows a reorganisation of up to 100 blocks, and never answers from a database that is half-way between two
+chains. A deeper one makes the store build its database again.
 
 The node says whether a block is on its best chain by its `confirmations` in `getblockheader`: 1 or more if it is,
 -1 if it is not, and an error if it does not have the block at all. The rule (`next` of `Haskoin.Store.Follow`), in
@@ -433,7 +419,7 @@ sequenceDiagram
     else another block, or none and my tip is off your chain
       Note over F,M: Requests go on, from the fleet tip.<br/>/health says reorganising, and passes.
       loop until the tip is on the best chain
-        F->>F: revertBlock, from the block and undo records in the node's files
+        F->>F: take the block back: drop its step
       end
       loop until the tip is the node's best
         F->>F: import the next block
@@ -448,11 +434,16 @@ sequenceDiagram
 ```
 
 The store takes one block back at a time, and asks the node again after each: two questions more for each block
-taken back. Reorganisations are rare, and a block taken back is never on the path of the import of a new block on
-top of the tip, which is the one that must be fast. If the node's files no longer hold a block that the store must
-take back (the crash above, followed by a chain of other blocks), the store stops for good with a message that says
-so, and goes on answering from its own chain (`BlockNotInFiles`, [node.md, "What stops the
-store"](node.md#what-stops-the-store)).
+taken back. Taking a block back drops its step from the recent layer. It reads no file, not the node's and not the
+folder's, so it works even when the node has forgotten the block. The store keeps the 100 newest blocks in the layer for
+this. Reorganisations are rare, and a block taken back is never on the path of the import of a new block on top of the
+tip, which is the one that must be fast.
+
+**A reorganisation deeper than 100 blocks** is a rebuild. The follower writes the marker `rebuild` in the store's folder
+for the network, the store stops as at any stop, and the program exits with status 75, which whatever starts the store
+starts again. At that start the store deletes its database and builds it again from the node's files, as for an empty one
+([bootstrap.md](bootstrap.md)). `/health` answers 503 with the check `preparation` meanwhile. To its fleet, this store
+stopped and a new one joined.
 
 A move of the fleet tip over more than 50 blocks (`farthest` of `Haskoin.Store.Fleet`) does not read the way
 between the two tips: the member starts the pool again from the new tip ([fleet-mempool.md](fleet-mempool.md),
@@ -472,30 +463,25 @@ it. No answer mixes two chains. The move empties nothing, so there is nothing to
 ## The bootstrap
 
 A store with an empty database on a long chain does not import block by block: that is far too slow on a long chain. It
-builds the database from the node's files directly (`Haskoin.Store.Bootstrap`), up to the node's best block when
-the bootstrap starts, then follows the node from there as usual. The result is the database that importing every
-block would have left, key for key.
+builds the folder from the node's files directly (`Haskoin.Store.Bootstrap`), up to 100 blocks below the node's best
+block when the bootstrap starts, then imports those last 100 blocks one by one and follows the node from there as
+usual. The 100 blocks are the recent layer that a store must hold before it can take back a block. The result is the
+database that importing every block would have left.
 
 ```mermaid
 flowchart TD
-  flush["1. the end: the node's best block; the node flushes its files"] --> map
+  flush["1. the end: the block 100 below the node's best; the node flushes its files"] --> map
   map["2. map the node's files: which block is where, with its undo record"] --> scan
   scan["3. scan every block file, on every core, in C"] --> recs
   recs[("transaction rows, spends, address records, block facts")] --> join
   join["4. join every spend to its output: who spends each output"] --> tables
-  tables["5-7. sort into temporary files; write the tx, addr-tx, balance, spender tables"] --> coins
-  coins["8. read the block files again for the unspent outputs"] --> check
-  check{"9. their count and amount = the node's, from gettxoutsetinfo?"}
-  check -- "no" --> stop["stop, nothing written to the database"]
-  check -- "yes" --> rest["10-11. write the unspent, addr-out, block, height and number tables"]
-  rest --> load["12. ingest every table into RocksDB; CashTokens families, best block"]
-  load --> follow(["the store follows the node from the end"])
+  tables["5. write the blocks, transactions, ids, txids and spenders tables"] --> addr
+  addr["6. sort the address records into buckets; write the addresses, coins and tokens tables"] --> check
+  check{"7. the coins' count and amount = the node's, from gettxoutsetinfo?"}
+  check -- "no" --> stop["stop, no manifest written"]
+  check -- "yes" --> load["8. write the manifest: the database exists"]
+  load --> follow(["the store imports the last 100 blocks and follows the node"])
 ```
-
-The scan writes small records of fixed size, so that sorting is sorting bytes, and each table file is written once,
-from start to end:
-
-![The records of the scan](figures/bootstrap-records.svg)
 
 The steps, what is checked and what is trusted, what it costs, and how much disk and memory it needs:
 [bootstrap.md](bootstrap.md).
@@ -503,9 +489,10 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
 ## Design principles
 
 - **Index for the questions people ask.** Every index is laid out so that an API query is one seek and a short scan
-  in RocksDB, newest first, which keeps response times flat as the chain grows.
-- **Never half-write.** Each block is one atomic database write, and each change of the shared pool one step of
-  Redis. A crash leaves the store at the previous block, with no repair step on restart.
+  in the folder, newest first, which keeps response times flat as the chain grows.
+- **Never half-write.** The folder changes only when a manifest is renamed into place, and each change of the shared
+  pool is one step of Redis. A crash leaves the folder at its last manifest; the store replays the blocks above it from
+  the node's files before it takes part in the fleet, and every file that no manifest names is deleted.
 - **Unconfirmed transactions matter.** The mempool is one pool in Redis that every store of a fleet shares, the
   mirror of the node's mempool, indexed by address and ordered before confirmed history. A wallet sees a payment
   the moment the node takes it.
@@ -513,7 +500,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
   exact gap, and keeps a tree of the balances of their addresses in the Redis that the stores of a fleet share.
   Any store answers at once.
 - **Bounded resources.** API limits stop one request from monopolising the server, slow event clients are dropped,
-  and RocksDB memory has a budget.
+  and the recent layer is bounded: 100 to 116 blocks in memory.
 - **Operable.** A health endpoint that tells a load balancer when an instance is behind, StatsD metrics for
   everything, configuration through flags or environment variables, and nothing to configure at all for a store
   beside its node.
@@ -533,7 +520,8 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
 | Bodies read from the node's files | A few reads more per transaction; the store needs the node's files on the same machine | More than half of the database gone |
 | Redis on every install | One more server, even for one store on a laptop | One design for one store or many, so one design to test |
 | A store that loses Redis stops | A restart, by systemd or whatever runs it | No code that keeps a store half alive; the node refills the pool |
-| No copy of any block | A node that crashed, forgot the store's newest blocks, wrote over them and left them stops the store for good | A reorganisation of any depth from the node's files, and an import that writes nothing for it |
+| No copy of any block, and a layer of 100 blocks | A reorganisation deeper than 100 blocks makes the store build its database again | A block is taken back with no file read, and an import writes no log and no undo |
+| The newest blocks only in memory | After a crash the store replays up to 116 blocks from the node's files before it takes part in the fleet | One commit for each fold, not for each block; nothing to repair on disk |
 | No resumption of a bootstrap | A bootstrap killed at 90 % starts again | No progress records, no recovery paths to test |
 
 ## Where the code is
@@ -543,5 +531,4 @@ that says what it is for; the Haddock of the package (`haskell-dev docs`, or Hac
 `haskoin-node-files map btc ~/.bitcoin/blocks --tip "$(bitcoin-cli getbestblockhash)"` builds the map of a node's
 chain from its files, to compare with the node's best block. For the rest, see [README.md](README.md).
 
-The figures of this page are SVG files in `figures/`. Edit them with any text editor, and keep the colours of [the
-table above](#the-colours-of-the-figures).
+The figure of this page is an SVG file in `figures/`. Edit it with any text editor.

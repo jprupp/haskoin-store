@@ -15,25 +15,26 @@ the node's block and undo files, and never works block by block:
 - it matches every spend with the output it spends, in no order;
 - what is left unspent is the set of coins, whose count and amount it compares with what the node says of its
   own;
-- only then does it write the table files of the database, each from start to end, and the database takes them
-  in as they are: no log, no memtable, no compaction.
+- only then does it write the files of the folder, each from start to end, and last the manifest that names them:
+  no log, and nothing to compact.
 
 The node keeps running throughout. The store trusts the node for the rules of the chain: the bootstrap checks
 that the files are whole and agree with each other, and that the coins match the node's by count and amount.
 
-The result is the database that importing every block from genesis would leave, key for key, up to the node's
-best block when the bootstrap starts. The store then follows the node from there, and can take back any block
-the bootstrap wrote, from the node's files, as it takes back a block it imported.
+The result is the database that importing every block from genesis would leave, up to the block 100 below the node's
+best block when the bootstrap starts. The store then imports those last 100 blocks one by one, as it imports any new
+block, and follows the node from there. Those 100 blocks make its recent layer ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)),
+which is what lets it take back a block.
 
 ## Words used here
 
 | Word | What it means here |
 | --- | --- |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
-| **end** | The block where the bootstrap ends: the node's best block when the bootstrap starts. |
+| **end** | The block where the bootstrap ends: the block 100 below the node's best block when the bootstrap starts. |
 | **coin** | An output that nothing spends up to the end, and that can be spent. |
-| **bucket** | One of a few hundred temporary files that records are thrown into by the first bits of a key, so that each can be sorted in memory and becomes one table file. |
-| **table file** | A file of RocksDB's own format (SST), written outside the database and then taken in by it whole (`ingestFilesCF`). |
+| **bucket** | One of a few hundred temporary files that records are thrown into by the first bits of a key, so that each can be sorted in memory and written, in the order of the keys, to a table of the folder. |
+| **manifest** | The text file of the folder that names its files. A folder has a database only once its manifest is written. |
 | **kernel** | A small part written in C, because it does most of the processor work. |
 
 ## When a store bootstraps
@@ -71,24 +72,25 @@ of its `-rpcwhitelist`, is named with the method in `problem`, and the store ask
 it at its end. A bootstrap that stops, or a process killed in the middle of one, leaves the marker. The next
 start deletes the database and the temporary files and bootstraps again from nothing.
 
-**A reorganisation deeper than the store keeps.** A store takes back at most 100 blocks. When its node's chain
-leaves the store's further below the highest block that the store has been at, its follower writes the marker
-`rebuild` in the folder of the network (why, the block and the time), syncs it, and the store stops with status
-75. The next start moves the database aside, deletes it, and builds it from nothing as above; `rebuild` of the
-check `preparation` says why, and `/health` answers 503 until the store is ready.
+**A reorganisation deeper than the store keeps.** A store takes back at most 100 blocks, the ones of its recent
+layer. When its node's chain leaves the store's more than 100 blocks below the highest block that the store has been
+at, its follower writes the marker `rebuild` in the folder of the network (why, the block and the time), syncs it,
+and the store stops with status 75. The next start moves the database aside, deletes it, and builds it from nothing
+as above; `rebuild` of the check `preparation` says why, and `/health` answers 503 until the store is ready.
 
-**No margin.** The bootstrap ends at the node's best block, not some blocks below it. The store takes back a
-block that the bootstrap wrote like one it imported, from the node's files at the places the bootstrap
-recorded, so a reorganisation of the end is followed as any other. The check of the coins (step 9) names the
-end by its hash, not its height: both nodes keep the statistics of a block their best chain left, and a height
-would name another block after such a reorganisation.
+**The margin of 100 blocks.** The bootstrap ends 100 blocks below the node's best block, so that the store holds a
+recent layer of 100 blocks before it serves, and can take back a block with no file to read. The 100 blocks above are
+imported one by one when the bootstrap ends. The check of the coins (step 9) names the end by its hash, not its height:
+both nodes keep the statistics of a block their best chain left, and a height would name another block after a
+reorganisation.
 
 ## The steps
 
 `Haskoin.Store.Bootstrap` runs them in this order. The temporary files are
-in the folder `bootstrap` of the network, which is deleted at the end.
+in the folder `bootstrap` of the network, which is deleted at the end. The folder of the database, `db`, has no
+manifest until the last step, so a bootstrap that stops leaves no database.
 
-1. **The end.** The node's best block, and a flush of the node's
+1. **The end.** The block 100 below the node's best block, and a flush of the node's
    files to the drive (`gettxoutsetinfo none`, which both nodes begin with
    a flush; `nodeFlush` of `Haskoin.Store.Bootstrap.Node`). The blocks up
    to the end are then on the drive, and a node writes later blocks after
@@ -113,54 +115,38 @@ in the folder `bootstrap` of the network, which is deleted at the end.
    flat file, 8 bytes an output, and one bit for each output that nothing
    spends. It refuses a spend of an output that does not exist, an output
    spent twice, and a spend before its output.
-5. **The transactions**: each bucket of transaction rows is sorted and
-   written as a table file of `tx` (`Haskoin.Store.Bootstrap.Rows`, C in
-   `cbits/haskoin_store_table.c`).
-6. **The addresses**: the fundings of each block file are spread, each
-   with its spender read from the flat file, to the buckets of their
-   addresses; each bucket is sorted and written as table files of
-   `addr-tx` and `balance`. The step knows how many transactions the chain has before each block, so it turns
-   the place of each funding and of each spend into a transaction number. For each address it sums what each
-   number paid and spent, and writes one row for each span of 65,536 numbers, the newest span first, with the
-   entries and their amounts ([architecture.md](architecture.md#the-number-of-a-transaction)).
-7. **The spenders**: the flat file of the join, by range of heights, as
-   table files of `spender`.
-8. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are
+5. **The blocks, transactions and spenders** (`Haskoin.Store.Bootstrap.Blocks`): the `blocks` table, one record for
+   each height, with the places of the block and its undo record in the node's files; the `txs` and `ids` tables, one
+   record for each transaction in the order of the chain, so that the position of a record is the tx number; the `txids`
+   index, from the buckets of ids; and the `spenders` table, from the file of the join, with each stamp turned to the
+   order of the other tables (most significant byte first).
+6. **The addresses** (`Haskoin.Store.Bootstrap.Rows`): the fundings of each block file are spread, each with its
+   spender read from the flat file, to the buckets of their addresses. The step knows how many transactions the chain
+   has before each block, so it turns the place of each funding and of each spend into a tx number. Each bucket is sorted
+   in memory, and for each address the step sums what each number paid and spent, and writes one balance record and one
+   history row for each span of 65,536 numbers, the newest span first, with the entries and their amounts
+   ([architecture.md](architecture.md#the-number-of-a-transaction)), to the `addresses` table.
+7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are
    read once more; the coins kernel (`cbits/haskoin_store_coins.c`) steps
    over each transaction with no unspent output, nine in ten on a main
    network, and gives the others' coins. A coin is what a node holds in
    its own set: not an output that can never be spent (`OP_RETURN`, or a
    script over 10,000 bytes), nothing of the genesis block, and not the
    two coinbases of Bitcoin that later coinbases with the same ids
-   replaced (blocks 91,722 and 91,812).
+   replaced (blocks 91,722 and 91,812). The coins of each address, from buckets sorted in memory, go to the `coins`
+   table. There is no table of unspent outputs: an output is unspent if its slot in `spenders` is empty.
+8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the blocks where tokens may exist, sorted
+   in memory and written to the `tokens` table.
 9. **The check**: the count of the coins and their amount in satoshis
    against what the node answers to `gettxoutsetinfo none HASH`, of the
    end, whose `bestblock` must be the end. A difference stops the bootstrap,
-   with both counts and both amounts, before anything is written to the
-   database.
-10. **The tables of the coins**: `unspent`, and `addr-out` (the unspent
-    outputs of each address), from buckets of the coins sorted in memory.
-11. **The blocks**: the rows of each block (its data with the number of its first transaction, its places in
-    the node's files, the places of its transactions), of each height, and the table of numbers (`number`: the
-    block that holds each first number) (`Haskoin.Store.Bootstrap.Blocks`).
-12. **The load**: every table file into its family, then the indexes of
-    the tokens of Bitcoin Cash (`Haskoin.Store.Bootstrap.Tokens`, from the
-    blocks where tokens may exist, a few million rows written through
-    batches), the best block, and the first block file that the follower
-    must watch (`LeftForGoodKey`), so that the store's watch of the node's
-    files and its check of the chain start there, not at the genesis
-    block.
+   with both counts and both amounts, before the manifest is written.
+10. **The manifest**: the end block as the step of the folder, the count of each table, the bound of `spenders`, and the
+    tags: the version of the layout, the node's folders, and the first block file that the follower must watch
+    (`left-for-good`), so that the store's watch of the node's files and its check of the chain start there, not at the
+    genesis block. Writing it commits the folder. The temporary files are then deleted.
 
-The files of a family share no key and follow each other in key order, so the database puts each at its last
-level. A table file is written with the options of its family (`familyTable` of
-`Haskoin.Store.Bootstrap.Table`): its prefix, Bloom filter, partitioned index, and RocksDB's default
-compression, which the database uses too.
-
-**Why the large tables are written in C.** A Bitcoin bootstrap writes billions of rows, most of them of
-`addr-tx` and `spender`. Written one by one from Haskell, each would cost a foreign call and two pinned
-strings. The C writer makes each row where its record is, and Haskell works once for each file. The coins and
-the blocks, a few hundred million rows, are written row by row from Haskell, with their bytes made at their
-size (`unspentValBytes`, `addrOutRowBytes`).
+Every table is written once, from its first record to its last, in the order of its keys.
 
 **The genesis block.** The import indexes an output of the genesis block that pays an address. No network has
 one (their genesis blocks pay to a public key). A network that had one would stop the bootstrap rather than
@@ -181,9 +167,8 @@ The check compares a count and an amount, not a hash of every coin: a hash would
 files, so a coin lost, doubled or mangled shows in one of the two numbers.
 
 `Haskoin.Store.Bootstrap.EqualSpec` builds a database both ways from made-up chains of both networks and
-compares every key and value, which proves the C writer of the histories against the merge operator of the
-import. `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times
-each step on a made-up chain. The database comes out near 37 bytes a row.
+compares every record, which proves the records of the bootstrap against the steps of the import.
+`haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times each step on a made-up chain.
 
 ## What it needs
 
@@ -193,12 +178,8 @@ files are largest after the join: some 520 GB on Bitcoin (24 bytes for each of 3
 outputs with an address, 40 for each transaction in the facts of the
 blocks, 8 for each output in the flat file of the spenders). Each later
 step deletes the files it has read, and writes table files about as large
-as their buckets or smaller. The database of Bitcoin, at the 37 bytes a
-row measured here, is some 500 to 700 GB; with the files that stay to the
-last step (the facts, the spenders and the places of the transactions,
-some 90 GB, and the fee of each transaction, which the history of each
-address keeps with a spend: 8 bytes for each, some 10 GB), **the peak is
-some 0.6 to 0.8 TB on Bitcoin**, beside the node's own files.
+as their buckets or smaller. The peak is the temporary files at their
+largest, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the
