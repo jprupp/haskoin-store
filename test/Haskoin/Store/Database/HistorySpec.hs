@@ -112,8 +112,8 @@ spec = describe "the histories of addresses" $ do
         refs db payee Nothing `shouldReturn` [BlockRef 7 2, BlockRef 7 1]
         refs db payee (Just (BlockRef 7 1)) `shouldReturn` [BlockRef 7 1]
         refs db miner (Just (BlockRef 6 0)) `shouldReturn` [BlockRef h 0 | h <- [6, 5 .. 1]]
-        Q.startNumber db (BlockRef 7 1) `shouldReturn` Just 8
-        Q.startNumber db (BlockRef 8 0) `shouldReturn` Nothing
+        withChain db (`C.startNumber` BlockRef 7 1) `shouldReturn` Just 8
+        withChain db (`C.startNumber` BlockRef 8 0) `shouldReturn` Nothing
         Q.getTxHeads db 2 [miner, payee] `shouldReturn` [[BlockRef 7 1, BlockRef 7 0], [BlockRef 7 2, BlockRef 7 1]]
     it "keep the order of numbers in a block of Bitcoin Cash whose child stands before its parent" $
       withDB bchRegTest $ \db -> do
