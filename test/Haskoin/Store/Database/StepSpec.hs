@@ -212,10 +212,10 @@ locate m o = do
   let position = fromIntegral n - b.first
       end
         | position + 1 < fromIntegral b.count =
-            (.place.firstOutput) . either error id . R.decodeTxRecord . fromJust $ record m txsName R.txRecordSize (fromIntegral n + 1)
+            (.firstOutput) . either error id . R.decodeTxRecord . fromJust $ record m txsName R.txRecordSize (fromIntegral n + 1)
         | otherwise = b.outputCount
-  unless' (r.place.firstOutput + o.index < end)
-  let output = b.firstOutput + fromIntegral r.place.firstOutput + fromIntegral o.index
+  unless' (r.firstOutput + o.index < end)
+  let output = b.firstOutput + fromIntegral r.firstOutput + fromIntegral o.index
   unless' (not (M.member output m.slots))
   return Source {number = n, output}
   where
@@ -321,7 +321,7 @@ plainModel net keyed spanBits chain' =
       let sizes = [B.length (encode tx) | tx <- b.block.txs]
           start = 80 + B.length (encode (VarInt (fromIntegral (length sizes))))
           undoPlaces = either error id (blockTxPlaces net start sizes b.undo)
-       in [ R.encodeTxRecord R.TxRecord {txid = txHash tx, place = R.TxPlace {offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}}
+       in [ R.encodeTxRecord R.TxRecord {txid = txHash tx, offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}
           | (i, tx, offset, firstOutput) <- zip4 [0 ..] b.block.txs (scanl (+) start sizes) (scanl (+) 0 (outputsOf b))
           ]
     coinsAt undoPlaces i = maybe (error "no place of a transaction") snd (T.txPlace undoPlaces i)

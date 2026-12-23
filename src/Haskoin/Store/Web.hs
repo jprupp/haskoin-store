@@ -274,6 +274,7 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
+    hContentType,
   )
 import Network.Socket (Socket)
 import Network.Wai
