@@ -78,7 +78,7 @@
 --
 -- Once the database is accepted, kept or replaced, and before anything
 -- else, the store tells systemd that it has started ('acceptDatabase',
--- "Haskoin.Store.Notify"): a migration, however long, comes after it.
+-- "Haskoin.Store.Notify"): a bootstrap, however long, comes after it.
 --
 -- The deletion is safe against a crash. The store first renames the
 -- folder of the database (@db@) to @db-replaced@, which is one step of
@@ -569,8 +569,8 @@ settleVersion logger replaceOld folder = do
 -- left ('clearMarked'), then keep, replace or refuse the database by its
 -- version ('settleVersion'), then run the last action, which tells systemd
 -- that the store has started: after the store accepted its database, and
--- before it converts, builds or follows anything, so that a migration,
--- however long, comes after it. A refused database throws, and the action
+-- before it builds or follows anything, so that a bootstrap, however long,
+-- comes after it. A refused database throws, and the action
 -- is not run. Gives why the database is built again, which every report
 -- of the preparation says: the marker first, which deletes the database of
 -- a bootstrap cut short whatever its version.

@@ -5,7 +5,7 @@
 -- earlier one wrote, whatever library encodes it. Each case is a value, the
 -- bytes that its encoder writes, and its decoder reads the value back from
 -- those bytes. The bytes were taken from the encoders of 3.0.0, which used
--- cereal; persist writes the same bytes. An address of Bitcoin is at the
+-- cereal; bytewise writes the same bytes. An address of Bitcoin is at the
 -- network type of Bitcoin's regtest, and one of Bitcoin Cash at that of
 -- Bitcoin Cash's regtest: the bytes of an address do not depend on the
 -- network. The bytes of the records of the folder are in
