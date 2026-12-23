@@ -23,10 +23,11 @@ module Haskoin.Store.Web.Config
   )
 where
 
+import Control.Concurrent (forkIOWithUnmask)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.STM (TVar)
-import Control.Exception (SomeException, mask, throwIO, try, uninterruptibleMask_)
-import Control.Monad (forM_)
+import Control.Exception (SomeException, mask_, throwIO, try)
+import Control.Monad (void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
@@ -145,47 +146,49 @@ data Feeds (n :: Net) = Feeds
     eventLog :: !(EventLog n)
   }
 
--- | Reads that requests at the same moment share. A request waits for a read
--- that starts after it arrived, and takes its result: so each answer is of
--- a moment within its request, and a burst of requests makes one read in
--- place of one each.
--- | The state of a coalesced action: idle, or one run going with the
--- result that its waiters will share, and maybe the run that waits for it,
--- which the requests that came during the first join.
+-- | An action whose result the calls of the same moment share
+-- ('coalesced'): the turn that it is at.
 newtype Coalesce a = Coalesce (IORef (Turn a))
 
+-- | Idle, or a run going, and maybe the run that starts when it ends, for
+-- the calls that came during the first.
 data Turn a
   = Idle
-  | Going !(MVar ()) !(Maybe (MVar (Either SomeException a)))
+  | Going !(Maybe (Run a))
+
+-- | A run that waits for its turn: its action, and its result for all the
+-- calls that it is for.
+data Run a = Run !(IO a) !(MVar (Either SomeException a))
 
 newCoalesce :: IO (Coalesce a)
 newCoalesce = Coalesce <$> newIORef Idle
 
 -- | Run the action, or take the result of a run of it that started after
--- this call: a call during a run joins the next one, which starts when the
--- run ends.
+-- this call: a call during a run waits for the next one, which starts when
+-- the run ends. So each result is of a moment within the call, and a burst
+-- of calls makes one run in place of one each.
+--
+-- The runs are in a thread of their own, which no caller knows, and the
+-- callers only wait for the result. A caller that is killed while it waits,
+-- as that of a client that went away, so takes neither the turn nor the
+-- result from the others. What the action throws is thrown to every caller
+-- of its run.
 coalesced :: Coalesce a -> IO a -> IO a
 coalesced (Coalesce ref) act = do
   mine <- newEmptyMVar
-  slot <- newEmptyMVar
-  role <- atomicModifyIORef' ref $ \case
-    Idle -> (Going mine Nothing, Lead)
-    Going d Nothing -> (Going d (Just slot), Next d)
-    t@(Going _ (Just n)) -> (t, Join n)
-  case role of
-    Lead -> lead mine Nothing
-    Next d -> uninterruptibleMask_ (readMVar d) >> lead mine (Just slot)
-    Join n -> readMVar n >>= either throwIO return
+  -- masked, so that a turn that was taken always has its thread
+  result <- mask_ $ do
+    (result, first) <- atomicModifyIORef' ref $ \case
+      Idle -> (Going Nothing, (mine, True))
+      Going Nothing -> (Going (Just (Run act mine)), (mine, False))
+      going@(Going (Just (Run _ next))) -> (going, (next, False))
+    when first . void $ forkIOWithUnmask (\unmask -> turns unmask (Run act mine))
+    return result
+  readMVar result >>= either throwIO return
   where
-    lead mine shared = mask $ \restore -> do
-      -- the run before this one has ended and leaves the turn to it
-      forM_ shared $ \_ -> atomicModifyIORef' ref (const (Going mine Nothing, ()))
-      r <- try (restore act)
-      forM_ shared (`putMVar` r)
-      atomicModifyIORef' ref $ \case
-        Going d Nothing | d == mine -> (Idle, ())
-        t -> (t, ())
-      putMVar mine ()
-      either throwIO return r
-
-data Role a = Lead | Next !(MVar ()) | Join !(MVar (Either SomeException a))
+    turns unmask (Run run result) = do
+      try (unmask run) >>= putMVar result
+      next <- atomicModifyIORef' ref $ \case
+        Going (Just waiting) -> (Going Nothing, Just waiting)
+        _ -> (Idle, Nothing)
+      mapM_ (turns unmask) next

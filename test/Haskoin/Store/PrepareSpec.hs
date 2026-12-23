@@ -33,7 +33,7 @@ import Haskoin.Store.Data
     checkType,
   )
 import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, versionRefusal)
-import Haskoin.Store.Histories (openSettling, rocksFolder, settledFolder, stampTag, stampVersion)
+import Haskoin.Store.Histories (openSettling, rocksFolder, settledFolder, stampFormat, stampTag, stampVersion)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Notify (notifyReadyTo)
@@ -162,6 +162,17 @@ spec = describe "Haskoin.Store.Prepare" $ do
         treeOf folder `shouldReturn` was
         settleVersion quiet True folder `shouldReturn` [replacedAs "a RocksDB database, of an earlier release"]
         listDirectory folder `shouldReturn` []
+    it "refuses a database whose manifest is of format 2, untouched, and replaces it with the setting" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        versioned folder (storeVersion - 1)
+        stampFormat (folder </> "db") 2
+        was <- treeOf folder
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
+          T.pack (versionRefusal False (OlderFormat 2)) == why
+        treeOf folder `shouldReturn` was
+        settleVersion quiet True folder
+          `shouldReturn` [replacedAs "of an earlier release, with a manifest of format 2"]
+        listDirectory folder `shouldReturn` []
     it "refuses a database of an older version without the setting, and of a newer one with it, untouched" $
       forM_ [(False, storeVersion - 1), (True, storeVersion + 1), (False, storeVersion + 1)] $ \(on, v) ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
@@ -197,17 +208,12 @@ spec = describe "Haskoin.Store.Prepare" $ do
           doesPathExist (replacedFolder folder) `shouldReturn` False
     it "refuses with 78 (DatabaseRefused) a database that it can never open, untouched, setting or not" $
       forM_ [False, True] $ \on ->
-        forM_ (["another format", "unreadable", "version that is no number"] :: [String]) $ \what ->
+        forM_ (["newer format", "unreadable", "version that is no number"] :: [String]) $ \what ->
           withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
             versioned folder storeVersion
-            let manifest = folder </> "db" </> "manifest"
             case what of
-              "another format" -> do
-                bytes <- B.readFile manifest
-                let (first, rest) = C8.break (== '\n') bytes
-                    name = C8.unwords (init (C8.words first))
-                B.writeFile manifest (name <> " 999" <> rest)
-              "unreadable" -> B.writeFile manifest "not a manifest\n"
+              "newer format" -> stampFormat (folder </> "db") 999
+              "unreadable" -> B.writeFile (folder </> "db" </> "manifest") "not a manifest\n"
               _ -> stampTag (folder </> "db") "four"
             was <- treeOf folder
             settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->

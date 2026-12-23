@@ -16,6 +16,13 @@
 -- @store-version@. It is read without opening the folder: nothing is
 -- locked, and nothing is written ('storedVersion', 'settledData').
 --
+-- The first line of the manifest names the version of its format, which is
+-- sediment's, not the store's. A manifest of an older format than this
+-- release reads ('manifestFormat') is that of an older database: an earlier
+-- release wrote it. The store does not read the tag of such a manifest. One
+-- of a newer format was written by a later release, and is refused
+-- ('folderRefusal').
+--
 -- Earlier releases kept a RocksDB database, whose folder
 -- has a file @CURRENT@ and no manifest. The store does not read the version
 -- of such a database: whatever it is, it is older.
@@ -45,6 +52,7 @@
 module Haskoin.Store.Database.Version
   ( -- * The version
     storeVersion,
+    manifestFormat,
     FoundVersion (..),
     storedVersion,
     folderRefusal,
@@ -75,10 +83,19 @@ import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listD
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
+-- | The version of the format of the manifests that this release writes and
+-- reads: that of the pinned sediment, which does not export it. A test holds
+-- the number to the manifest that sediment writes.
+manifestFormat :: Int
+manifestFormat = 3
+
 -- | What a store finds in the folder of its database.
 data FoundVersion
   = -- | a RocksDB database, of an earlier release
     RocksDatabase
+  | -- | a sediment folder of an earlier release, whose manifest is of this
+    -- format, older than 'manifestFormat'
+    OlderFormat !Int
   | -- | a sediment folder of this version
     FolderVersion !Word32
   | -- | files that this store did not write: the folder is not empty, and
@@ -115,6 +132,7 @@ versionStep replaceOld = \case
 older :: FoundVersion -> Bool
 older = \case
   RocksDatabase -> True
+  OlderFormat _ -> True
   UnknownFolder -> True
   FolderVersion v -> v < storeVersion
 
@@ -122,6 +140,7 @@ older = \case
 describeFound :: FoundVersion -> String
 describeFound = \case
   RocksDatabase -> "a RocksDB database, of an earlier release"
+  OlderFormat v -> "of an earlier release, with a manifest of format " <> show v
   FolderVersion v -> "of version " <> show v
   UnknownFolder -> "a folder of files that this store does not know, with no manifest"
 
@@ -174,12 +193,15 @@ versionRefusal replaceOld v
 
 -- | The version of the database in this folder. 'Nothing' when there is no
 -- database there, or it is a folder that no fold has written a block to
--- yet, which records none. A manifest that cannot be read, or a version
--- that is not a number, is thrown as a t'FolderFailure'.
+-- yet, which records none. A manifest that cannot be read or is of a newer
+-- format, or a version that is not a number, is thrown as a
+-- t'FolderFailure'.
 storedVersion :: FilePath -> IO (Maybe FoundVersion)
 storedVersion dir =
   storedManifest dir >>= \case
-    Just manifest -> case lookup versionTag manifest.tags of
+    Just (Left (Lines.OtherVersion v)) | v < manifestFormat -> pure (Just (OlderFormat v))
+    Just (Left failure) -> unreadable dir failure
+    Just (Right manifest) -> case lookup versionTag manifest.tags of
       Nothing -> pure Nothing
       Just text -> case readMaybe (B8.unpack text) of
         Just v -> pure (Just (FolderVersion v))
@@ -204,22 +226,27 @@ holdsUnknown dir =
 -- names a settled step. A folder that no fold has written a block to yet has
 -- none: what its layer held went with the process.
 settledData :: FilePath -> IO Bool
-settledData dir = maybe False (isJust . (.step)) <$> storedManifest dir
+settledData dir =
+  storedManifest dir >>= \case
+    Nothing -> pure False
+    Just (Left failure) -> unreadable dir failure
+    Just (Right manifest) -> pure (isJust manifest.step)
 
--- | The manifest of a folder, if it has one.
-storedManifest :: FilePath -> IO (Maybe Manifest)
+-- | The manifest of a folder, if it has one, or why it cannot be read.
+storedManifest :: FilePath -> IO (Maybe (Either Lines.LinesFailure Manifest))
 storedManifest dir = do
   there <- doesFileExist path
-  if not there
-    then pure Nothing
-    else
-      decodeManifest <$> B.readFile path >>= \case
-        Right manifest -> pure (Just manifest)
-        Left (Lines.OtherVersion v) -> refused (OtherVersion v)
-        Left (Lines.Malformed e) -> refused (BadManifest e)
+  if there then Just . decodeManifest <$> B.readFile path else pure Nothing
   where
     path = dir </> manifestName
-    refused = throwIO . FolderNotOpened dir
+
+-- | Throw that the manifest of a folder cannot be read, as the opening of
+-- the folder says it.
+unreadable :: FilePath -> Lines.LinesFailure -> IO a
+unreadable dir =
+  throwIO . FolderNotOpened dir . \case
+    Lines.OtherVersion v -> OtherVersion v
+    Lines.Malformed e -> BadManifest e
 
 -- | What to tell the operator when the folder cannot be opened by this
 -- store, now or at any later start, unless the operator changes
@@ -244,9 +271,11 @@ folderRefusal = \case
           <> (if length names > 5 then ", ..." else "")
           <> "):"
           <> " a database that lost its manifest, or one that was being made when its process was killed."
-    OtherVersion v ->
-      Just . refuse dir $
-        "its manifest is of the format " <> show v <> ", which this release cannot read: a later release wrote it."
+    OtherVersion v
+      | v < manifestFormat -> Just (versionRefusal False (OlderFormat v))
+      | otherwise ->
+          Just . refuse dir $
+            "its manifest is of the format " <> show v <> ", which this release cannot read: a later release wrote it."
     BadManifest why ->
       Just . refuse dir $ "its manifest cannot be read (" <> why <> ")."
     OtherKeep kept wanted ->

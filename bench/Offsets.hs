@@ -384,7 +384,7 @@ offsetsBench args = do
               unless ok (threadDelay 100000 >> waitTip)
         timeout 120000000 waitTip >>= maybe (fail "offsets: the fleet did not reach the best block in 120 s") return
         let db = store.db
-            chain = pooledRead db emptyPool
+            chain = chainRead db
             aA = plain "A"
             aB = plain "B"
             deepAs = addressesOf deepW
@@ -442,10 +442,11 @@ offsetsBench args = do
                 )
               | i <- [1 .. 1000 :: Int]
               ]
-            withPool = pooledRead db (poolWith aA pending)
+            -- a view for each query, as those of the chain take
+            withPool f = withSnapshotReader db (\r -> f (pooledRead r (poolWith aA pending)))
         run
           "5. List 1 with 1,000 unconfirmed transactions of the pool at A (pool in memory)"
           [ named "A transactions, empty pool" (txsOf [aA]),
-            List "A transactions, 1,000 in the pool" (\l -> length <$> withPool.getAddressesTxs [aA] l)
+            List "A transactions, 1,000 in the pool" (\l -> length <$> withPool (\q -> q.getAddressesTxs [aA] l))
           ]
         putStrLn "\nend"

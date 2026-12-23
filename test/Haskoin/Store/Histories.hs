@@ -20,6 +20,8 @@ module Haskoin.Store.Histories
     settledFolder,
     stampVersion,
     stampTag,
+    stampFormat,
+    manifestWord,
     rocksFolder,
 
     -- * Blocks
@@ -64,6 +66,7 @@ import Haskoin.Store.Integration.BlockWriter
 import Haskoin.Store.Prepared (ImportException)
 import Haskoin.Store.TestBlocks (nextBlock)
 import Sediment qualified as S
+import Sediment.Manifest (versionOf)
 import Sediment.Manifest.Typed (Manifest (..), decodeManifest, encodeManifest)
 import Sediment.Names (manifestName)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
@@ -131,6 +134,21 @@ stampTag dir text = do
   either fail (B.writeFile path) (encodeManifest manifest {tags = tags})
   where
     path = dir </> manifestName
+
+-- | Write another version of the format in the first line of the manifest
+-- of a folder that has one, as a release with another sediment leaves it.
+stampFormat :: FilePath -> Int -> IO ()
+stampFormat dir v = do
+  bytes <- B.readFile path
+  versionOf manifestWord bytes `shouldSatisfy` isJust
+  B.writeFile path (manifestWord <> " " <> B8.pack (show v) <> B8.dropWhile (/= '\n') bytes)
+  where
+    path = dir </> manifestName
+
+-- | The word that starts a manifest of sediment, before the version of its
+-- format.
+manifestWord :: ByteString
+manifestWord = "sediment-manifest"
 
 -- | A folder with files of the names that a RocksDB database has.
 rocksFolder :: FilePath -> IO ()

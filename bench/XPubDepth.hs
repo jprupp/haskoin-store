@@ -80,7 +80,6 @@ import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCount)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -460,7 +459,7 @@ xpubDepthBench args = do
               ok <- (== Just best) <$> memberTip m
               if ok then return () else threadDelay 100000 >> waitTip
         timeout 120000000 waitTip >>= maybe (fail "xpub-depth: the fleet did not reach the best block in 120 s") return
-        let chain = pooledRead store.db emptyPool
+        let chain = chainRead store.db
             gap = fromIntegral store.db.maxGap
         putStrLn "\nA. Depth from the database with the addresses known (the database alone, no Redis, empty pool)"
         forM_ sets $ \s -> do

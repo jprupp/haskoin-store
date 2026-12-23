@@ -389,7 +389,7 @@ between versions. A client reads it as `DbStats` of haskoin-client. This sample 
 
 ```json
 {
-  "text": "The files hold the blocks up to height 950000, in 9.3 GiB. The memory holds the newest 108 blocks, up to height 950108, in 300.0 MiB.",
+  "text": "The files hold the blocks up to height 950,000, in 9.3 GiB. The memory holds the newest 108 blocks, up to height 950,108, in 300.0 MiB.",
   "best": {"height": 950108, "hash": "00000000000000000000a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"},
   "settled": {"height": 950000, "hash": "000000000000000000013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"},
   "generation": 41,

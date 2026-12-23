@@ -49,7 +49,7 @@ spec = describe "The statistics of the database" $ do
       -- one record of each settled block
       [f.records | f <- s.files, f.table == "blocks"] `shouldBe` [Just (1 + maybe 0 (fromIntegral . (.height)) s.settled)]
       [f.records | f <- s.files, f.kind == RunFile] `shouldSatisfy` all (== Nothing)
-      dbFileBytes s `shouldBe` sum (map (.bytes) s.files) + dbDirectoryBytes s
+      dbFileBytes s `shouldBe` sum (map (toInteger . (.bytes)) s.files) + dbDirectoryBytes s
   it "have a sample in docs/monitoring.md that a client reads" $ do
     page <- T.readFile "docs/monitoring.md"
     let (_, section) = T.breakOn "## Database statistics" page
