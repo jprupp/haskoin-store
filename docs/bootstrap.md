@@ -47,11 +47,11 @@ type `preparation`, with a `phase` for each line below but the first (`waiting-f
 | --- | --- | --- |
 | has data | any | follows its node from its best block |
 | empty | in its initial download | waits for the download to end |
-| empty | the genesis block alone | follows from the genesis block |
-| empty | a block or more after it, index of coin statistics built | **bootstraps** |
-| empty | index of coin statistics being built | waits for the index |
-| empty | no index of coin statistics, regtest | follows from the genesis block (seconds there) |
-| empty | no index of coin statistics, any other network | stops at once, naming the line `coinstatsindex=1` |
+| empty | at most 100 blocks after the genesis block, with or without the index of coin statistics | follows from the genesis block |
+| empty | more than 100 blocks, index of coin statistics built | **bootstraps** |
+| empty | more than 100 blocks, index of coin statistics being built | waits for the index |
+| empty | more than 100 blocks, no index of coin statistics, regtest | follows from the genesis block (seconds there) |
+| empty | more than 100 blocks, no index of coin statistics, any other network | stops at once, naming the line `coinstatsindex=1` |
 
 Before this, the store reads the version of its database. A database of another version is refused and the
 store stops. One of an older version is deleted when `--replace-old-database` is given, and the store goes on
