@@ -239,10 +239,14 @@ spec = sequential $ aroundAll withWorld $ do
       -- and the raw transactions the same
       void taken
       Just raw <- blockTxBytePagesWith counted w.db (headIn w b) 10
-      void (sequence raw)
+      cut <- concat <$> sequence raw
       rawReads <- taken
       all (<= step) rawReads `shouldBe` True
       sum rawReads `shouldBe` v.block.size
+      -- each the bytes that a read by its id gives, though slices end
+      -- inside transactions
+      byKey <- (chainRead w.db).getManyTxBytes b.txs
+      (map Just cut == byKey) `shouldBe` True
     it "fails a page read twice" $ \w -> do
       let b = w.blocks !! 4
       Just (page : _) <- blockTxDataPages w.db (headIn w b) 100
