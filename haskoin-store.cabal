@@ -463,6 +463,7 @@ test-suite spec
       Haskoin.Store.Histories
       Haskoin.Store.Integration.TempSpec
       Haskoin.Store.IntegrationSpec
+      Haskoin.Store.JsonSpec
       Haskoin.Store.LogicSpec
       Haskoin.Store.LogSpec
       Haskoin.Store.MempoolSpec
