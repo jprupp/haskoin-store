@@ -8,14 +8,16 @@
 -- two reads of a request ('everyRouteTest').
 --
 -- The module is also the test bed of the specs of a fleet:
--- "Haskoin.Store.Fleet.FullSpec" and "Haskoin.Store.MempoolSpec" use what
--- it exports under "The test bed".
+-- "Haskoin.Store.Fleet.FullSpec", "Haskoin.Store.MempoolSpec" and
+-- "Haskoin.Store.JsonSpec" use what it exports under "The test bed".
 module Haskoin.Store.Fleet.CacheSpec
   ( spec,
 
     -- * The test bed, for the specs of a fleet beside this one
     Bed (..),
     withBed,
+    withBedOn,
+    withBedWeb,
     keysOf,
     xpub,
     coins,

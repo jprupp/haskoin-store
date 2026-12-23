@@ -14,6 +14,9 @@
 -- some of them convert amounts with.
 module Haskoin.Store.Web.Binfo
   ( price,
+    readTicker,
+    readRates,
+    timesBody,
     binfoUnspents,
     binfoHistory,
     binfoBlocksDay,
@@ -69,7 +72,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Exception (throwIO)
 import Control.Monad (forM_, unless, when, (>=>))
-import Data.Aeson (FromJSON, ToJSON (..), eitherDecode', encode)
+import Data.Aeson (eitherDecode', encode)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
@@ -136,7 +139,7 @@ getRates logger net pricing url currency times = do
   handleAny err $ do
     req <- priceRequest url
     r <- HTTP.httpLbs (post req) pricing.manager
-    rates <- readJSON r
+    rates <- readJSON readRates r
     notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) True
     return rates
   where
@@ -148,7 +151,7 @@ getRates logger net pricing url currency times = do
       addQuery [("base", T.encodeUtf8 (T.toUpper (T.pack net.name))), ("quote", T.encodeUtf8 currency)] . \req ->
         req
           { HTTP.method = "POST",
-            HTTP.requestBody = HTTP.RequestBodyLBS (encode (toJSON times)),
+            HTTP.requestBody = HTTP.RequestBodyLBS (timesBody times),
             HTTP.requestHeaders = (hContentType, "application/json") : HTTP.requestHeaders req
           }
 
@@ -167,11 +170,24 @@ addQuery params req = req {HTTP.queryString = query <> (if B.length query > 1 th
     query = HTTP.queryString req
     added = renderSimpleQuery (B.null query) params
 
--- | The JSON of an answer, which must say that it is JSON (a JSON content type) and be valid.
-readJSON :: (FromJSON a) => HTTP.Response BL.ByteString -> IO a
-readJSON r
+-- | The prices now, by currency, from the body of the price service.
+readTicker :: BL.ByteString -> Either String (HashMap Text BinfoTicker)
+readTicker = eitherDecode'
+
+-- | The prices of the past from the body of the price service.
+readRates :: BL.ByteString -> Either String [BinfoRate]
+readRates = eitherDecode'
+
+-- | The body of a request for the prices of the past: their times.
+timesBody :: [Word64] -> BL.ByteString
+timesBody = encode
+
+-- | What a reader makes of the body of an answer, which must say that it is
+-- JSON (a JSON content type).
+readJSON :: (BL.ByteString -> Either String a) -> HTTP.Response BL.ByteString -> IO a
+readJSON reader r
   | not json = throwIO . userError $ "content type of response is " <> show kind
-  | otherwise = either (throwIO . userError) return (eitherDecode' (HTTP.responseBody r))
+  | otherwise = either (throwIO . userError) return (reader (HTTP.responseBody r))
   where
     kind = B.takeWhile (/= 59) . fromMaybe "unknown" $ lookup hContentType (HTTP.responseHeaders r)
     json =
@@ -194,7 +210,7 @@ price logger net pricing url v = forM_ purl $ \u -> loopForever $ do
         noted False
   handleAny err $ do
     req <- priceRequest u
-    atomically . writeTVar v =<< readJSON =<< HTTP.httpLbs req pricing.manager
+    atomically . writeTVar v =<< readJSON readTicker =<< HTTP.httpLbs req pricing.manager
     noted True
   threadDelay tickerRefresh
   where

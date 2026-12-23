@@ -61,6 +61,7 @@
 -- each. Only the keeper writes it, under its tenure, as all its writes.
 module Haskoin.Store.Fleet.Proofs
   ( ProofEntry (..),
+    ProofFailure (..),
     proofEntry,
     writeProofSet,
     readProofIds,

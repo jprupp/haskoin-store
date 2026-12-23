@@ -123,6 +123,12 @@ module Haskoin.Store.Web
     apiLimits,
     rawAddrAt,
 
+    -- * The JSON of the events
+    readCommand,
+    askedCommands,
+    eventMessage,
+    refusalBody,
+
     -- * Blockchain.info
 
     -- * Raw blocks
@@ -1052,10 +1058,7 @@ serveEventsSocket config feeds s req open pending =
     -- the commands of the client, until one cannot be done
     hear c watch = do
       message <- WebSockets.receiveDataMessage c
-      let read' = case message of
-            WebSockets.Text bytes _ -> A.decode bytes >>= parseMaybe A.parseJSON
-            WebSockets.Binary _ -> Nothing
-      case read' of
+      case readCommand message of
         Nothing -> refuse c "Could not read the command"
         Just cmd ->
           try (command net gap (watching config) watch cmd) >>= \case
@@ -1071,8 +1074,23 @@ serveEventsSocket config feeds s req open pending =
         Just entries -> do
           forM_ entries $ \e -> do
             wanted <- atomically (stateTVar watch (relevant net gap e.seen))
-            when wanted $ sendTextData c (A.encode e.event)
+            when wanted $ sendTextData c (eventMessage e.event)
           tell c watch (from + fromIntegral (length entries))
+
+-- | The command in a message of a client of the events: a text message that
+-- is a command and nothing else.
+readCommand :: (KnownNetwork n) => WebSockets.DataMessage -> Maybe (EventCommand n)
+readCommand = \case
+  WebSockets.Text bytes _ -> A.decode bytes >>= parseMaybe A.parseJSON
+  WebSockets.Binary _ -> Nothing
+
+-- | The text message that tells a client of an event.
+eventMessage :: Event -> L.ByteString
+eventMessage = A.encode
+
+-- | The body of the answer that refuses to open a WebSocket.
+refusalBody :: Except -> L.ByteString
+refusalBody = A.encode
 
 -- | Refuse to open a WebSocket, with an error of the store.
 turnAway :: PendingConnection -> Except -> IO ()
@@ -1080,7 +1098,7 @@ turnAway pending e =
   rejectRequestWith
     pending
     WebSockets.defaultRejectRequest
-      { WebSockets.rejectBody = L.toStrict (A.encode e),
+      { WebSockets.rejectBody = L.toStrict (refusalBody e),
         WebSockets.rejectCode = statusCode (errStatus e),
         WebSockets.rejectMessage = statusMessage (errStatus e),
         WebSockets.rejectHeaders = [("Content-Type", "application/json")]
@@ -1846,7 +1864,7 @@ eventsOpenWith ::
 eventsOpenWith config feeds r =
   eventsStart feeds r.after >>= \case
     Left e -> return (Left e)
-    Right start -> case commands of
+    Right start -> case askedCommands r of
       Left why -> return (Left (UserError why))
       Right cmds -> do
         watch <- newTVarIO everything
@@ -1858,27 +1876,31 @@ eventsOpenWith config feeds r =
         run cmds
   where
     own = config.store
-    commands = do
-      filters <- case r.filter of
-        Nothing -> Right []
-        Just hex -> do
-          -- a filter says its numbers: none is made up for one left out
-          (functions, tweak, flags) <- case (r.functions, r.tweak, r.flags) of
-            (Just a, Just b, Just c) -> Right (a, b, c)
-            _ -> Left "Parameter filter needs functions, tweak and flags"
-          let json =
-                A.object
-                  [ "type" A..= A.String "filterload",
-                    "filter" A..= hex,
-                    "functions" A..= functions,
-                    "tweak" A..= tweak,
-                    "flags" A..= flags
-                  ]
-          maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe A.parseJSON json)
-      when (isNothing r.xpub && not (null r.derive)) (Left "Parameter derive needs xpub")
-      let types = if null r.derive then [DeriveNormal] else nub r.derive
-      return $
-        [EventNone | r.quiet]
-          <> [EventWatch r.addresses | not (null r.addresses)]
-          <> [EventWatchXPub XPubSpec {key, deriv} | key <- maybeToList r.xpub, deriv <- types]
-          <> filters
+
+-- | The commands that the parameters of a request for the events stand for,
+-- as if the client had sent them, or why there are none.
+askedCommands :: (KnownNetwork n) => Api.EventsRequest n -> Either String [EventCommand n]
+askedCommands r = do
+  filters <- case r.filter of
+    Nothing -> Right []
+    Just hex -> do
+      -- a filter says its numbers: none is made up for one left out
+      (functions, tweak, flags) <- case (r.functions, r.tweak, r.flags) of
+        (Just a, Just b, Just c) -> Right (a, b, c)
+        _ -> Left "Parameter filter needs functions, tweak and flags"
+      let json =
+            A.object
+              [ "type" A..= A.String "filterload",
+                "filter" A..= hex,
+                "functions" A..= functions,
+                "tweak" A..= tweak,
+                "flags" A..= flags
+              ]
+      maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe A.parseJSON json)
+  when (isNothing r.xpub && not (null r.derive)) (Left "Parameter derive needs xpub")
+  let types = if null r.derive then [DeriveNormal] else nub r.derive
+  return $
+    [EventNone | r.quiet]
+      <> [EventWatch r.addresses | not (null r.addresses)]
+      <> [EventWatchXPub XPubSpec {key, deriv} | key <- maybeToList r.xpub, deriv <- types]
+      <> filters

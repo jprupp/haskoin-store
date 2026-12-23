@@ -56,6 +56,10 @@ extra-source-files:
     test/data/regtest/blocks/xor.dat
     test/data/wire/BitcoinCashNode.txt
     test/data/wire/BitcoinCore.txt
+    test/data/json/read.txt
+    test/data/json/written.txt
+    test/data/json/openapi-bch.json
+    test/data/json/openapi-btc.json
     src/Haskoin/Store/Fleet/lua/atomic.lua
     src/Haskoin/Store/Fleet/lua/pool.lua
     src/Haskoin/Store/Fleet/lua/read.lua
