@@ -522,6 +522,7 @@ test-suite spec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.AnswersSpec
       Haskoin.Store.Web.CertificatesSpec
+      Haskoin.Store.Web.ConfigSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
       Haskoin.Store.Web.ExposureSpec
