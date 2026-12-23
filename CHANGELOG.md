@@ -35,9 +35,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   [sediment](https://github.com/jprupp/sediment) writes: files that are
   written once and never changed, named by a small manifest that is replaced
   in one rename, which is the commit of a block. The newest blocks (100 to
-  116) are held in memory until they are written, so a reorganisation of up
-  to 100 blocks changes nothing on disk. **What an operator must do:**
-  the new store does not convert the old database folder, and (outside the pod,
+  116 at the tip, never more than 232) are held in memory until they are
+  written, so a reorganisation of up to 100 blocks changes nothing on disk.
+  **What an operator must do:** the new store does not convert the old database folder, and (outside the pod,
   which sets that option) does not delete it unasked: on the old folder it stops with exit status 78 (which the units
   do not restart) and changes nothing. Either start it with
   `--replace-old-database` (`REPLACE_OLD_DATABASE=true`, which the pod sets and

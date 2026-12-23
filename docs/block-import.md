@@ -31,7 +31,7 @@ The shared words (store, node, the chain, the pool, the tip) are in
 | **the rules** | The code that says what a block changes in the database: outputs made and spent, balances, the indexes of addresses. |
 | **step** | All the changes of one block to every table of the database, made in memory and then put on the recent layer in one move: all of them or none. |
 | **stage** | One of the four steps of an import: prepare, find, apply, push. The metrics of [monitoring.md](monitoring.md#statsd) name them `prepare`, `prefetch` and `read_unspents` (find), `apply` and `write` (push). |
-| **recent layer** | The newest 100 to 116 steps, held in memory over the files of the database ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)). |
+| **recent layer** | The newest steps, 100 to 116 at the tip and never more than 232, held in memory over the files of the database ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)). |
 | **view** | The database as of one block: the files of one manifest and the layer at that block. It does not change. |
 | **spender** | The transaction that spends an output. The `spenders` table has one slot of 8 bytes for each output, by its number, which holds the number of the spending transaction. A slot of all ones is unspent. |
 | **number** | How many transactions come before a transaction in the chain. A block stores the number of its first transaction (`first`). See [architecture.md](architecture.md#the-number-of-a-transaction). |
@@ -92,6 +92,13 @@ The step goes on the recent layer in one move (`pushStep`). That is what makes a
 reader that holds an earlier view does not see it, and a reader that takes a view later sees all of it. Nothing
 is written to a file by the import: the settler thread folds the oldest steps into the files later, off the path
 of the import, and each fold ends with a new manifest.
+
+A store that catches up may push faster than the settler thread writes. So `pushStep` waits while the layer
+holds 232 steps, twice those that make a fold due, until a fold has taken some. The import holds no view and no
+lock while it waits, so requests and the fold go on. A store at the tip comes to it only if one fold or join lasts
+for 116 blocks more: about 19 hours at ten minutes a block, and about two hours at one minute (Bitcoin Cash from
+May 2027). The time of the wait counts as `store.block_write`. If the settler thread finds a damaged file, the store
+stops, and the wait ends with it.
 
 The database does not change while a step is made. The follower's thread is the only writer, and it pushes one
 step at a time.

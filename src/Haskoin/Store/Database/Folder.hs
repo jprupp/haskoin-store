@@ -24,6 +24,13 @@
 -- fold, which moves the oldest steps to the files, runs in a thread of its
 -- own ('withFolder') after each push that may make one due.
 --
+-- The import may push faster than a fold or a join writes. So 'pushStep'
+-- waits before a step while the layer holds @mostSteps@, until a fold has
+-- taken some. A fold is always due or running then, and waits for no push,
+-- so the wait ends. It holds no lock and no view, and an exception ends it:
+-- a fold that fails stops the thread that waits too. 'rollbackTo' never
+-- waits for a fold.
+--
 -- = Blocks taken back
 --
 -- A block that 'rollbackTo' drops is kept, with the ids of its
@@ -94,6 +101,7 @@ import Control.Concurrent.STM
     TMVar,
     TVar,
     atomically,
+    check,
     modifyTVar',
     newEmptyTMVarIO,
     newTVarIO,
@@ -122,10 +130,11 @@ import Haskoin.Store.Database.Metrics (DataMetrics)
 import Haskoin.Store.Database.Schema (Name, mendedTag, storeVersion, tables, tokensName, versionTag)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Exception (bracket, onException)
-import Sediment (Options (..), Sediment, Step (..), StepId (..))
+import Sediment (Options (..), Step (..), StepId (..))
 import Sediment qualified as S
-import Sediment.Handle (Opened (..), View (..))
+import Sediment.Handle (Opened (..), Published (..), Sediment (..), View (..))
 import Sediment.Manifest.Typed (Manifest (..))
+import Sediment.Recent qualified as Recent
 import Sediment.Seeded (keyed128)
 
 -- | The settings of a folder: the steps that a fold leaves in the layer
@@ -263,6 +272,21 @@ maintainer folder = forever $ do
           Right _ -> go
   go
 
+-- | The most steps that the layer holds: twice those that make a fold due,
+-- 232 for the store, so the layer is at most twice its usual size. A store at
+-- the tip waits only if a fold or a join lasts for 116 blocks more: 19 hours at
+-- ten minutes a block, two at one minute (Bitcoin Cash from May 2027).
+mostSteps :: Folder -> Int
+mostSteps folder = 2 * (options.keep + options.foldEvery)
+  where
+    options = folder.sediment.options
+
+-- | Wait until the layer has room for one more step. A closed folder has
+-- no layer to wait for: the push refuses it.
+awaitRoom :: Folder -> STM ()
+awaitRoom folder =
+  readTVar folder.sediment.published >>= mapM_ (\now -> check (Recent.held now.layer < mostSteps folder))
+
 -- | The step of the files: the newest block that a fold wrote, 'Nothing'
 -- for a folder that has none.
 settledStep :: Folder -> IO (Maybe StepId)
@@ -353,9 +377,11 @@ withHeld folder net spanBits metrics = bracket (takeHeld folder net spanBits met
 -- mended places ('mendPlaces'). The places kept beside the records are
 -- dropped for the block, which has its own in this step. The blocks taken
 -- back @keep@ heights below it or more are forgotten. A fold may be due
--- after it.
+-- after it. While the layer is full, it waits first, until a fold took
+-- steps from it (@mostSteps@).
 pushStep :: Folder -> Step -> IO (Either S.PushFailure ())
 pushStep folder step = mask_ $ do
+  atomically (awaitRoom folder)
   (own, mended) <-
     atomically $ (,) <$> readTVar folder.ownTags <*> (forgetPushed <$> readTVar folder.mended)
   let Step {id = sid, appended, grown, fills, bounds, entries, records} = step
