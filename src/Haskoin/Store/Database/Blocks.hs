@@ -59,8 +59,11 @@ module Haskoin.Store.Database.Blocks
     heightOf,
     heightOfNumber,
     Numbers (..),
+    noNumbers,
+    within,
     blockOfNumber,
     numbersAt,
+    outputsAt,
     placesOf,
   )
 where
@@ -353,10 +356,25 @@ data Numbers = Numbers
   }
   deriving (Eq, Show)
 
+-- | The numbers of no block: no number is within them.
+noNumbers :: Numbers
+noNumbers = Numbers {height = 0, first = 0, end = 0}
+
 -- | The tx numbers of the block at a height, if the chain has one.
 numbersAt :: Blocks -> BlockHeight -> Maybe Numbers
 numbersAt b height
   | inside b height = Just $! numbersIn b (fromIntegral height)
+  | otherwise = Nothing
+
+-- | The number of the first output of the block at a height, and how many
+-- outputs it has, if the chain has one.
+outputsAt :: Blocks -> BlockHeight -> Maybe (Word64, Word32)
+outputsAt b height
+  | inside b height =
+      let row = rowIn b (fromIntegral height)
+          !first = word64At row 48
+          !outputs = word32At row 56
+       in Just (first, outputs)
   | otherwise = Nothing
 
 -- | The block of the main chain that holds a tx number. It reads two
@@ -413,7 +431,7 @@ placesOf b numbers = runST $ do
         | otherwise = return (Left n)
         where
           n = VU.unsafeIndex numbers i
-  go 0 Numbers {height = 0, first = 0, end = 0}
+  go 0 noNumbers
   where
     count = VU.length numbers
 

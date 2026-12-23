@@ -100,6 +100,8 @@ spec = describe "The blocks in memory" $ do
         Blocks.newest blocks `shouldBe` Just (wanted (last records))
         Blocks.rowAt blocks 300 `shouldBe` Nothing
         map (Blocks.timeAt blocks) [0 .. 300] `shouldBe` map (Just . (.header.timestamp)) records <> [Nothing]
+        map (Blocks.outputsAt blocks) [0 .. 300]
+          `shouldBe` [Just (r.firstOutput, r.outputCount) | r <- records] <> [Nothing]
   it "refuse bytes that are not whole records, and a record that does not decode" $ do
     let refusal bytes = either Just (const Nothing) (Blocks.append bytes (added [0, 1]))
         broken = BS.take 220 (record 3 3) <> "\x02\0\0\0"
