@@ -1116,9 +1116,8 @@ unspentsPast c from a skip most = do
 
 -- | The outputs of 'unspentsPast' in pages of so many, each made by a
 -- function: what @Query.Pooled.coinPagesOf@ gives for one address that
--- the pool does not touch. A page takes its rows in its turn, and reads
--- the ids of its transactions after it: pages asked for at once share
--- that work.
+-- the pool does not touch. A page takes its rows in its turn, and decodes
+-- them after it, with no other read: a row has the txid of its output.
 unspentPages :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
 unspentPages c from a skip most size make = do
   rows <- coinRows c from a skip

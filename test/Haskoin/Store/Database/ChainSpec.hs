@@ -64,7 +64,7 @@ import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Held (..), ownTag, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.Reader qualified as NR
 import Haskoin.Store.Database.Records
@@ -120,6 +120,7 @@ import Haskoin.Store.Database.Schema
   )
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Types
+import Haskoin.Store.Histories (foldAll)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.NodeFiles (Place (..))
@@ -143,10 +144,16 @@ spec = describe "The reads of a view of the sediment folder" $ do
     sameReads bchRegTest ceilingChain >>= quickCheck'
   it "give what the RocksDB database gives after the import into a folder, with a block taken back and imported again, on chains of Bitcoin" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
-      ioProperty (folderReads btcRegTest blocks)
+      ioProperty (folderReads storeOptions btcRegTest blocks)
   it "give what the RocksDB database gives after the import into a folder, with a block taken back and imported again, on chains of Bitcoin Cash" $
     property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
-      ioProperty (folderReads bchRegTest blocks)
+      ioProperty (folderReads storeOptions bchRegTest blocks)
+  it "give what the RocksDB database gives with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin" $
+    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+      ioProperty (folderReads folding btcRegTest blocks)
+  it "give what the RocksDB database gives with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin Cash" $
+    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+      ioProperty (folderReads folding bchRegTest blocks)
   it "give a block taken back with its transactions, beside the main chain" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
       ioProperty (leftReads btcRegTest blocks)
@@ -155,6 +162,7 @@ spec = describe "The reads of a view of the sediment folder" $ do
   it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
     sameReads btcRegTest wideChain >>= quickCheck'
   where
+    folding = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
     quickCheck' p =
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
         Success {} -> return ()
@@ -261,11 +269,12 @@ withViewOf net txss f =
 -- the newest view give what the RocksDB database gives. The best block is
 -- taken back and imported again first: taken back, the parent is the best
 -- block and the block is one taken back at its height; imported again, it
--- is of the main chain.
-folderReads :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
-folderReads net txss = withViewOf net txss $ \db _ made ->
+-- is of the main chain. All blocks but the newest @keep@ of the settings
+-- are in the files before that, and again when the reads are compared.
+folderReads :: forall n. (KnownNetwork n) => FolderOptions -> Network n -> [[Tx n]] -> IO Property
+folderReads opts net txss = withViewOf net txss $ \db _ made ->
   withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
-    withFolder (dir </> "folder") (net.name == bchRegTest.name) storeOptions $ \folder -> do
+    withFolder (dir </> "folder") (net.name == bchRegTest.name) opts $ \folder -> do
       r0 <- NR.readerOf net 20 3 Nothing folder
       let r = r0 {NR.blockFiles = db.blockFiles}
           mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
@@ -284,7 +293,10 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
         let txs = txss !! fromIntegral (height - 1)
         return (Block b.header txs, BlockNode {header = b.header, height, work = b.work}, places)
       let importOne (b, node, places) = L.importBlockAt r b node places >>= either (fail . show) (const (return ()))
+          fold = foldAll r >> fmap (fromIntegral . (.height)) <$> settledStep folder
+          inFiles = if length blocks > opts.keep then Just (length blocks - opts.keep) else Nothing
       mapM_ importOne blocks
+      foldedFirst <- fold
       taken <- case reverse blocks of
         [] -> return (property True)
         best@(b, node, _) : _ -> do
@@ -302,6 +314,7 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
                 same "best block after its import again" (Just hash) tip',
                 same "blocks at its height after its import again" [hash] atHeight'
               ]
+      foldedLast <- fold
       matched <- withHeld folder net 3 Nothing $ \held -> compareReads db held.chain made
       -- the bodies, one by one and by blocks, and the raw blocks
       bodiesRocks <- chainTxData db made.refs
@@ -322,7 +335,8 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
       changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
       return $
         conjoin
-          [ taken,
+          [ same "height of the files" (inFiles, inFiles) (foldedFirst, foldedLast),
+            taken,
             matched,
             same "files left for good, from the tag" (Just 3) leftForGood,
             same "tags set" True (all isJust set),

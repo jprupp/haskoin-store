@@ -24,6 +24,12 @@ module Haskoin.Store.Database.GoldenChains
     mainChain,
     answers,
     goldenFile,
+
+    -- * To make other chains
+    coinbase,
+    spend,
+    pay,
+    pkh,
   )
 where
 
