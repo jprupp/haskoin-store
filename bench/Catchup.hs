@@ -197,7 +197,7 @@ measure :: Plan -> FilePath -> FilePath -> FilePath -> String -> [Written] -> IO
 measure _ dir folder index how measured = open dir folder $ \db -> do
   (group, fetcher) <- case how of
     "f" -> do
-      shared <- startShared net SharedFolder {blocks = folder, index} db
+      shared <- startShared net dir SharedFolder {blocks = folder, index} db
       void (refresh shared)
       since <- startsSeen shared
       let fetcher w =

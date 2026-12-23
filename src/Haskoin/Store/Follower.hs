@@ -148,8 +148,9 @@ import Control.Concurrent.STM
 import Control.Exception (Exception (..), SomeException, finally, fromException, onException, throwIO)
 import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
@@ -178,7 +179,18 @@ import Haskoin.Store.BlockStore.Import
   )
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (MainPlaces (..), getBlockFileVal, mainPlaces, movesKept, noteChecked, noteMended, raiseLeftForGood)
+import Haskoin.Store.Database.BlockIndex
+  ( MainPlaces (..),
+    databaseName,
+    firstToCheck,
+    getBlockFileVal,
+    mainPlaces,
+    movesKept,
+    noteChecked,
+    noteMended,
+    raiseLeftForGood,
+    settledPlaces,
+  )
 import Haskoin.Store.Database.Logic (TakeBackFailure (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Types (BlockFileVal (..))
@@ -194,6 +206,7 @@ import Haskoin.Store.Follow
   )
 import Haskoin.Store.Follow qualified as Follow
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
+import Haskoin.Store.Node.Checked (Checked (..), checkedFile, forgetChecked, writeChecked)
 import Haskoin.Store.Node.Link (NodeLink, bestSeen, hashesAt, headerAt, seenOf)
 import Haskoin.Store.Node.Shared
   ( Fetched (..),
@@ -203,6 +216,7 @@ import Haskoin.Store.Node.Shared
     SharedFailed (..),
     checkBytes,
     checkRecorded,
+    checkedRun,
     describeFetched,
     describePlaces,
     fetchBlock,
@@ -212,8 +226,9 @@ import Haskoin.Store.Node.Shared
     markChecked,
     refresh,
     startsSeen,
+    unmarkChecked,
   )
-import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
+import Haskoin.Store.Node.Watch (Located (..), NodeRun (..), StampChange (..), WatchFailure (..))
 import Haskoin.Store.Prepare (RebuildNeeded (..), markRebuild, rebuildMarker)
 import Haskoin.Store.Prepared (ImportException (..))
 
@@ -299,11 +314,23 @@ data Follower (n :: Net) = Follower
     nodeBestSeen :: !(TVar (Maybe Int64)),
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
-    -- | whether the next walk checks the places of the store's chain in the
-    -- node's files first: at the start, from the end of each session of
-    -- the link, and at the start of the next (@checkChain@). While it is
-    -- due, the store does not follow its node ('followerChecking')
+    -- | whether the node may have started again since the last walk: at
+    -- the start, from the end of each session of the link, and at the
+    -- start of the next. The next walk finds out, and checks the places
+    -- of the store's chain in the node's files first if it did
+    -- (@checkChain@). Until then the store does not follow its node
+    -- ('followerChecking')
     recheck :: !(TVar Bool),
+    -- | whether a reader found other bytes at the places of a block
+    -- ('followerRelocate'): the next walk checks those of the store's
+    -- chain, whether the node started again or not
+    doubted :: !(TVar Bool),
+    -- | the blocks that the last check left out, as the node did not have
+    -- them on its best chain, with their heights ('checkSkipped')
+    skipped :: !(IORef [(BlockHeight, BlockHash)]),
+    -- | whether the folder of the network says in which instance of the
+    -- node the places were checked ('remember')
+    remembered :: !(IORef Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
     relinked :: !(TVar Bool),
@@ -351,6 +378,10 @@ withFollower config action = do
   nodeBestSeen <- newTVarIO Nothing
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True
+  doubted <- newTVarIO False
+  skipped <- newIORef []
+  known <- isChecked config.shared
+  remembered <- newIORef known
   relinked <- newTVarIO False
   reorganising <- newTVarIO False
   walkedFrom <- newTVarIO Nothing
@@ -366,6 +397,9 @@ withFollower config action = do
             nodeBestSeen,
             stopped,
             recheck,
+            doubted,
+            skipped,
+            remembered,
             relinked,
             reorganising,
             walkedFrom,
@@ -376,6 +410,9 @@ withFollower config action = do
   startImporter importer
   first <- checkSpan self config.shared
   atomically (writeTVar checkTotal first.total)
+  when known . say self LevelInfo $
+    "Checked where the node's files hold the blocks of the store's chain: \
+    \the node has not started again since an earlier start of the store checked them"
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
 -- | Wake the follower: the node may have moved.
@@ -383,14 +420,14 @@ followerWakeSTM :: Follower n -> STM ()
 followerWakeSTM self = writeTVar self.wake True
 
 -- | Wake the follower for a new session of the link: the node may have
--- started again, and the store checks the places of its chain at the walk
+-- started again, and the walk then checks the places of the store's chain
 -- (@checkChain@).
 followerRelinkedSTM :: Follower n -> STM ()
 followerRelinkedSTM self = followerUnlinkedSTM self >> writeTVar self.relinked True >> followerWakeSTM self
 
 -- | A session of the link ended: the node may start again before the
--- next, so a check of the store's chain is due, and the store does not
--- follow its node until it ends ('followerChecking'). The follower is not
+-- next, so the store does not follow its node until a walk has looked, and
+-- checked its chain if it did ('followerChecking'). The follower is not
 -- woken: the next session wakes it ('followerRelinkedSTM').
 followerUnlinkedSTM :: Follower n -> STM ()
 followerUnlinkedSTM self = writeTVar self.recheck True
@@ -419,7 +456,7 @@ followerRelocate :: (KnownNetwork n) => Follower n -> Shared n -> BlockHash -> I
 followerRelocate self shared h =
   Q.getBlock self.importer.config.db h >>= \case
     Just bd | bd.main -> do
-      atomically (followerRelinkedSTM self)
+      atomically (writeTVar self.doubted True >> followerRelinkedSTM self)
       say self LevelInfo $
         "The bytes at the places of block " <> blockHashToHex h <> " are not the block: looking for it"
       since <- startsSeen shared
@@ -464,6 +501,8 @@ follow self = do
               when (back > 0 || on > 1) . say self LevelInfo . T.pack . unwords $
                 ["Following the node: took", show back, "blocks back and", show on, "in"]
               setStoreHeight self.importer
+              checkSkipped self
+              remember self
             Right (Refused p@(Follow.TooDeep tip _ _)) -> rebuild p tip
             Right (Refused p@(Follow.NotKept tip)) -> rebuild p tip
             Right (Refused p) -> refuse now p
@@ -565,28 +604,33 @@ filesStopKind = \case
   DurableMoved _ _ -> Lasting
   FileShrank {} -> Lasting
 
--- | Before a walk: the update of the watch of the node's files, and the
--- check of the store's chain when it is due. A check that fails is due again
+-- | Before a walk: the update of the watch of the node's files, which says
+-- whether the node started again, and the check of the store's chain if its
+-- places were not checked since ('isChecked'), or if a reader doubts one
+-- (@doubted@). A new session of the link alone needs no check: the node
+-- that runs on only appended to its files. A check that fails is due again
 -- at the next walk.
 --
--- A due check goes from 'recheck' to 'checking' in one transaction, and
+-- What is due goes from 'recheck' to 'checking' in one transaction, and
 -- back to 'recheck' if it fails: @\/health@, which reads both
 -- ('followerChecking'), never sees the store follow its node in between.
 prepareFiles :: (KnownNetwork n) => Follower n -> IO ()
 prepareFiles self = do
   let shared = self.config.shared
-  again <- atomically $ do
-    due <- stateTVar self.recheck (,False)
+  (again, doubted) <- atomically $ do
+    again <- stateTVar self.recheck (,False)
+    doubted <- stateTVar self.doubted (,False)
     total <- readTVar self.checkTotal
-    when due (writeTVar self.checking (Just (0, total)))
-    return due
+    when again (writeTVar self.checking (Just (0, total)))
+    return (again, doubted)
+  let dueAgain = when again (writeTVar self.recheck True) >> when doubted (writeTVar self.doubted True)
   flip finally (atomically (writeTVar self.checking Nothing)) $ do
-    change <- refresh shared `onException` atomically (when again (writeTVar self.recheck True))
+    change <- refresh shared `onException` atomically dueAgain
     checked <- isChecked shared
-    when (again || not checked) $ do
+    when (doubted || not checked) $ do
       when (change == Reopened) $
         say self LevelWarn "The node started again: checking where its files hold the blocks of the store's chain"
-      checkChain self shared `onException` atomically (writeTVar self.recheck True)
+      checkChain self shared `onException` atomically (dueAgain >> writeTVar self.recheck True)
   recordLeftForGood self shared
 
 -- | The first block file that may not be left for good, set in the
@@ -597,6 +641,46 @@ prepareFiles self = do
 -- file carries what the check mended too.
 recordLeftForGood :: Follower n -> Shared n -> IO ()
 recordLeftForGood self shared = leftForGoodNow shared >>= raiseLeftForGood self.importer.config.db
+
+-- | After a walk that ended at the node's best block: whether the last check
+-- left out a block that the store still has. The node had not got back to
+-- it after a crash when the check asked, and may since have written it
+-- somewhere else. The places are then checked again, at once.
+checkSkipped :: Follower n -> IO ()
+checkSkipped self =
+  readIORef self.skipped >>= \skipped -> unless (null skipped) $ do
+    chain <- mainPlaces self.importer.config.db >>= maybe (throwIO noBest) return
+    writeIORef self.skipped []
+    when (any (\(height, h) -> fmap fst (chain.placesAt height) == Just h) skipped) $ do
+      unmarkChecked self.config.shared
+      atomically (followerWakeSTM self)
+
+-- | After a walk that ended at the node's best block: write in the folder of
+-- the network in which instance of the node the places were checked, once,
+-- when they were and the database holds them on disk
+-- ('settledPlaces'). The next start of the store then checks
+-- none while that instance runs ("Haskoin.Store.Node.Checked"). A write
+-- that fails costs the next start a check, and nothing else.
+remember :: Follower n -> IO ()
+remember self = do
+  done <- readIORef self.remembered
+  doubted <- readTVarIO self.doubted
+  unless (done || doubted) $
+    ((,) <$> checkedRun self.config.shared <*> settledPlaces db) >>= \case
+      (Just run, Just (height, hash))
+        | isJust run.opened ->
+            tryAny (writeChecked self.config.folder Checked {database = databaseName db, height, hash, run}) >>= \case
+              Right () -> writeIORef self.remembered True
+              Left e ->
+                say self LevelWarn . T.unwords $
+                  [ "Could not write",
+                    T.pack (checkedFile self.config.folder) <> ",",
+                    "so the next start of the store checks the places of its blocks:",
+                    T.pack (show e)
+                  ]
+      _ -> return ()
+  where
+    db = self.importer.config.db
 
 -- | The places recorded for each block of the store's chain, against where the
 -- node's files hold it now. The watch holds no answer for a block that a
@@ -627,10 +711,14 @@ recordLeftForGood self shared = leftForGoodNow shared >>= raiseLeftForGood self.
 -- such file, and finds such a block at the place that the database
 -- recorded, with its undo record in the undo file of the same number,
 -- which the node may still append to ('Haskoin.Store.Node.Watch.locate').
--- On a main network, two thousand blocks or so, at each start and each
--- new session of the link, whatever the length of the chain; once the
+-- On a main network, two thousand blocks or so, whatever the length of the
+-- chain, at each start of the node; at a start of the store, only if the
+-- node started since the last check ('remember'). Once the
 -- watch gave a block in this run, a check of its places costs two short
 -- reads.
+--
+-- The folder of the network says nothing of the places from before the
+-- check until 'remember' writes it again.
 --
 -- @\/health@ says that the store is checking while it runs
 -- ('followerChecking'); 'prepareFiles' clears it. The first check since
@@ -638,12 +726,15 @@ recordLeftForGood self shared = leftForGoodNow shared >>= raiseLeftForGood self.
 -- it has gone every 500 blocks, and @\/health@ says so.
 checkChain :: forall n. (KnownNetwork n) => Follower n -> Shared n -> IO ()
 checkChain self shared = do
+  forgetChecked self.config.folder
+  writeIORef self.remembered False
   since <- startsSeen shared
   first <- not <$> isChecked shared
   Span {chain, from, total} <- checkSpan self shared
   let top = chain.height
   atomically (writeTVar self.checking (Just (0, total)) >> writeTVar self.checkTotal total)
   held <- hashesAt self.config.link [from .. top]
+  writeIORef self.skipped []
   started <- getCurrentTime
   when first $ do
     say self LevelInfo . T.pack . unwords $
@@ -675,7 +766,7 @@ checkChain self shared = do
     look since chain height nodes =
       case chain.placesAt height of
         Nothing -> throwIO (FilesBroken chain.newest chain.height (lacks height))
-        Just (h, _) | nodes /= Just h -> return ()
+        Just (h, _) | nodes /= Just h -> modifyIORef' self.skipped ((height, h) :)
         Just (h, recorded) ->
           checkRecorded shared since h (Just recorded) >>= \case
             Holds -> noteChecked db h recorded
@@ -722,23 +813,11 @@ data Span = Span
     total :: !Int
   }
 
--- | The lowest height to check: down from the tip, until the places of a
--- whole download window of blocks are below the first file that is not
--- left for good. A node writes the blocks of its window in the order they
--- come, not of their heights (@BLOCK_DOWNLOAD_WINDOW@, 1024 in both
--- nodes), so a block lower than one in a file left for good may still be
--- in a later file, but not a window lower. It looks at one number of each
--- block, in memory.
+-- | From the lowest height to check ('firstToCheck') to the tip.
 checkSpan :: Follower n -> Shared n -> IO Span
 checkSpan self shared = do
   chain <- mainPlaces self.importer.config.db >>= maybe (throwIO noBest) return
-  low <- leftForGoodNow shared
-  let firstToCheck :: Int -> BlockHeight -> BlockHeight
-      firstToCheck below height
-        | below >= 1024 || height == 0 = height
-        | maybe False (< low) (chain.fileAt height) = firstToCheck (below + 1) (height - 1)
-        | otherwise = firstToCheck 0 (height - 1)
-      from = firstToCheck 0 chain.height
+  from <- firstToCheck chain <$> leftForGoodNow shared
   return Span {chain, from, total = fromIntegral (chain.height - from) + 1}
 
 -- | The database of a follower always has a block: the genesis block is
@@ -821,10 +900,11 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- (haskoin-core's 'Haskoin.Store.Data.checkingText'), rather than only that the node's best block is
 -- not known yet.
 --
--- A check that is due and has not begun is reported too, as at block 0 of
--- as many as the last check looked at: from the start of the store, and
+-- A check that may be due and has not begun is reported too, as at block 0
+-- of as many as the last check looked at: from the start of the store, and
 -- from the end of each session of the link ('followerUnlinkedSTM') until
--- the walk after the next session has checked. A node that started again
+-- the walk after the next session has found whether the node started
+-- again, and has checked if it did. A node that started again
 -- may hold the store's blocks at other places, and the store does not
 -- follow it until it knows, and @\/health@ does not say that it does
 -- while its mirror has already read the new mempool and the walk has not

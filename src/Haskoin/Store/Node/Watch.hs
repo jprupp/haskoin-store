@@ -147,17 +147,22 @@
 -- manifest (@MANIFEST-*@) each time the database is opened, so at each
 -- start of the node: neither node sets @reuse_logs@, without which
 -- @VersionSet::ReuseManifest@ declines, and the number of a new manifest
--- is always larger than the last. A t'IndexStamp' is the names of the
--- manifests and the names and sizes of the logs:
+-- is always larger than the last. It then writes the name of the manifest
+-- to a new file, which it renames to @CURRENT@, and touches that file no
+-- more until it is opened again. The names of the manifests and the time
+-- of @CURRENT@ name the instance of the node (t'NodeRun'): a node that
+-- makes its index anew (@-reindex@) starts the numbers of the manifests
+-- again, and the time tells the two apart. A t'IndexStamp' is the instance
+-- and the names and sizes of the logs:
 --
--- * the same manifest and other logs: a flush happened in between;
--- * another manifest: the node started again, perhaps after a crash.
+-- * the same instance and other logs: a flush happened in between;
+-- * another instance: the node started again, perhaps after a crash.
 --
 -- Seek compaction, the only change that LevelDB makes without a write,
--- touches neither the logs nor the manifest's name. A start of the node
--- cannot be missed: each update compares its stamp with the stamp after
--- the last one, and an update during which the manifest changed keeps the
--- stamp from before it, so that the next update sees the start.
+-- touches neither the logs, nor the manifest's name, nor @CURRENT@. A start
+-- of the node cannot be missed: each update compares its stamp with the
+-- stamp after the last one, and an update during which the node started
+-- keeps the stamp from before it, so that the next update sees the start.
 --
 -- __Becoming durable.__ Each update ends with the cursors as they are,
 -- its __marks__, and then reads the stamp: the bytes below the marks were
@@ -166,7 +171,17 @@
 -- the node wrote its index. The last block file of a floor is
 -- 'leftForGood'.
 --
--- __A start of the node.__ An update that sees another manifest goes back
+-- __A start of the store.__ A watch keeps nothing on disk, so a new one
+-- vouches for nothing, and each place that the store recorded must be
+-- looked for. That is work for nothing when the node still runs the
+-- instance in which the store checked them: it only appended to its files
+-- since. The store remembers that instance ("Haskoin.Store.Node.Checked"),
+-- and 'startWatchKnowing' starts as if 'locate' had given each of those
+-- places, without a read of them: the cursors are after the last of each
+-- file, and the walks cover the bytes that no such place covers, whether
+-- they lie before the last place or after it.
+--
+-- __A start of the node.__ An update that sees another instance goes back
 -- to the floors: the cursors and the marks are the floors again, every
 -- record above them is forgotten and walked again, and the node vouches
 -- for no place above them. The caller checks again the places that it
@@ -176,9 +191,10 @@
 --
 -- = What the caller does
 --
--- 1. 'startWatch', from the first file that the store knows may not be
---    left for good. A folder of another network or that was replaced
---    fails here ('GenesisDiffers').
+-- 1. 'startWatchKnowing', from the first file that the store knows may not
+--    be left for good, with the places that it recorded if they were
+--    checked in the instance of the node that still runs. A folder of
+--    another network or that was replaced fails here ('GenesisDiffers').
 -- 2. At each event of the node (a block announced, a reconnection):
 --    'updateWatch', then 'locate' for each block wanted, 'HeldByNode' for
 --    a block that the node said it has on its best chain after that
@@ -187,8 +203,8 @@
 --    here waits on a clock.
 -- 3. The places that the store recorded become 'durable' at the node's
 --    next flush of the same instance.
--- 4. At every start of the store and of the node, and at a reconnection,
---    check each place that the store recorded:
+-- 4. At every start of the node, and at a start of the store that did not
+--    know the places, check each place that the store recorded:
 --    where the node vouches for it, at its place ('checkBlockAt',
 --    'checkUndoAt'); elsewhere, with 'locate', for the blocks that the
 --    node has: the others are the store's to take back. 'locate' takes
@@ -210,6 +226,7 @@ module Haskoin.Store.Node.Watch
     openWatchFolderWith,
 
     -- * Flushes of the node
+    NodeRun (..),
     IndexStamp (..),
     readIndexStamp,
     StampChange (..),
@@ -222,6 +239,8 @@ module Haskoin.Store.Node.Watch
     WatchFailure (..),
     describeWatchFailure,
     startWatch,
+    Known (..),
+    startWatchKnowing,
     Update (..),
     updateWatch,
     deepen,
@@ -266,10 +285,11 @@ import Data.IntSet qualified as IntSet
 import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing, listToMaybe)
+import Data.Maybe (isJust, isNothing, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Time (UTCTime)
 import Data.Word (Word32, Word64)
 import GHC.Records (HasField)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
@@ -308,7 +328,7 @@ import Haskoin.Store.NodeFiles
   )
 import Haskoin.Store.NodeFiles qualified as NodeFiles
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut, txHash, txHashToHex)
-import System.Directory (doesFileExist, getFileSize, listDirectory)
+import System.Directory (doesFileExist, getFileSize, getModificationTime, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Error (isDoesNotExistError)
 import Text.Printf (printf)
@@ -349,11 +369,22 @@ openWatchFolderWith genesisHeader network blocksPath indexPath =
 -- Flushes of the node
 -------------------------------------------------------------------------------
 
+-- | One instance of the node, as its block index names it: see the head of
+-- the module. Two that are equal are the same, across starts of the store
+-- too, if they have the time.
+data NodeRun = NodeRun
+  { -- | the names of the manifests, sorted: a new one at each start
+    manifests :: ![FilePath],
+    -- | when the file @CURRENT@ was written, which each start of the node
+    -- does once; 'Nothing' if there is none, as LevelDB never leaves it
+    opened :: !(Maybe UTCTime)
+  }
+  deriving (Eq, Show, Read)
+
 -- | What the files of the block index of the node are at a moment: see
 -- the head of the module.
 data IndexStamp = IndexStamp
-  { -- | the names of the manifests, sorted: a new one at each start
-    manifests :: ![FilePath],
+  { run :: !NodeRun,
     -- | the names of the logs, sorted, each with its size; 'Nothing' for a
     -- log that went between the listing and the look at its size, which
     -- LevelDB does only after a write
@@ -367,16 +398,17 @@ readIndexStamp dir =
   tryIO stamp >>= \case
     Left e -> pure (Left (IndexUnreadable dir (show e)))
     Right found
-      | null found.manifests -> pure (Left (IndexUnreadable dir "it has no MANIFEST file"))
+      | null found.run.manifests -> pure (Left (IndexUnreadable dir "it has no MANIFEST file"))
       | otherwise -> pure (Right found)
   where
     stamp = do
       names <- sort <$> listDirectory dir
-      logs <- forM (filter (".log" `isSuffixOf`) names) $ \name -> (name,) <$> sizeOf (dir </> name)
-      pure IndexStamp {manifests = filter ("MANIFEST-" `isPrefixOf`) names, logs}
-    sizeOf path =
-      try (getFileSize path) >>= \case
-        Right size -> pure (Just size)
+      opened <- ifThere (getModificationTime (dir </> "CURRENT"))
+      logs <- forM (filter (".log" `isSuffixOf`) names) $ \name -> (name,) <$> ifThere (getFileSize (dir </> name))
+      pure IndexStamp {run = NodeRun {manifests = filter ("MANIFEST-" `isPrefixOf`) names, opened}, logs}
+    ifThere look =
+      try look >>= \case
+        Right found -> pure (Just found)
         Left e
           | isDoesNotExistError e -> pure Nothing
           | otherwise -> ioError e
@@ -394,7 +426,7 @@ data StampChange
 -- | What happened between an earlier stamp and a later one.
 compareStamps :: IndexStamp -> IndexStamp -> StampChange
 compareStamps before after
-  | before.manifests /= after.manifests = Reopened
+  | before.run /= after.run = Reopened
   | before.logs /= after.logs = Flushed
   | otherwise = Unchanged
 
@@ -619,45 +651,98 @@ describeWatchFailure = \case
 -- file. Its memory and its time are those of the files from it, not of
 -- the chain: on a main network, a few files.
 startWatch :: WatchFolder n -> Int -> IO (Either WatchFailure Watch)
-startWatch folder low = runAttempt $ do
-  stamp0 <- attempt (readIndexStamp folder.index)
+startWatch folder low = fmap fst <$> startWatchKnowing folder low Nothing
+
+-- | The places of the blocks that a store recorded in files from the first
+-- not left for good, and of others if it likes, checked in this instance
+-- of the node: each is the node's own copy, which 'locate' gave, or which
+-- the node vouched for ('vouched').
+data Known = Known
+  { run :: !NodeRun,
+    places :: [RecordedPlaces]
+  }
+
+-- | 'startWatch' with places that the store knows, and whether they were
+-- taken: only if the node still runs the instance in which they were
+-- checked, and its files hold as many bytes. The watch is then the one that
+-- 'startWatch' gives, once 'locate' gave it each of those blocks: it
+-- vouches for their places, and holds the other records of the files. No
+-- byte of those places is read. The walks read what lies between them too:
+-- a node writes blocks in the order in which they come, so one that the
+-- store does not have yet can lie before one that it has.
+startWatchKnowing :: WatchFolder n -> Int -> Maybe Known -> IO (Either WatchFailure (Watch, Bool))
+startWatchKnowing folder low known =
+  readIndexStamp folder.index >>= \case
+    Left failure -> pure (Left failure)
+    Right stamp
+      | Just k <- known,
+        k.run == stamp.run,
+        isJust stamp.run.opened ->
+          firstWalk folder low stamp k.places >>= \case
+            -- a file that holds less than the places: they are not known
+            Left (FileShrank {}) -> unknown stamp
+            walked -> pure ((,True) <$> walked)
+      | otherwise -> unknown stamp
+  where
+    unknown stamp = fmap (,False) <$> firstWalk folder low stamp []
+
+-- | The first walk, from a file, after this stamp, of the bytes that these
+-- places do not cover ('startWatchKnowing').
+firstWalk :: WatchFolder n -> Int -> IndexStamp -> [RecordedPlaces] -> IO (Either WatchFailure Watch)
+firstWalk folder low stamp0 places = runAttempt $ do
   checkGenesis folder genesis
-  let floors = IntMap.empty
-      undoFloors = IntMap.empty
-      empty =
-        Watch
-          { genesis,
-            low,
-            current = low,
-            floors,
-            undoFloors,
-            cursors = floors,
-            undoCursors = undoFloors,
-            marks = floors,
-            undoMarks = undoFloors,
-            walked = IntMap.empty,
-            undoWalked = IntMap.empty,
-            seen = Map.empty,
-            seenEnds = IntMap.empty,
-            seenUndo = IntMap.empty,
-            wanted = IntSet.empty,
-            stamp = stamp0
-          }
-  blockWalks <- walkBlocks (const 0) floors low folder
-  undoWalks <- walkUndo (floorOf undoFloors) undoFloors (>= low) folder
+  blockWalks <- walkBlocks (partsOf blocks) cursors low folder
+  undoWalks <- walkUndo (partsOf undos) undoCursors (>= low) folder
   stamp1 <- attempt (readIndexStamp folder.index)
   -- a node that started again during the walks: the next update goes back
   -- to the floors
-  pure (absorb empty blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
+  pure (absorb started blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
   where
     genesis = headerHash folder.genesisHeader
+    started =
+      Watch
+        { genesis,
+          low,
+          current = maybe low (max low . fst) (IntMap.lookupMax blocks),
+          floors = IntMap.empty,
+          undoFloors = IntMap.empty,
+          cursors,
+          undoCursors,
+          marks = IntMap.empty,
+          undoMarks = IntMap.empty,
+          walked = IntMap.empty,
+          undoWalked = IntMap.empty,
+          seen = Map.empty,
+          seenEnds = IntMap.empty,
+          seenUndo = IntMap.empty,
+          wanted = IntSet.empty,
+          stamp = stamp0
+        }
+    blocks = covered [(p.block, end p.block) | p <- places]
+    undos = covered [(u, undoEnd u) | p <- places, Just u <- [p.undo]]
+    cursors = IntMap.map maximum blocks
+    undoCursors = IntMap.map maximum undos
+    partsOf known number = maybe toTheEnd (uncovered 0 . IntMap.toAscList) (IntMap.lookup number known)
+    toTheEnd = [(0, Nothing)]
+    -- in each file, where each record starts, its frame included, and
+    -- where it ends
+    covered records =
+      IntMap.fromListWith IntMap.union [(p.file, IntMap.singleton (p.offset - 8) stop) | (p, stop) <- records]
+
+-- | The parts of a file, each from an offset up to another or to the end of
+-- the file, that records do not cover: from the first offset, with where
+-- each record starts and ends, in the order of the file.
+uncovered :: Int -> [(Int, Int)] -> [(Int, Maybe Int)]
+uncovered from = \case
+  [] -> [(from, Nothing)]
+  (start, stop) : rest -> [(from, Just start) | start > from] <> uncovered (max from stop) rest
 
 -- | The stamp to keep after reads made between two stamps: the later one,
 -- unless the node started again in between, when the earlier one makes
 -- the next update see the start, and go back to the floors.
 laterStamp :: IndexStamp -> IndexStamp -> IndexStamp
 laterStamp before after
-  | before.manifests == after.manifests = after
+  | before.run == after.run = after
   | otherwise = before
 
 -- | What an update did.
@@ -681,8 +766,8 @@ updateWatch folder watch = runAttempt $ do
         Reopened -> backToFloors watch
         Unchanged -> watch
       undoChosen number = number >= w.current || IntSet.member number w.wanted
-  blockWalks <- walkBlocks (walkedFrom w) w.floors w.current folder
-  undoWalks <- walkUndo (undoWalkedFrom w) w.undoFloors undoChosen folder
+  blockWalks <- walkBlocks (\n -> [(walkedFrom w n, Nothing)]) w.floors w.current folder
+  undoWalks <- walkUndo (\n -> [(undoWalkedFrom w n, Nothing)]) w.undoFloors undoChosen folder
   stamp1 <- attempt (readIndexStamp folder.index)
   let done = absorb w {wanted = IntSet.empty} blockWalks undoWalks
   pure
@@ -1469,32 +1554,37 @@ checkGenesis folder genesis = do
     Right () -> pure ()
     Left mismatch -> failWith (GenesisDiffers (folder.blocks.path </> fileName BlockFile 0) mismatch)
 
--- | The block records of every block file from a number, each file from
--- an offset, with where each walk started and stopped. A file that has a
--- floor, the end of its durable records, and is gone or shorter, fails.
+-- | The block records of every block file from a number, in the parts given
+-- of each file, with where each walk started and was to stop. A file that
+-- has a floor, the end of its records that must be there, and is gone or
+-- shorter, fails.
 walkBlocks ::
-  (Int -> Int) -> IntMap Int -> Int -> WatchFolder n -> Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
-walkBlocks from floors low folder = do
+  (Int -> [(Int, Maybe Int)]) ->
+  IntMap Int ->
+  Int ->
+  WatchFolder n ->
+  Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
+walkBlocks partsOf floors low folder = do
   numbers <- readFolder (fileNumbers folder.blocks BlockFile)
   gone floors BlockFile numbers folder
-  forM (filter (>= low) numbers) $ \number -> do
-    rs <- walkFile folder BlockFile blockRecords number (from number) (floorOf floors number) Nothing
-    pure (number, from number, Nothing, rs)
+  forM [(number, part) | number <- numbers, number >= low, part <- partsOf number] $ \(number, (from, upto)) -> do
+    rs <- walkFile folder BlockFile blockRecords number from (floorOf floors number) upto
+    pure (number, from, upto, rs)
 
--- | The undo records of the undo files that a test chooses, each from an
--- offset, with the same check of the floors.
+-- | The undo records of the undo files that a test chooses, in the parts
+-- given of each, with the same check of the floors.
 walkUndo ::
-  (Int -> Int) ->
+  (Int -> [(Int, Maybe Int)]) ->
   IntMap Int ->
   (Int -> Bool) ->
   WatchFolder n ->
   Attempt WatchFailure [(Int, Int, Maybe Int, [(UndoRecord, Word64)])]
-walkUndo from floors chosen folder = do
+walkUndo partsOf floors chosen folder = do
   numbers <- readFolder (fileNumbers folder.blocks UndoFile)
   gone floors UndoFile numbers folder
-  forM (filter chosen numbers) $ \number -> do
-    rs <- walkFile folder UndoFile undoRecordsSummed number (from number) (floorOf floors number) Nothing
-    pure (number, from number, Nothing, rs)
+  forM [(number, part) | number <- numbers, chosen number, part <- partsOf number] $ \(number, (from, upto)) -> do
+    rs <- walkFile folder UndoFile undoRecordsSummed number from (floorOf floors number) upto
+    pure (number, from, upto, rs)
 
 -- | Where a walk from an offset stopped: after its last record, and so
 -- many bytes after each record.

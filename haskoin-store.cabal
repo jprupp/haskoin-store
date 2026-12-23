@@ -149,6 +149,7 @@ library
       Haskoin.Store.Mirror
       Haskoin.Store.Mirror.Node
       Haskoin.Store.Mirror.Run
+      Haskoin.Store.Node.Checked
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Rpc
@@ -458,6 +459,7 @@ test-suite spec
       Haskoin.Store.Mirror.RunSpec
       Haskoin.Store.MirrorNodeSpec
       Haskoin.Store.MirrorSpec
+      Haskoin.Store.Node.CheckedSpec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.RpcSpec
       Haskoin.Store.Node.SharedSpec

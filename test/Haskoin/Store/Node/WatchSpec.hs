@@ -26,6 +26,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (UTCTime (..), fromGregorian)
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
@@ -57,7 +58,7 @@ import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..), diskMagic, unmask, xorKey)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.RegtestData
-import System.Directory (createDirectory, removeFile, renameFile)
+import System.Directory (createDirectory, getModificationTime, removeFile, renameFile)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck (choose, conjoin, counterexample, elements, forAll, ioProperty, once, shuffle, vectorOf)
@@ -199,7 +200,8 @@ allHashes = map (hashOf . (.hash)) <$> loadChainAndStale
 
 stampSpec :: Spec
 stampSpec = describe "compareStamps" $ do
-  let stamp ms ls = IndexStamp {manifests = ms, logs = ls}
+  let stamp ms = stampAt ms Nothing
+      stampAt ms opened ls = IndexStamp {run = NodeRun {manifests = ms, opened}, logs = ls}
   it "sees nothing when nothing changed" $
     compareStamps (stamp ["MANIFEST-2"] [("3.log", Just 5)]) (stamp ["MANIFEST-2"] [("3.log", Just 5)])
       `shouldBe` Unchanged
@@ -212,10 +214,20 @@ stampSpec = describe "compareStamps" $ do
     let earlier = stamp ["MANIFEST-2"] [("3.log", Just 5)]
     compareStamps earlier (stamp ["MANIFEST-4"] [("3.log", Just 5)]) `shouldBe` Reopened
     compareStamps earlier (stamp ["MANIFEST-4"] [("5.log", Just 9)]) `shouldBe` Reopened
+  it "sees a start of the node in the time of CURRENT, when a new index took the same names" $ do
+    let at second = Just (UTCTime (fromGregorian 2026 1 1) second)
+        earlier = stampAt ["MANIFEST-2"] (at 5) [("3.log", Just 5)]
+    compareStamps earlier (stampAt ["MANIFEST-2"] (at 5) [("3.log", Just 6)]) `shouldBe` Flushed
+    compareStamps earlier (stampAt ["MANIFEST-2"] (at 6) [("3.log", Just 5)]) `shouldBe` Reopened
   it "reads the stamp of a folder, and refuses a folder without a manifest" $
     withWatched $ \dir folder -> do
       first <- orFailWith =<< readIndexStamp folder.index
-      first.manifests `shouldBe` ["MANIFEST-000002"]
+      first.run `shouldBe` NodeRun {manifests = ["MANIFEST-000002"], opened = Nothing}
+      B.writeFile (dir </> "index" </> "CURRENT") "MANIFEST-000002\n"
+      written <- getModificationTime (dir </> "index" </> "CURRENT")
+      current <- orFailWith =<< readIndexStamp folder.index
+      current.run `shouldBe` first.run {opened = Just written}
+      removeFile (dir </> "index" </> "CURRENT")
       flush dir
       second <- orFailWith =<< readIndexStamp folder.index
       compareStamps first second `shouldBe` Flushed

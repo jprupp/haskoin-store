@@ -6,7 +6,8 @@
 -- * a store that shares the folder of the running node follows its
 --   blocks and a reorganisation from the genesis block, and serves the
 --   spent outputs of its transactions, which come from the undo records of
---   the node's files. Started again, it gives the same answers, and a
+--   the node's files. Started again, it gives the same answers, and
+--   checks the places of its blocks only if the node started too, and a
 --   reorganisation deeper than it keeps stops it, with the marker that has
 --   it built again: on both nodes, whose files differ;
 -- * on Bitcoin Core, a store that follows the node from the genesis block, when the node is
@@ -75,6 +76,7 @@ import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Node.Checked (checkedFile)
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -203,11 +205,29 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
             <> ["/address/" <> T.unpack a <> what | a <- [to, miner], what <- ["/balance", "/transactions?limit=200", "/unspent?limit=200"]]
     first <- mapM (answer server) paths
     [path | (path, (status, _)) <- zip paths first, status /= 200] `shouldBe` []
+    waitChecked cfg store
     return (top, paths, first)
   -- started again, the store reads its files, takes the newest blocks from
   -- the node once more, and gives the same answers. The node then leaves
   -- more blocks than the store keeps: it stops, to be built again
   let marker = rebuildMarker cfg.folder
+      ofThePlaces = ["Checking where the node's files hold the", "the node has not started again since"]
+      -- what the log says of the places of the store's blocks at a start
+      startsAgain = do
+        earlier <- length <$> logged
+        showingLog logged . served logger cfg $ \store server -> do
+          waitBest store =<< bestOf node
+          waitChecked cfg store
+          again <- mapM (answer server) paths
+          [path | (path, a, b) <- zip3 paths first again, a /= b] `shouldBe` []
+        later <- drop earlier <$> logged
+        return [said | said <- ofThePlaces, any (said `C.isInfixOf`) later]
+  -- it checks the places of its blocks only if the node started since
+  startsAgain `shouldReturn` drop 1 ofThePlaces
+  void (rpc node "gettxoutsetinfo" [String "none"])
+  crash chain
+  startsAgain `shouldReturn` take 1 ofThePlaces
+  startsAgain `shouldReturn` drop 1 ofThePlaces
   ended <- try . showingLog logged $ served logger cfg $ \store server -> do
     waitBest store =<< bestOf node
     again <- mapM (answer server) paths
@@ -528,6 +548,14 @@ waitFollowing :: Store n -> IO ()
 waitFollowing store = do
   let following = atomically $ store.nodeHealth.node >>= \n -> check (isNothing n.stop)
   timeout 120000000 following >>= maybe (expectationFailure "The store does not follow its node again") return
+
+-- | Wait until a store has checked the places of its blocks, or knows that
+-- it need not, and the folder of the network says so.
+waitChecked :: StoreConfig n -> Store n -> IO ()
+waitChecked cfg store = do
+  let looked = atomically $ store.nodeHealth.node >>= \n -> check (isNothing n.checking)
+  timeout 120000000 looked >>= maybe (expectationFailure "The store did not end its check") return
+  holdsWithin 60 (doesFileExist (checkedFile cfg.folder)) `shouldReturn` True
 
 -------------------------------------------------------------------------------
 -- The command line

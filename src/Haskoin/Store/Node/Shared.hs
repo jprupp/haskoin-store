@@ -8,7 +8,7 @@
 --
 -- The watch of a node's files ("Haskoin.Store.Node.Watch") as the store
 -- holds it: one watch for the life of the store, whether the places of
--- the store's chain were checked since the node last started, and the
+-- the store's chain were checked in the instance of the node that runs, and the
 -- blocks of the node read where the node wrote them.
 --
 -- = The problem
@@ -25,7 +25,8 @@
 --   the database recorded for it, when the node vouches for them, or
 --   where the watch finds it;
 -- * whether the node started again since the places of the store's chain
---   were last checked ('refresh', 'isChecked', 'markChecked');
+--   were last checked ('refresh', 'isChecked', 'markChecked'), by this
+--   run of the store or by one before it ('openShared', 'checkedRun');
 -- * the first block file that may not be left for good ('leftForGoodNow'),
 --   which the follower records for the next start;
 -- * what to do with a place that the database recorded ('checkRecorded').
@@ -34,7 +35,9 @@
 --
 -- It writes nothing: neither in the node's folder, which it reads through
 -- the watch and a t'BlockReader', nor in the database, which the follower
--- writes through its importer. It keeps durability in memory only. It
+-- writes through its importer. It keeps durability in memory only, and
+-- the follower writes in which instance of the node the places were
+-- checked ("Haskoin.Store.Node.Checked"). It
 -- keeps nothing for each block that the store took in: the database holds
 -- the places, and the watch only what is needed to tell whether the node
 -- vouches for them.
@@ -50,8 +53,10 @@ module Haskoin.Store.Node.Shared
     FilesWitness,
     filesWitness,
     isChecked,
+    checkedRun,
     startsSeen,
     markChecked,
+    unmarkChecked,
 
     -- * Blocks
     Fetched (..),
@@ -93,8 +98,10 @@ import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName, fileNumb
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Node.Watch
   ( Asked (..),
-    IndexStamp,
+    IndexStamp (..),
+    Known,
     Located (..),
+    NodeRun,
     NotYet (..),
     RecordedPlaces (..),
     Spends,
@@ -111,7 +118,7 @@ import Haskoin.Store.Node.Watch
     locate,
     readIndexStamp,
     sameUndo,
-    startWatch,
+    startWatchKnowing,
     updateWatch,
     vouched,
   )
@@ -130,8 +137,8 @@ data Shared (n :: Net) = Shared
     spends :: !Spends,
     watch :: !(MVar Watch),
     -- | the starts of the node that updates saw, and whether the places of
-    -- the store's chain were checked since the last one: none is durable until
-    -- they are ('markChecked')
+    -- the store's chain were checked since the last one ('openShared',
+    -- 'markChecked'): none is durable until they are
     checked :: !(IORef (Int, Bool))
   }
 
@@ -144,18 +151,19 @@ instance Exception SharedFailed where
   displayException (SharedFailed failure) = describeWatchFailure failure
 
 -- | Start the watch of a node's files, from the first block file that may
--- not be left for good: see 'startWatch'. The watch keeps every record of
--- the files from it. A folder of another network or that was replaced
+-- not be left for good, with the places of the store's chain if an earlier
+-- run of the store checked them: see 'startWatchKnowing'. They count as
+-- checked ('isChecked') if the node still runs the instance in which they
+-- were. The watch keeps every other record of
+-- the files from that one. A folder of another network or that was replaced
 -- fails here.
-openShared :: WatchFolder n -> Int -> BlockReader n -> Spends -> IO (Either WatchFailure (Shared n))
-openShared folder low reader spends =
-  startWatch folder low >>= \case
+openShared :: WatchFolder n -> Int -> Maybe Known -> BlockReader n -> Spends -> IO (Either WatchFailure (Shared n))
+openShared folder low known reader spends =
+  startWatchKnowing folder low known >>= \case
     Left failure -> pure (Left failure)
-    Right started -> do
+    Right (started, taken) -> do
       watch <- newMVar started
-      -- the places that the database recorded for the store's chain are not
-      -- checked yet in this run of the store
-      checked <- newIORef (0, False)
+      checked <- newIORef (0, taken)
       pure (Right Shared {folder, reader, spends, watch, checked})
 
 -- | An update of the watch, at an event of the node: the walk of what the
@@ -212,11 +220,21 @@ filesWitness self = do
         Right found -> Just found
 
 -- | Whether the places that the database recorded for the store's chain were
--- checked since the store started and the node last started
--- ('checkRecorded' for each, then 'markChecked'). Until they are, the
--- follower checks them at its next walk.
+-- checked in the instance of the node that updates last saw: by this run
+-- of the store ('checkRecorded' for each, then 'markChecked'), or by an
+-- earlier one ('openShared'). Until they are, the follower checks them at
+-- its next walk.
 isChecked :: Shared n -> IO Bool
 isChecked self = snd <$> readIORef self.checked
+
+-- | The instance of the node in which the places of the store's chain were
+-- checked, 'Nothing' if they were not in the one that updates last saw. An
+-- update that sees a start of the node meanwhile can only make it one that
+-- ended, whose checks no later start of the store takes.
+checkedRun :: Shared n -> IO (Maybe NodeRun)
+checkedRun self = do
+  w <- readMVar self.watch
+  isChecked self <&> \ok -> if ok then Just w.stamp.run else Nothing
 
 -- | The count of the starts of the node that updates saw, for
 -- 'markChecked'.
@@ -228,6 +246,11 @@ startsSeen self = fst <$> readIORef self.checked
 -- nothing changes if the node started again since.
 markChecked :: Shared n -> Int -> IO ()
 markChecked self since = atomicModifyIORef' self.checked $ \(n, ok) -> ((n, ok || n == since), ())
+
+-- | Say that the places of the store's chain are to be checked again: the
+-- last check left out blocks that the node has now.
+unmarkChecked :: Shared n -> IO ()
+unmarkChecked self = atomicModifyIORef' self.checked $ \(n, _) -> ((n, False), ())
 
 -- | Where a block that the node has is in its files:
 -- 'Haskoin.Store.Node.Watch.locate', once more after an update if it is
