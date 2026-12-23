@@ -258,7 +258,9 @@ how much each moved, all without reading a transaction. So the history keeps num
   decodes only the front of the row (`newestEntries`).
 - **The block of a number** is found in the `blocks` table, which holds the number of the first transaction of each
   block: a search in memory (`heightOfNumber`). A place in the chain, with a height and a position, is worked out
-  from the number the same way.
+  from the number the same way. A page of a history does not search for each number: it steps down from the block of
+  the number before (`placesOf`). It keeps the places and the ids in arrays (`RefPage`), and the JSON of an answer of
+  many pages is written from them.
 - **A number names a transaction only together with a block.** A block taken back frees its numbers, and the block that
   replaces it uses them again. So every reader has the block: its view, or the block hash of a tree in Redis.
 
