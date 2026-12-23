@@ -148,7 +148,7 @@ pull request, each push to `master` and on demand, on Ubuntu 26.04 with the C li
 owner's decision: no Nix, no pod, no install is to be added to it. In order:
 
 1. `check-stack-paths`: `stack.yaml` names no folder outside the repository.
-2. The libraries of Ubuntu: `librocksdb-dev libsecp256k1-dev pkg-config zlib1g-dev`.
+2. The libraries of Ubuntu: `libsecp256k1-dev pkg-config zlib1g-dev`.
 3. Stack's cache restored (below).
 4. The dependencies, the package with its suite, and the Haddock documentation, built with Stack, each a step of its
    own.
@@ -172,7 +172,7 @@ it runs them in a virtual machine of Ubuntu 26.04 made from Ubuntu's cloud image
 runner; without it, in a rootless Podman container, where the tests run Podman inside Podman.
 
 ```sh
-ci-local --vm --job os --apt "librocksdb-dev libsecp256k1-dev pkg-config zlib1g-dev" \
+ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" \
   --docs ~/Source/haskoin-store
 ```
 

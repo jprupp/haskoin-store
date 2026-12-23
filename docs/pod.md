@@ -238,7 +238,7 @@ changes that line in the files, the drop-in keeps the old one until the script r
 | Volume | What it holds | If you delete it |
 | --- | --- | --- |
 | `haskoin-btc-node` | The node's data folder: block and undo files, block index, coins, index of coin statistics, cookie | The node downloads and checks the whole chain again, and the store's database must be built again too |
-| `haskoin-btc-store` | The store's database (RocksDB), and a bootstrap's temporary files while one runs | The store builds its database again from the node's files: hours on Bitcoin, about an hour on Bitcoin Cash |
+| `haskoin-btc-store` | The store's database (a folder of flat files), and a bootstrap's temporary files while one runs | The store builds its database again from the node's files: hours on Bitcoin, about an hour on Bitcoin Cash |
 | `haskoin-btc-sockets` | The sockets of Valkey and ZeroMQ | Nothing: they are made again at each start |
 
 `podman quadlet rm` and an update keep the volumes; `podman volume rm` deletes them.

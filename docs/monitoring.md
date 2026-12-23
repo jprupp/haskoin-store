@@ -1,7 +1,7 @@
 # Monitoring
 
 An operator needs to know whether a store can serve, why not, and where its memory and time go. A store says it
-four ways: `/health` (can it serve, and if not, why), `/dbstats` (where RocksDB's memory and disk go), metrics
+four ways: `/health` (can it serve, and if not, why), `/dbstats` (how big the database is on disk, and what it holds in memory), metrics
 over StatsD, and its log. It also limits long requests so that a busy store stays up. This page is for the
 operator; it says what each shows and what to do about it.
 
@@ -38,7 +38,7 @@ later store, whatever checks it adds or drops. The root has `ok`, `degraded` and
 | --- | --- |
 | `type` | What the check looks at: a stable name in lower case, with hyphens ([The checks](#the-checks)) |
 | `ok` | The check passes or is degraded: `false` only when it fails |
-| `degraded` | The check works, and someone should look: a price service that fails, writes that RocksDB delays |
+| `degraded` | The check works, and someone should look: a price service that fails |
 | `text` | What the check found, in words for people |
 | `data` | What the check found, for programs: an object whose fields depend on the type, `{}` when there is none |
 
@@ -68,7 +68,6 @@ The store answers 200 when no check fails. Redis is not checked: a store that lo
 | `blocks` | Whether the database has the node's blocks, and whether the node's best block is recent | more than 3
 blocks behind, the node's best block not known yet, or older than the limit of the chain (4 hours on Bitcoin, 8 on
 Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) or than `--block-timeout` | never |
-| `database` | Whether RocksDB takes writes | writes stopped, or not known | writes delayed, or background errors |
 | `mempool` | How the shared mempool stands with the node's | never | no transaction and no block for `--tx-timeout`, or more than 10,000 asked of the node and not taken in |
 | `fleet` | How the store stands with its fleet | its node is on another chain than the block that the keeper holds next, or two blocks or more behind it | never |
 | `prices` | The price service of the Blockchain.info endpoints | never | its last request to the ticker or the history failed |
@@ -109,8 +108,6 @@ started); `blocks`, the height of the best block of the database, or, while the 
 reorganisation, that of the block it walked from until its database is higher again; `lag`, how many blocks the
 store is behind (`null` with `headers`); `max-lag`, the most allowed (3); `age`, the seconds since the best
 header came; and `max-age`, the most allowed (-1: no limit; [The age of the best block](#the-age-of-the-best-block)).
-
-**`database`:** what RocksDB said at its last reading ([The database](#the-database)).
 
 **`mempool`** says how the pool stands with the mempool of the keeper's node, as the keeper reports it to the
 whole fleet ([mempool-mirror.md](mempool-mirror.md)):
@@ -175,11 +172,6 @@ way to continue a string. A healthy store, the keeper of its fleet (200):
     {"type": "blocks", "ok": true, "degraded": false,
      "text": "The database has every block up to the best header, at height 152. The best header is new, within the 4 hours allowed.",
      "data": {"headers": 152, "blocks": 152, "lag": 0, "max-lag": 3, "age": 0, "max-age": 14400}},
-    {"type": "database", "ok": true, "degraded": false,
-     "text": "RocksDB writes at full speed. Nothing waits to be compacted or flushed.",
-     "data": {"writes": "flowing", "pending-compaction-bytes": 0, "delayed-write-rate": 0,
-              "running-compactions": 0, "running-flushes": 0, "immutable-memtables": 0,
-              "size-bytes": 0, "live-data-bytes": 0, "background-errors": 0}},
     {"type": "mempool", "ok": true, "degraded": false,
      "text": "The shared mempool holds what the node's holds.",
      "data": {"synced": true, "primed": true, "restoring": false, "dirty": false,
@@ -204,10 +196,9 @@ checks `service` and `preparation` (`"phase": "waiting-for-download"`), and ever
 
 ### How the answer is worked out
 
-Each request works out the checks when it comes, the ages included, from what the store keeps. Only the database
-is older: the store reads it every five seconds. The store also runs the checks by itself, to log a change of
+Each request works out the checks when it comes, the ages included, from what the store keeps. The store also runs the checks by itself, to log a change of
 health and to tell its fleet whether it may take its turns: as it starts, at each new block, at each change of
-its node's state or best block, of the state of its mempool mirror or of whether its database takes writes, and
+its node's state or best block, or of the state of its mempool mirror, and
 when the best block becomes older than its limit (`max-age`); never on a clock. These runs ask the node nothing.
 
 **A reorganisation passes.** `reorganising` of `node` says that the store is taking the node's reorganisation in,
@@ -241,24 +232,6 @@ consensus a block's time may be up to two hours ahead of the clock (on testnet4 
 own time alone, such a block would be younger than nothing, and the checks could not fail until up to two hours
 after the limit. After a restart the store first hears of its node's best block as it starts; the block's own time
 is then the earlier, so a chain that stopped does not look new because the store started again.
-
-### The database
-
-The check `database` shows what RocksDB reports every five seconds: `"writes"` is `flowing`, `delayed` or
-`stopped`, with `"pending-compaction-bytes"` and `"delayed-write-rate"` (bytes a second, 0 when not delayed), and
-the work that explains it: `"running-compactions"`, `"running-flushes"`, `"immutable-memtables"` (full tables in
-memory waiting to be flushed), `"size-bytes"` and `"live-data-bytes"` of the files, and `"background-errors"`
-since the database opened. RocksDB delays writes and then stops them when its compactions fall behind
-([Configuration](configuration.md#rocksdb)). A number that RocksDB does not give is `null`, never 0. A `"writes"`
-of `null`, which the store gives too before its first reading at start, fails the check: the store cannot tell
-whether it imports blocks. Any other `null` decides nothing. `"size-bytes"` counts the table files that the
-database reads now (`rocksdb.live-sst-files-size`). The store logs a warning when writes are delayed or stopped
-and a line when they recover.
-
-- **Stopped writes make the store unhealthy:** it imports nothing until they flow again.
-- **Delayed writes, and background errors, make the check degraded.** RocksDB slows writes for seconds at a time
-  during a sync, and the store answers requests at full speed meanwhile. If the delay makes it fall behind, the
-  check `blocks` fails.
 
 ### A server that is not synchronized
 
@@ -322,7 +295,7 @@ The metrics of the web server:
 | `web.events_connected` | gauge | Clients connected to the stream of events |
 
 Counters of the items read from the database: `db.best_block`, `db.blocks`, `db.txs`, `db.balances` and
-`db.unspents`; gauge of the iterators open on RocksDB: `db.iterators`.
+`db.unspents`; gauge of the iterators open on the database: `db.iterators`.
 
 The metrics of the block store:
 
@@ -334,15 +307,13 @@ The metrics of the block store:
 | `store.block_prefetch` | timing | Reading ahead what the rules will read |
 | `store.block_read_unspents` | timing | Of the read ahead: the unspent outputs that the block spends |
 | `store.block_apply` | timing | The rules, in memory |
-| `store.block_write` | timing | Writing the batch to RocksDB |
+| `store.block_write` | timing | Writing the step of the block to the database |
 | `store.last_block_ms`, `store.last_block_prepare_ms`, `store.last_block_prefetch_ms`, `store.last_block_apply_ms`, `store.last_block_write_ms` | gauge | The same times of the latest block, kept until the next one, so that a chart averaging seconds shows them right at any zoom |
 | `store.block_pool`, `store.block_tip` | timing | Sent by the keeper alone, once for each move of the fleet tip: milliseconds from the end of the import of a block until the shared mempool is in step with the keeper's node again, and of those, until the keeper moved the fleet tip to the block. `store.block` does not count them ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after a block") |
 | `store.last_block_pool_ms`, `store.last_block_tip_ms` | gauge | The same times of the latest block, kept until the next one |
 | `store.mempool_lost` | counter | Gaps in the node's messages of the mempool (`sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node) that the store saw, the start of each subscription left out. Each makes the store read the node's mempool again; many say that the store reads its ZeroMQ socket too slowly |
-| `db.pending_compaction_bytes` | gauge | Bytes RocksDB has to compact, over every column family, every five seconds |
-| `db.write_delayed` | gauge | Writes to RocksDB: 0 flowing, 1 delayed, 2 stopped |
 
-A slow `store.block_prefetch` is the disk or RocksDB's cache, and `store.block_read_unspents` says whether it
+A slow `store.block_prefetch` is the disk, and `store.block_read_unspents` says whether it
 waited for the unspent outputs; the other stages are mostly CPU.
 
 The metrics of the fleet's cache ([xpub-indexing.md](xpub-indexing.md)). Each counter is raised at the member's
@@ -405,97 +376,33 @@ has the Telegraf configuration, how to install the dashboard, and what each pane
 
 ## Database statistics
 
-`/dbstats` answers the state of the RocksDB database in JSON: where its memory goes, how big it is on disk, whether
-it keeps up with the writes, and the limit of open files it runs under. Each number is an integer, in bytes or a
-count, with its unit in its name; a number that RocksDB does not give is `null`, never 0. Each part has a `text`
-for people, which may change between versions. The client of haskoin-client reads it with `GetDbStats` (a
-`DbStats`). A call reads no table file, so the endpoint is cheap enough to poll.
+`/dbstats` answers the state of the database in JSON: how big its files are, which generation of the folder is
+current, and how many steps (blocks) are held in memory that are not yet in the files. Each number is an integer,
+in bytes or a count, with its unit in its name; a number that the store does not know is `null`, never 0. Each part
+has a `text` for people, which may change between versions. The client of haskoin-client reads it with
+`GetDbStats` (a `DbStats`).
 
 Read it in this order:
 
-1. **Memory.** `total.memory-bytes` is what RocksDB uses outside the GHC heap: `total.memtable-bytes`,
-   `total.table-reader-bytes` (the indexes and filters of the open table files) and `block-cache.usage-bytes`.
-   The block cache fills up to `block-cache.capacity-bytes` and stays there. `families` says which column family
-   holds what.
-2. **Disk.** `sst-file-bytes` and `live-data-bytes` of each column family and of `total`: what is above the live
-   data is data deleted or written over that compaction has not dropped yet. `files-per-level` counts the table
-   files, level 0 first.
-3. **Keeping up.** `total.pending-compaction-bytes`, `immutable-memtables` (more than one in a column family:
-   flushes are behind), `running-compactions`, `running-flushes`, `write-stopped` and
-   `delayed-write-rate-bytes-per-second` (0 when writes are not slowed down). The top `text` says whether
-   anything needs attention.
-4. **Limits.** `total.table-files` against `open-files-limit`, a number or `"unlimited"` (see
-   [Configuration](configuration.md#rocksdb)).
+1. **Disk.** The sizes of the files of the folder, in total and for each table. The files are written once and
+   never changed, so the sum is what the database costs. The design estimates about 220 GB on Bitcoin; that is an
+   estimate and not a measure.
+2. **The generation.** The number of the manifest that names the files now. A new generation is written at each
+   fold, which moves the oldest of the newest blocks into the files.
+3. **The steps in memory.** The newest blocks wait in memory until a fold writes them: 100 to 116 of them. A
+   number far above that says that folds do not happen.
 
-The answer holds `text`, `families` (one object for each column family), `total`, `block-cache`,
-`running-compactions`, `running-flushes`, `write-stopped`, `delayed-write-rate-bytes-per-second`,
-`background-errors` and `open-files-limit`. An example of a large database (the test `DbStatsSpec` reads it back
-as a client would):
-
-```json
-{
-  "text": "The database keeps up with the writes of the store. Writes go through at full speed. Compaction has 1.1 GiB to rewrite. Running now: 1 compaction and 0 flushes.",
-  "families": [
-    {
-      "name": "tx",
-      "memtable-bytes": 67108864,
-      "table-reader-bytes": 5100000000,
-      "immutable-memtables": 0,
-      "pending-compaction-bytes": 0,
-      "live-data-bytes": 540000000000,
-      "sst-file-bytes": 552000000000,
-      "files-per-level": [1, 5, 52, 512, 7630],
-      "estimated-keys": 1180000000,
-      "text": "Column family tx: memtables 64.0 MiB, table readers (indexes and filters) 4.7 GiB. On disk, 514.0 GiB of table files in 8,200 files (1, 5, 52, 512, 7,630 by level), live data 502.9 GiB. About 1,180,000,000 keys. Nothing to compact. No full memtable waits to be flushed."
-    },
-    {
-      "name": "addr-tx",
-      "memtable-bytes": 33554432,
-      "table-reader-bytes": 2400000000,
-      "immutable-memtables": 1,
-      "pending-compaction-bytes": 1200000000,
-      "live-data-bytes": 300000000000,
-      "sst-file-bytes": 310000000000,
-      "files-per-level": [3, 6, 48, 470, 4100],
-      "estimated-keys": 2900000000,
-      "text": "Column family addr-tx: memtables 32.0 MiB, table readers (indexes and filters) 2.2 GiB. On disk, 288.7 GiB of table files in 4,627 files (3, 6, 48, 470, 4,100 by level), live data 279.3 GiB. About 2,900,000,000 keys. 1.1 GiB to compact. 1 full memtable waits to be flushed."
-    }
-  ],
-  "total": {
-    "memtable-bytes": 100663296,
-    "table-reader-bytes": 7500000000,
-    "immutable-memtables": 1,
-    "pending-compaction-bytes": 1200000000,
-    "live-data-bytes": 840000000000,
-    "sst-file-bytes": 862000000000,
-    "table-files": 12827,
-    "estimated-keys": 4080000000,
-    "memory-bytes": 8671663296,
-    "text": "Memory of RocksDB outside the GHC heap: 8.0 GiB, of which memtables 96.0 MiB, table readers 6.9 GiB and block cache 1,021.3 MiB. Table files: 802.8 GiB, live data 782.3 GiB. 12,827 table files, with no limit of open files: all stay open."
-  },
-  "block-cache": {
-    "capacity-bytes": 1073741824,
-    "usage-bytes": 1071000000,
-    "pinned-bytes": 2097152,
-    "text": "Block cache: used 1,021.3 MiB of 1.0 GiB (99.7%), pinned by reads in progress 2.0 MiB."
-  },
-  "running-compactions": 1,
-  "running-flushes": 0,
-  "write-stopped": false,
-  "delayed-write-rate-bytes-per-second": 0,
-  "background-errors": 0,
-  "open-files-limit": "unlimited"
-}
-```
+The names of the fields are those of `DbStats` in haskoin-client. The fields about memtables, compaction, write
+stalls and the block cache went with RocksDB.
 
 ## Memory
 
-The resident memory of the store is its GHC heap plus RocksDB.
+The resident memory of the store is its GHC heap, the newest blocks of the database and the page cache that the system gives its files.
 
-- **RocksDB:** the block cache and memtables fill up to `--block-cache-mb` and 256 MiB, then stay there. The
-  indexes and filters of the open table files come on top, about 0.9% of the database (see
-  [Configuration](configuration.md#rocksdb)). `/dbstats` gives the three and their sum (`total.memory-bytes`,
-  [Database statistics](#database-statistics)).
+- **The database** holds the newest blocks in memory (100 to 116) and reads the rest from its files, which the
+  system's page cache keeps: memory that the heap leaves free goes to that cache
+  ([Configuration](configuration.md#database)). `/dbstats` shows the steps held
+  ([Database statistics](#database-statistics)).
 - **The heap** gives memory back to the system as soon as it no longer needs it. The executable is built with
   `--disable-delayed-os-memory-return` for that. Without the flag, Linux keeps counting returned memory as
   resident until it needs it, and the heap looks as if it never shrinks after a peak.
@@ -506,7 +413,7 @@ The resident memory of the store is its GHC heap plus RocksDB.
   `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
 - **A quiet store does not collect when idle.** GHC collects the whole heap of a program that has had nothing to
   run for 0.3 s (`-I`). The store wakes more often than that even with no request to answer (the member's turn
-  every two seconds, the renewal of the lease of the mirror, the poll of RocksDB's stalls every five seconds:
+  every two seconds, the renewal of the lease of the mirror:
   [concurrency.md](concurrency.md), "What still waits on a clock"), so the idle collection would copy the whole
   heap about once a second. The executable is built with `-I0`, which turns it off: a collection runs when new
   objects fill the allocation area. To bring it back, set `GHCRTS=-I0.3` in the environment of the store. If you

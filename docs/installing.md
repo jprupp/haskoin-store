@@ -449,14 +449,14 @@ and add `--version master` to the native installer. The build takes an hour or m
    ```sh
    sudo apt-get update
    sudo apt-get install -y build-essential curl git netbase xz-utils pkg-config \
-     libffi-dev libgmp-dev libncurses-dev libnuma-dev zlib1g-dev librocksdb-dev libsecp256k1-dev
+     libffi-dev libgmp-dev libncurses-dev libnuma-dev zlib1g-dev libsecp256k1-dev
    ```
 
    On Fedora:
 
    ```sh
    sudo dnf install -y gcc gcc-c++ make perl git xz tar pkgconf-pkg-config \
-     gmp-devel libffi-devel ncurses-devel numactl-devel zlib-ng-compat-devel rocksdb-devel libsecp256k1-devel
+     gmp-devel libffi-devel ncurses-devel numactl-devel zlib-ng-compat-devel libsecp256k1-devel
    ```
 
 2. **Install Stack**, with its official script:
@@ -514,12 +514,14 @@ and drop-ins, and restarts only what changed. To go back: on NixOS, `sudo nixos-
 Nix or from source, run the native installer with `--version` and the old tag. For a pod,
 [pod.md](pod.md#updates) shows how to pin the old image.
 
-After an update, `/health` may say "not ready" for a while: the new store is converting its database. That is
-normal.
+After an update, `/health` may say "not ready" for a while: the new store is converting or building its database.
+That is normal. The update to 4.0.0 changes the database from RocksDB to flat files, which no store converts: it
+is built again from the node's files, hours on Bitcoin, and the old database folder is not read
+([CHANGELOG](../CHANGELOG.md)).
 
 ### When the store refuses the database
 
-A new store usually converts the database of an older one by itself. When it cannot, it refuses the database,
+A new store converts the database of an older one by itself when it can. When it cannot, it refuses the database,
 changes nothing and stops with status 78; its log says so. The pod then goes back to the old image by itself; on
 the other ways the store stays stopped. You can stay on the old version, or let the new store build its database
 again from the node's files. That takes as long as the first start, and the API answers "not ready" meanwhile.

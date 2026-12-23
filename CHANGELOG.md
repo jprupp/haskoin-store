@@ -21,6 +21,42 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **The database is a folder of flat files, not RocksDB: build it again.**
+  The store keeps its chain in a folder that the library
+  [sediment](https://github.com/jprupp/sediment) writes: files that are
+  written once and never changed, named by a small manifest that is replaced
+  in one rename, which is the commit of a block. The newest blocks (100 to
+  116) are held in memory until they are written, so a reorganisation of up
+  to 100 blocks changes nothing on disk. **What an operator must do:**
+  the new store does not read the old database folder. Stop the store, delete
+  the old `db` folder of the network (in `--dir`; the pod's volume of the
+  store, or `/var/lib/haskoin-store` on NixOS), and start 4.0.0: it builds
+  the new database from the node's files, hours on Bitcoin
+  ([docs/bootstrap.md](docs/bootstrap.md)), and `/health` answers 503 with a
+  check `preparation` until it is done. The node and Redis are untouched. The
+  design estimates the database at about 220 GB on Bitcoin, where RocksDB
+  took 500 to 700 GB: an estimate, to be confirmed by a build. A
+  reorganisation deeper than 100 blocks, which Bitcoin does not see, makes
+  the store write a marker, stop with exit status 75 and build the database
+  again from nothing at its next start: run it under a supervisor that
+  starts it again, as for the loss of Redis.
+- **What went away with RocksDB.** The option `--block-cache-mb`
+  (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
+  the whole of 4.x; remove it. The memtables, write-ahead log, background
+  jobs, Bloom filters and compaction of the store are gone, and with them
+  their constants and log lines (`write stall`), the metrics
+  `db.pending_compaction_bytes` and `db.write_delayed`, and the check
+  `database` of `/health` (writes delayed or stopped can no longer happen).
+  The system libraries `librocksdb` and `rocksdb-devel` are no longer needed
+  to build the store, and the libraries `rocksdb-haskell-jprupp` and
+  `rocksdb-query` are no longer dependencies. Raise `LimitNOFILE` only for the
+  node's block and undo files, as before.
+- **`/dbstats` reports the files of sediment.** The route stays. It now
+  answers the size of the files on disk, the generation of the folder and the
+  steps held in memory; the fields about column families, memtables,
+  compaction, the block cache and write stalls are gone from the answer and
+  from `DbStats` of haskoin-client. A client that read them must stop.
+
 - **The ids and places of the transactions of a block are in a flat file,
   `txs.dat`, out of RocksDB: a resync is needed.** Each transaction of a
   block that is imported has a slot, a 40-byte record in `txs.dat` in the
@@ -132,8 +168,8 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (version 34; 2.2.0 wrote
-   24) and nothing converts it. The store refuses another version and says
+4. **Build the database again.** Its format is new (flat files, no RocksDB;
+   2.2.0 wrote 24) and nothing converts it; delete the old database folder. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
    files once the node has synced (the *bootstrap*,
@@ -157,7 +193,7 @@ Three words used below:
 6. **Run the store under a supervisor that restarts it.** A store that loses
    Redis now stops, naming it, where 2.2.0 answered 503.
 7. **Raise the limit of open files if the store asks** (`LimitNOFILE`): it
-   keeps every RocksDB file and every block file of the node open.
+   keeps every block file of the node open.
 8. **Check the command line and the environment** against the options below.
    A gone option is refused on the command line, but a gone environment
    variable is ignored: look for them. A variable whose value does not parse
@@ -199,6 +235,8 @@ Three words used below:
   chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
   has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)), and no
   limit on regtest; `-1` means no limit on any network.
+- **Ignored:** `--block-cache-mb` (`BLOCK_CACHE_MB`): RocksDB is gone. It is
+  accepted with one line in the log for the whole of 4.x.
 - **New:** `--node-blocks`, `--replace-old-database`, `--no-xpub-cache`
   (`NO_XPUB_CACHE`: this store does not use the xpub cache), and, for a
   Bitcoin Cash regtest, `--upgrade2027-activation-time`.
