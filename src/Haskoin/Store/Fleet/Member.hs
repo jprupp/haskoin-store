@@ -1765,21 +1765,21 @@ xpubTrees m pin r p touch loose xs =
   mapM sized =<< do
     found <-
       if m.config.xpubCache
-        then T.treeWallet m.redis m.keys.prefix pin.tip p touch ids loose
+        then T.treeWallet m.redis m.keys.prefix pin p touch ids loose
         else return [Right T.Found {written = [], keyRead = Nothing} | _ <- xs]
     forM (zip3 xs ids found) $ \case
       (_, _, Right T.Found {keyRead = Just k}) -> tally m (.hits) 1 >> return k
       (x, i, Right T.Found {written}) -> do
         tally m (.misses) 1
         xpubTree m pin r x i written >>= \case
-          Just t -> treeRead m p touch loose t
+          Just t -> treeRead m pin p touch loose t
           -- stored, advanced: the cache has the pages that it did not
           -- change; and if it dropped them since, a tree built here
           Nothing ->
-            T.treeWallet m.redis m.keys.prefix pin.tip p touch [i] loose >>= \case
+            T.treeWallet m.redis m.keys.prefix pin p touch [i] loose >>= \case
               [Right T.Found {keyRead = Just k}] -> return k
               [Right _] ->
-                xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
+                xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m pin p touch loose)
               other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
       (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
   where
@@ -2349,19 +2349,19 @@ addrListBytes = 64 * 1024 * 1024
 
 -- | Read one of a tree made in memory, as the script reads one in the
 -- cache.
-treeRead :: (KnownNetwork n) => Member n -> T.Want -> Bool -> [Address n] -> T.Tree n -> IO (T.KeyRead n)
-treeRead m p touch loose t = do
+treeRead :: (KnownNetwork n) => Member n -> Pin -> T.Want -> Bool -> [Address n] -> T.Tree n -> IO (T.KeyRead n)
+treeRead m pin p touch loose t = do
   got <- T.descend (return . (`HashMap.lookup` t.fields)) list p t.root
   (pages, bound) <- either (\e -> fail ("A tree made in memory: " <> e)) return got
   let below = [(c, i, a) | (c, as) <- [(0, t.external), (1, t.change)], (i, a) <- zip [0 ..] as]
       asked = HashSet.fromList loose
-  pool <- if touch then T.poolMembers m.redis m.keys.prefix [a | (_, _, a) <- below] else return HashSet.empty
+  touched <- if touch then poolTouched m.redis m.keys 32 pin [encodeSmall a | (_, _, a) <- below] else return []
   return
     T.KeyRead
       { root = t.root,
         pages,
         bound,
-        pooled = [b | b@(_, _, a) <- below, HashSet.member a pool],
+        pooled = [b | (b, True) <- zip below touched],
         loose = if touch then [(a, c, i) | (c, i, a) <- below, HashSet.member a asked] else []
       }
   where

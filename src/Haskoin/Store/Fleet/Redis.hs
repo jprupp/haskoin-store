@@ -76,6 +76,7 @@ module Haskoin.Store.Fleet.Redis
     newPin,
     newPinTelling,
     pinAt,
+    pinned,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -86,6 +87,7 @@ module Haskoin.Store.Fleet.Redis
     fleetEventsAfter,
     poolRead,
     poolIds,
+    poolTouched,
     poolFolds,
     KeptFold (..),
     poolWallet,
@@ -415,24 +417,24 @@ pinAt tip state = Pin tip <$> newMVar (Just state) <*> pure (\_ -> return ())
 
 -- | The arguments that name the state of a request to a script that reads
 -- the pool (@pool.pin@ of @pool.lua@), given to an action that reads, and
--- the version kept from its answer, @{\'ok\', word, version, ...}@, the
--- first time; the rest of the answer is the action's. An answer
+-- the version kept from the first part of its answer, @{\'ok\', word,
+-- version}@, the first time; the other part is the result. A first part
 -- @{\'raced\'}@ or @{\'gone\'}@ throws v'TipMoved', and the request is
 -- answered again from the state of now.
-pinned :: Pin -> ([ByteString] -> IO [ByteString]) -> IO [ByteString]
+pinned :: Pin -> ([ByteString] -> IO ([ByteString], a)) -> IO a
 pinned p act =
   readMVar p.taken >>= \case
-    Just taken -> act (pinArgs p.tip (Just taken)) >>= rest
+    Just taken -> act (pinArgs p.tip (Just taken)) >>= result
     Nothing -> modifyMVar p.taken $ \case
-      Just taken -> (Just taken,) <$> (act (pinArgs p.tip (Just taken)) >>= rest)
+      Just taken -> (Just taken,) <$> (act (pinArgs p.tip (Just taken)) >>= result)
       Nothing ->
         act (pinArgs p.tip Nothing) >>= \case
-          "ok" : word : version : rows
-            | Just (v, "") <- C.readInteger version -> p.onTake (word, v) >> return (Just (word, v), rows)
-          answer -> (Nothing,) <$> rest answer
+          (["ok", word, version], a)
+            | Just (v, "") <- C.readInteger version -> p.onTake (word, v) >> return (Just (word, v), a)
+          answer -> (Nothing,) <$> result answer
   where
-    rest = \case
-      "ok" : _ : _ : rows -> return rows
+    result (state, a) = case state of
+      ["ok", _, _] -> return a
       ["raced"] -> throwIO TipMoved
       ["gone"] -> throwIO TipMoved
       other -> fail ("Unexpected answer of a read of the pool: " <> show (take 1 other))
@@ -455,7 +457,7 @@ pinArgs tip = \case
 -- that spends it.
 poolRead :: Connection -> FleetKeys -> Int -> Pin -> ByteString -> [ByteString] -> IO [ByteString]
 poolRead conn keys tsize p what args =
-  pinned p $ \state -> run conn (evalScript readScript [] (what : keys.prefix : num tsize : state <> args))
+  pinned p $ \state -> splitAt 3 <$> run conn (evalScript readScript [] (what : keys.prefix : num tsize : state <> args))
 
 -- | The ids of every transaction of the pool at the version of the state
 -- of a request, in the order of their bytes, given the size of an id and
@@ -478,6 +480,20 @@ poolIds conn keys tsize p piece
       case reverse ids of
         final : _ | length ids >= piece -> (ids <>) <$> go final
         _ -> return ids
+
+-- | Which of some addresses may have a posting at the version of the state
+-- of a request, in their order, given the size of a transaction id: those
+-- of the pool's set of addresses, which lacks none that has one. Many at a
+-- time, for a call holds Redis for as long as it runs. It throws
+-- v'TipMoved' if that state cannot be read any more (@pinned@).
+poolTouched :: Connection -> FleetKeys -> Int -> Pin -> [ByteString] -> IO [Bool]
+poolTouched _ _ _ _ [] = return []
+poolTouched conn keys tsize p as = do
+  let (these, more) = splitAt 4000 as
+  rows <- poolRead conn keys tsize p "touched" these
+  unless (length rows == length these) $
+    throwIO (userError "Not one answer of the pool for each address")
+  (map (== "1") rows <>) <$> poolTouched conn keys tsize p more
 
 -- | Folds of the postings of some addresses (@a@) or categories (@c@) at
 -- the version of the state of a request, in their order, by a fold named

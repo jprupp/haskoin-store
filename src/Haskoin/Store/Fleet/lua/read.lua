@@ -62,6 +62,11 @@
 --
 -- 'living': transactions. For each, '1' if the pool has it, or ''.
 --
+-- 'touched': addresses. For each, '1' if pool:addrs has it, or ''. The set
+-- may have one with no posting at the version of the read, and lacks none
+-- that has one: the clean-up, which alone takes an address from it, has
+-- not passed a version that can still be read.
+--
 -- 'page': an offset and how many, 0 for all. Transactions of the pool from
 -- the newest, an id and a time for each.
 --
@@ -240,6 +245,11 @@ elseif what == 'living' then
   local live = pool.living(k, ids, v)
   for _, t in ipairs(ids) do
     answer[#answer + 1] = live[t] and '1' or ''
+  end
+elseif what == 'touched' then
+  local absent = absentFrom(7)
+  for i = 7, #ARGV do
+    answer[#answer + 1] = absent[i] and '' or '1'
   end
 elseif what == 'records' then
   local ids = split(ARGV[7], tsize)

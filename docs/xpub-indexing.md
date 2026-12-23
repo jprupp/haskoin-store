@@ -130,7 +130,10 @@ A request takes the fleet tip and pins the pool, as every request does. After th
      everything it left out. It also returns that **bound**: the newest number left out;
    - the **members that the pool touches**: the script takes the addresses of each branch up to the cut and asks
      `pool:addrs`, the set of addresses that have any posting, which of them it has. Only those addresses travel.
-     The same pass says which loose addresses of the request belong to a key.
+     The same pass says which loose addresses of the request belong to a key. The set has no versions, and is only
+     sure to hold the addresses of a version that can still be read. So this is a read of the pool like any other:
+     the script pins the version, or checks the one that the request has, and if it is gone the request is answered
+     again from the state of now.
 2. **Read two**, for all the members at once, at the pinned version of the pool: what the pool does at each
    loose address and each member that read one returned, and their postings. A request that took the store's view
    of the pool ([design/pool-view-cache.md](design/pool-view-cache.md)) asks only for the addresses that the view says

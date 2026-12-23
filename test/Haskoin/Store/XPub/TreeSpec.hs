@@ -4,6 +4,7 @@
 -- Valkey.
 module Haskoin.Store.XPub.TreeSpec (spec) where
 
+import Control.Concurrent.MVar (readMVar)
 import Control.Monad (forM, forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
@@ -23,7 +24,7 @@ import Haskoin (Address (..), Net (..), Satoshi (..), btc, ripemd160, xPubImport
 import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Data (Balance (..), DeriveType (..), XPubBal (..), XPubSpec (..), zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..), entryOf)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..))
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), Pin (..), TipMoved (..), newPin, pinAt)
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.XPub.Tree
 import Test.Hspec
@@ -150,7 +151,7 @@ spec = do
           treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
           treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` True
           treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` False
-          [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+          [Right f] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
           fmap (.root) f.keyRead `shouldBe` Just b0.root
           o1 <- step s0 s1 10
           o1.tree.root `shouldBe` (withRanges s1 (treeOf s1)).root
@@ -171,7 +172,7 @@ spec = do
                     <> [(fakeAddr 1 a, [fromIntegral a + 1]) | a <- [0 .. 15]]
           treePut conn keys.prefix i 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
           forM_ [51, 551] $ \p -> do
-            [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest p Nothing) True [i] []
+            [Right f] <- readAt conn keys.prefix (block 10) (Newest p Nothing) True [i] []
             fmap (length . (.pages)) f.keyRead `shouldBe` Just ((p + 63) `div` 64)
       it "reads below the bound of an earlier read none of the pages that it sent" $ \(conn, fresh) -> do
         keys <- fresh
@@ -185,7 +186,7 @@ spec = do
                 ]
                   <> [(fakeAddr 1 a, [9200 + fromIntegral a]) | a <- [0 .. 15]]
             follow p want = do
-              [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) want (p == 5) ["k"] []
+              [Right f] <- readAt conn keys.prefix (block 10) want (p == 5) ["k"] []
               k <- maybe (expectationFailure "no tree" >> return []) (return . pure) f.keyRead
               case k of
                 [r] -> (r.pages :) <$> maybe (return []) (follow (2 * p) . Below (2 * p) Nothing) r.bound
@@ -193,7 +194,7 @@ spec = do
             pageKey pg = (pg.chain, pg.first)
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
         rounds <- follow 5 (Newest 5 Nothing)
-        [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest maxBound Nothing) False ["k"] []
+        [Right f] <- readAt conn keys.prefix (block 10) (Newest maxBound Nothing) False ["k"] []
         length rounds `shouldSatisfy` (> 2)
         let sent = map pageKey (concat rounds)
         length (HashSet.fromList sent) `shouldBe` length sent
@@ -205,9 +206,37 @@ spec = do
         _ <- Redis.runRedis conn (Redis.sadd (keys.prefix <> "pool:addrs") (NonEmpty.fromList (map encode pooled)))
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state w))) `shouldReturn` Stored
         let loose = [fakeAddr 0 5, fakeAddr 7 7, fakeAddr 0 99]
-        [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
+        [Right f] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
         fmap (.pooled) f.keyRead `shouldBe` Just [(0, 5, fakeAddr 0 5), (1, 3, fakeAddr 1 3)]
         fmap (.loose) f.keyRead `shouldBe` Just [(fakeAddr 0 5, 0, 5)]
+      it "tests the pool only at a state that can still be read, and takes one if the request has none" $ \(conn, fresh) -> do
+        keys <- fresh
+        let paid = fakeAddr 0 0
+            key name = keys.prefix <> name
+            read' asked pin = treeWallet @'BtcRegTest conn keys.prefix pin (Newest 5 Nothing) asked ["k"] []
+            pooled pin =
+              read' True pin >>= \case
+                [Right f] -> return (map (\(_, _, a) -> a) . (.pooled) <$> f.keyRead)
+                other -> fail (show other)
+            tipMoved TipMoved = True
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state small1))) `shouldReturn` Stored
+        _ <- Redis.runRedis conn $ do
+          _ <- Redis.sadd (key "pool:addrs") (encode paid :| [])
+          Redis.mset
+            ( (key "pool:epoch", "word")
+                :| [(key "pool:floor", "5"), (key "pool:published", "7"), (key "fleet:tip", block 10)]
+            )
+        (pinAt (block 10) ("word", 5) >>= pooled) `shouldReturn` Just [paid]
+        -- below the floor, and of a counter that is gone
+        forM_ [("word", 4), ("another", 7)] $ \state' -> do
+          pin <- pinAt (block 10) state'
+          read' True pin `shouldThrow` tipMoved
+          length <$> read' False pin `shouldReturn` 1
+        -- a first read takes the version that goes with the tip
+        first <- newPin (block 10)
+        pooled first `shouldReturn` Just [paid]
+        readMVar first.taken `shouldReturn` Just ("word", 7)
+        (newPin (block 11) >>= read' True) `shouldThrow` tipMoved
       it "finds the pages and bound of the descent in memory, from any start, and with coins" $ \(conn, fresh) -> do
         keys <- fresh
         let wide = Wallet {igap = 20, gap = 32, ext = [0, 20 .. 5000], chg = [0, 7 .. 300], newExt = [], newChg = []}
@@ -220,7 +249,7 @@ spec = do
                   <> [Below p s b | p <- [1, 5, 100], s <- [Nothing, Just 50], b <- [0, 3, 40, 1000]]
                   <> [Funded, EveryPage]
           forM_ wants $ \want -> do
-            [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) want False [i] []
+            [Right f] <- readAt conn keys.prefix (block 10) want False [i] []
             let field k = Identity (HashMap.lookup k t.fields)
                 (pages, bound) = ok (runIdentity (descend field (addrsOf t) want t.root))
             fmap (\k -> (k.pages, k.bound)) f.keyRead `shouldBe` Just (pages, bound)
@@ -281,12 +310,12 @@ spec = do
         let a = treeOf (state big)
             b = ok (advanceOf (state big) (touch (state big) [3] [1]) a)
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a) `shouldReturn` Stored
-        [Right was] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+        [Right was] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         treePut conn keys.prefix "k" 2 60 11 (block 11) b `shouldReturn` Stored
-        [Right now] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+        [Right now] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         fmap (.root) now.keyRead `shouldBe` Just a.root
         now.keyRead `shouldBe` was.keyRead
-        [Right next] <- treeWallet @'BtcRegTest conn keys.prefix (block 11) (Newest 5 Nothing) False ["k"] []
+        [Right next] <- readAt conn keys.prefix (block 11) (Newest 5 Nothing) False ["k"] []
         fmap (.root) next.keyRead `shouldBe` Just b.tree.root
 
 -------------------------------------------------------------------------------
@@ -519,9 +548,24 @@ block n = B.replicate 32 (fromIntegral n)
 hash :: Redis.Connection -> B.ByteString -> IO [(B.ByteString, B.ByteString)]
 hash conn key = Redis.runRedis conn (Redis.hgetall key) >>= either (error . show) (return . sort)
 
+-- | 'treeWallet' for a request at a block, with the version of a pool that
+-- nothing was ever put in.
+readAt ::
+  Redis.Connection ->
+  B.ByteString ->
+  B.ByteString ->
+  Want ->
+  Bool ->
+  [B.ByteString] ->
+  [Address 'BtcRegTest] ->
+  IO [Either String (Found 'BtcRegTest)]
+readAt conn prefix b want asked ids loose = do
+  pin <- pinAt b ("", 0)
+  treeWallet conn prefix pin want asked ids loose
+
 written :: Redis.Connection -> B.ByteString -> B.ByteString -> B.ByteString -> IO [Written]
 written conn prefix i b =
-  treeWallet @'BtcRegTest conn prefix b (Newest 1 Nothing) False [i] [] >>= \case
+  readAt conn prefix b (Newest 1 Nothing) False [i] [] >>= \case
     [Right f] -> return f.written
     other -> error (show other)
 

@@ -1,4 +1,5 @@
--- The tree of an xpub in the cache (Haskoin.Store.XPub.Tree).
+-- The tree of an xpub in the cache (Haskoin.Store.XPub.Tree), after
+-- pool.lua.
 --
 -- The tree of a key is one hash, <prefix>xt<format>:<id>. Its fields:
 --
@@ -340,36 +341,53 @@ local function every(key, root, funded)
   return {pages, string.rep('\0', 8)}
 end
 
--- 'wallet': the prefix of the hashes, the key of the set of addresses of
--- the pool, the block, which pages ('n' the newest, 'c' those with coins,
--- 'a' all), p, the start and the bound of an earlier read ('' for none)
--- of the newest, whether to test the pool ('1' or '0'), how many
--- addresses a call of SMISMEMBER takes, the count of keys, their ids,
--- then the loose addresses of the request. For each key: {'miss', o} if
--- the hash has no tree at the block; or {'hit', o, root, bound, pages,
--- pooled, loose}: pages as above, four strings each; pooled, for each
--- address below a cut that the set has, its chain, index and bytes; loose,
--- for each loose address that is one of the key's below a cut, its place
--- among the loose ones (from 0), chain and index.
+-- 'wallet': the prefix of the hashes, the prefix of the fleet, the state
+-- that the request answers from (the block, and the word and the version
+-- of the pool, or two '' before its first read of the pool), which pages
+-- ('n' the newest, 'c' those with coins, 'a' all), p, the start and the
+-- bound of an earlier read ('' for none) of the newest, whether to test
+-- the pool ('1' or '0'), how many addresses a call of SMISMEMBER takes,
+-- the count of keys, their ids, then the loose addresses of the request.
+-- First {'ok', word, version} as pool.pin gives it, or {'ok', '', ''} if
+-- the pool is not tested. Then for each key: {'miss', o} if the hash has
+-- no tree at the block; or {'hit', o, root, bound, pages, pooled, loose}:
+-- pages as above, four strings each; pooled, for each address below a cut
+-- that the set of addresses of the pool has, its chain, index and bytes;
+-- loose, for each loose address that is one of the key's below a cut, its
+-- place among the loose ones (from 0), chain and index.
+--
+-- The set has no versions. It holds every address with a posting at the
+-- version of the request only while the clean-up has not passed that
+-- version, so the test of the pool is a read at a state like those of
+-- read.lua: {{'raced'}} or {{'gone'}} is the whole answer if the state
+-- cannot be read.
 if cmd == 'wallet' then
-  local base, poolAddrs, block, mode = ARGV[2], ARGV[3], ARGV[4], ARGV[5]
-  local p, top = tonumber(ARGV[6]), ARGV[7] == '' and math.huge or tonumber(ARGV[7]) + 1
-  local below = ARGV[8] == '' and math.huge or tonumber(ARGV[8]) + 1
-  local touch, chunk, count = ARGV[9] == '1', tonumber(ARGV[10]), tonumber(ARGV[11])
-  local loose = {}
-  for i = 12 + count, #ARGV do
-    loose[ARGV[i]] = i - 12 - count
+  local base, prefix, block, mode = ARGV[2], ARGV[3], ARGV[4], ARGV[7]
+  local p, top = tonumber(ARGV[8]), ARGV[9] == '' and math.huge or tonumber(ARGV[9]) + 1
+  local below = ARGV[10] == '' and math.huge or tonumber(ARGV[10]) + 1
+  local touch, chunk, count = ARGV[11] == '1', tonumber(ARGV[12]), tonumber(ARGV[13])
+  local names = pool.keys(prefix)
+  local answer = {{'ok', '', ''}}
+  if touch then
+    local state, v = pool.pin(names, prefix, block, ARGV[5], ARGV[6])
+    answer[1] = state
+    if not v then
+      return answer
+    end
   end
-  local answer = {}
+  local loose = {}
+  for i = 14 + count, #ARGV do
+    loose[ARGV[i]] = i - 14 - count
+  end
   for k = 1, count do
-    local key = base .. ARGV[11 + k]
+    local key = base .. ARGV[13 + k]
     local got = redis.call('HMGET', key, block, 'o')
     local order = got[2] or ''
     local root = got[1] and redis.call('HGET', key, 'n' .. got[1])
     local found = root
       and (mode == 'n' and newest(key, root, p, top, below) or (mode ~= 'n' and every(key, root, mode == 'c')))
     if not found then
-      answer[k] = {'miss', order}
+      answer[k + 1] = {'miss', order}
     else
       local width = string.byte(root, 2)
       local pooled, mine = {}, {}
@@ -388,7 +406,7 @@ if cmd == 'wallet' then
           end
           for from = 1, #asked, chunk do
             local upto = math.min(from + chunk - 1, #asked)
-            local members = redis.call('SMISMEMBER', poolAddrs, unpack(asked, from, upto))
+            local members = redis.call('SMISMEMBER', names.addrs, unpack(asked, from, upto))
             for j, m in ipairs(members) do
               if m == 1 then
                 pooled[#pooled + 1] = tostring(t.chain)
@@ -399,7 +417,7 @@ if cmd == 'wallet' then
           end
         end
       end
-      answer[k] = {'hit', order, root, found[2], found[1], pooled, mine}
+      answer[k + 1] = {'hit', order, root, found[2], found[1], pooled, mine}
     end
   end
   return answer

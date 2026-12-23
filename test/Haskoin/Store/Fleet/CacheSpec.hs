@@ -273,6 +273,8 @@ spec = do
       (`withBed` viewCallsTest)
     it "answers an address from the view that the request took, whatever the pool and the tip do meanwhile" $
       (`withBed` viewMovesTest)
+    it "answers no key from a view whose version the clean-up of the pool has passed" $
+      (`withBed` viewPassedTest)
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -403,6 +405,37 @@ viewMovesTest bed = do
       moved.tip `shouldNotBe` v.tip
       everything q `shouldReturn` first
       (count <$> with moved everything) `shouldReturn` 3
+
+-- | Which addresses of a key the pool touches is asked of Redis, view or
+-- not, and the answer is good only while the version of the request can be
+-- read. A request with a view reads a key with a payment in the pool, alone
+-- and with an address that the pool does not touch, from a tree in the cache
+-- and from one made in memory: as blocks come it finds the payment each
+-- time, until the tip where its version began is no longer one of the last
+-- three. The payment is then gone from what Redis says of the pool, and the
+-- request is answered again rather than without it.
+viewPassedTest :: Bed 'BtcRegTest -> IO ()
+viewPassedTest bed = do
+  let x = xpub 4
+      off = bed.a {config = (bed.a.config) {xpubCache = False} :: MemberConfig} :: Member 'BtcRegTest
+  payKey bed x [0] True
+  payKey bed x [1] False
+  quiet <- externalAddress bed (xpub 5) 0
+  withAsync (memberListen bed.a) $ \listener -> do
+    link listener
+    v <- viewNow bed
+    done <- answeringFrom bed.a (Just v) v.tip $ \pin r pool _ -> do
+      let count (m, as) = map (.txs) . (.totals) <$> walletRead m pin r pool (Newest 5 Nothing) [x] as
+          reads' = [(m, as) | m <- [bed.a, off], as <- [[quiet], []]]
+          found = forM_ reads' $ \c -> count c `shouldReturn` [2]
+      found
+      poolTxs bed >>= mineBlock bed >> settle bed
+      found
+      mineBlock bed [] >> settle bed
+      found
+      mineBlock bed [] >> settle bed
+      forM_ reads' $ \c -> count c `shouldThrow` (\TipMoved -> True)
+    done `shouldBe` Just ()
 
 -- | Two members answer a key alike, with the layer there or not, and as the
 -- chain at the tip and the pool give it. The first read leaves the layer of
