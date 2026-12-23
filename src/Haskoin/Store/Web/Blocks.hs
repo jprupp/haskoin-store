@@ -32,7 +32,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Containers.ListUtils (nubOrd)
 import Data.Maybe (catMaybes)
-import Haskoin (KnownChain)
+import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
 import Haskoin.Store.ChainView (ChainView (..))
@@ -50,6 +50,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy (Stream, stream, streamEncoded)
+import Warpy.Response (Outgoing)
 
 -- | Handler for @GET \/block\/:block@: a block by hash.
 handleBlock ::
@@ -90,14 +91,16 @@ getRawBlock :: Pinned n -> H.BlockHash -> IO [IO [ByteString]]
 getRawBlock p h =
   p.query.getBlockHead h >>= maybe (throwIO ThingNotFound) (rawBlock p.query)
 
--- | Handler for @GET \/block\/best@: the best block.
+-- | Handler for @GET \/block\/best@: the best block, as the answer that
+-- is sent ('answeredAsMade'), which is made once for a tip ('bestAnswer').
 handleBlockBest ::
+  (KnownNetwork n) =>
   WebState n ->
   Pinned n ->
   GetBlockBest ->
-  IO (BlockData n)
+  IO Outgoing
 handleBlockBest st p (GetBlockBest (NoTx notx)) =
-  withMetrics st (.block) $ keptBest st.best p notx
+  withMetrics st (.block) $ bestAnswer st.best p notx
 
 -- | Handler for @GET \/block\/best\/raw@: the best block, serialized.
 handleBlockBestRaw :: WebState n -> Pinned n -> GetBlockBestRaw -> IO (Stream ByteString)

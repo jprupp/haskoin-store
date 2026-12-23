@@ -41,8 +41,7 @@ module Haskoin.Store.Web.Health
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, readTVar)
-import Control.Exception (evaluate, throwIO)
-import Data.ByteString.Lazy qualified as L
+import Control.Exception (throwIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Maybe (maybeToList)
@@ -74,7 +73,7 @@ import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Sediment (StepId (..))
 import Warpy.Endpoint (Endpoint (..))
-import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
+import Warpy.Response (Outgoing, Response (..))
 
 -- | Handler for @GET \/health@: health of the store. A report of the
 -- store's own state, not of the fleet's: it is given the configuration of
@@ -107,14 +106,9 @@ healthAnswer cfg feeds priced (HealthKept kept) now = do
   readIORef kept >>= \case
     Just (was, out) | was == inputs -> return out
     _ -> do
-      out <- whole (Api.getHealth.response.send (reportHealth (reportOf cfg inputs)))
+      out <- madeAnswer (Api.getHealth.response.send (reportHealth (reportOf cfg inputs)))
       writeIORef kept (Just (inputs, out))
       return out
-  where
-    -- the answer with its body made, to send as it is from then on
-    whole out = case out.body of
-      Bytes bs -> evaluate (L.fromStrict (L.toStrict bs)) >>= \made -> return out {body = Bytes made}
-      _ -> return out
 
 -- | The last answer of @\/health@ that was made, with what it was made of.
 newtype HealthKept = HealthKept (IORef (Maybe (HealthInputs, Outgoing)))
@@ -132,12 +126,7 @@ secondNow = do
 -- the server answers it: with what the endpoint sends for a health, made already
 -- ('handleHealth').
 healthEndpoint :: Endpoint GetHealth Outgoing
-healthEndpoint = case Api.getHealth of
-  e@Endpoint {response = r, answerSamples = samples} ->
-    e
-      { response = r {send = id, receive = \_ _ _ -> Nothing, streaming = NotAStream},
-        answerSamples = map r.send samples
-      }
+healthEndpoint = answeredAsMade Api.getHealth
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,

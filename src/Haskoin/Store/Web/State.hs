@@ -56,7 +56,10 @@ module Haskoin.Store.Web.State
     checkNamed,
     BestBlock,
     newBestBlock,
+    bestAnswer,
     keptBest,
+    madeAnswer,
+    answeredAsMade,
     validateLimit,
     saturate,
     blocksAtHeight,
@@ -87,6 +90,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
 import Haskoin.Network
+import Haskoin.Store.Api.Blocks qualified as Api
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Common hiding
@@ -126,6 +130,8 @@ import System.Metrics.StatsD
 import Text.Read (readMaybe)
 import Warpy (Encoded (..), Stream, streamEncoded, streamOfEncoded)
 import Warpy.Compression (smallestCompressed)
+import Warpy.Endpoint (Endpoint (..))
+import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
 -- | Limits of the API.
 --
@@ -833,35 +839,73 @@ checkNamed st what n
   where
     most = st.limits.maxFullItemCount
 
--- | The best block as it was last read, with its hash, for the requests
--- after that one.
+-- | What was last made of the best block, each with the hash of its block,
+-- for the requests after that one.
 data BestBlock (n :: Net) = BestBlock
-  { -- | with no id but that of its coinbase
-    short :: !(IORef (Maybe (H.BlockHash, BlockData n))),
-    -- | with the ids of all its transactions
-    whole :: !(IORef (Maybe (H.BlockHash, BlockData n)))
+  { -- | the answer of @GET \/block\/best?notx=true@, with no id but that of
+    -- its coinbase
+    short :: !(IORef (Maybe (H.BlockHash, Outgoing))),
+    -- | the answer of @GET \/block\/best@, with the ids of all its
+    -- transactions
+    whole :: !(IORef (Maybe (H.BlockHash, Outgoing))),
+    -- | the block of the second, for the answers that are made of it for
+    -- each request
+    block :: !(IORef (Maybe (H.BlockHash, BlockData n)))
   }
 
 -- | No best block yet, for a server that starts.
 newBestBlock :: IO (BestBlock n)
-newBestBlock = BestBlock <$> newIORef Nothing <*> newIORef Nothing
+newBestBlock = BestBlock <$> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing
 
--- | The best block of a request, that of its pin, with no id but that of
--- its coinbase if the flag is 'True' ('coinbaseOnly'): the one kept, if it
--- is that block, or else read, and kept for the requests after it. What is
--- kept is right for as long as the tip is that block: every view at a block
--- has the same data of it. Of two requests that read it at once, or at two
--- tips, the last to write is kept, and each answers with what it read.
-keptBest :: BestBlock n -> Pinned n -> Bool -> IO (BlockData n)
-keptBest best p notx =
+-- | The answer of @GET \/block\/best@ to a request, of the block of its
+-- pin, with no id but that of its coinbase if the flag is 'True'
+-- ('coinbaseOnly'): read and encoded by the first request at that block,
+-- and the same bytes for those after it (@ofTip@).
+bestAnswer :: (KnownNetwork n) => BestBlock n -> Pinned n -> Bool -> IO Outgoing
+bestAnswer best p notx =
+  ofTip (if notx then best.short else best.whole) p $
+    madeAnswer . Api.getBlockBest.response.send =<< pinnedBlock p notx
+
+-- | The best block of a request, that of its pin, with the ids of all its
+-- transactions: read by the first request at that block (@ofTip@).
+keptBest :: BestBlock n -> Pinned n -> IO (BlockData n)
+keptBest best p = ofTip best.block p (pinnedBlock p False >>= evaluate . force)
+
+-- | The block of the pin of a request, read, as 'bestAnswer' says.
+pinnedBlock :: Pinned n -> Bool -> IO (BlockData n)
+pinnedBlock p notx = (coinbaseOnly notx p.query).getBlock p.block >>= maybe (throwIO ThingNotFound) return
+
+-- | What is kept of the block of the pin of a request, if it is of that
+-- block, or else what the action makes of it, kept for the requests after
+-- it. What is kept is right for as long as the tip is that block: every
+-- view at a block has the same data of it. Of two requests that make it at
+-- once, or at two tips, the last to write is kept, and each answers with
+-- what it made.
+ofTip :: IORef (Maybe (H.BlockHash, a)) -> Pinned n -> IO a -> IO a
+ofTip kept p make =
   readIORef kept >>= \case
-    Just (h, b) | h == p.block -> return b
+    Just (h, a) | h == p.block -> return a
     _ -> do
-      b <- (coinbaseOnly notx p.query).getBlock p.block >>= maybe (throwIO ThingNotFound) (evaluate . force)
-      writeIORef kept (Just (p.block, b))
-      return b
-  where
-    kept = if notx then best.short else best.whole
+      a <- make
+      writeIORef kept (Just (p.block, a))
+      return a
+
+-- | An answer with its body made, to be kept and sent as it is from then on.
+madeAnswer :: Outgoing -> IO Outgoing
+madeAnswer out = case out.body of
+  Bytes bs -> evaluate (L.fromStrict (L.toStrict bs)) >>= \made -> return out {body = Bytes made}
+  _ -> return out
+
+-- | An endpoint as the server answers it when its handler gives what the
+-- endpoint sends for a value, made already ('madeAnswer'), and not the
+-- value.
+answeredAsMade :: Endpoint i o -> Endpoint i Outgoing
+answeredAsMade = \case
+  e@Endpoint {response = r, answerSamples = samples} ->
+    e
+      { response = r {send = id, receive = \_ _ _ -> Nothing, streaming = NotAStream},
+        answerSamples = map r.send samples
+      }
 
 -- | Limit of a query: the requested one or the default, but no more than
 -- the maximum ('pageLimit').
