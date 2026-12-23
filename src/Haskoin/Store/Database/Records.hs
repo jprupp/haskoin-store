@@ -168,6 +168,7 @@ where
 
 import Control.DeepSeq (NFData)
 import Control.Monad (forM_, void)
+import Control.Monad.ST (runST)
 import Data.Bits
   ( complement,
     countLeadingZeros,
@@ -195,6 +196,7 @@ import Data.Bytewise
   )
 import Data.Hashable (Hashable)
 import Data.Vector.Unboxed qualified as VU
+import Data.Vector.Unboxed.Mutable qualified as VUM
 import Data.Word (Word32, Word64, Word8, byteSwap64)
 import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
@@ -1025,13 +1027,17 @@ newestEntries bits sp bytes = go Nothing 0
 rowNumbers :: Int -> Word32 -> ByteString -> Either String (VU.Vector Word64)
 rowNumbers bits sp bytes = do
   n <- countEntries bytes
-  let lows = VU.unfoldrExactN n (\at -> (low at, entryEnd bytes at)) 0
-      ordered = VU.and (VU.zipWith (>) lows (VU.drop 1 lows))
-  if
-    | VU.any (\l -> l `shiftR` bits /= 0) lows ->
-        Left ("entry of a history: low bits outside a span of " <> show bits <> " bits")
-    | not ordered -> Left "entries of a history out of order"
-    | otherwise -> Right (VU.map (base .|.) lows)
+  runST $ do
+    numbers <- VUM.unsafeNew n
+    let go !i !at !before !inSpan !ordered
+          | i < n = do
+              let l = low at
+              VUM.unsafeWrite numbers i (base .|. l)
+              go (i + 1) (entryEnd bytes at) l (inSpan && l `shiftR` bits == 0) (ordered && l < before)
+          | not inSpan = return (Left ("entry of a history: low bits outside a span of " <> show bits <> " bits"))
+          | not ordered = return (Left "entries of a history out of order")
+          | otherwise = Right <$> VU.unsafeFreeze numbers
+    go 0 0 maxBound True True
   where
     base = fromIntegral sp `shiftL` bits :: Word64
     low at =
