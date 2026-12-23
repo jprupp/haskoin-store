@@ -426,6 +426,7 @@ threads share:
 | The last answer of `/health` (`HealthKept`), and the store's own best block (`best`) | the requests of `/health`, and the health check | one `IORef` each, written whole (4) |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 | The threads at work on lists (`Fan`) | `shared` of `Haskoin.Store.Cores` | a request counts itself and the helpers that it takes in one `atomicModifyIORef'`, and gives them back however it ends (3) |
+| The headers that the answers of one second share (`OfSecond`) | `ofSecond` of `Haskoin.Store.Web.Finish` | one write of a value that never changes; two answers that both make it, at the start of a second, make the same |
 | The answers of `/block/best` and the best block, as they were made last (`BestBlock`) | `ofTip` of `Haskoin.Store.Web.State` | one write of a value that never changes, checked against the tip of each request (5) |
 
 1. Before each check, `rerunOn` reads, in one STM transaction, what health depends on, except the clock: the

@@ -24,9 +24,9 @@
 -- The headers of an answer that is nothing but JSON are the same for all
 -- those of one second: the date, @Access-Control-Allow-Origin: *@, with
 -- which a page of any site may read the answer, the type, and @Vary:
--- Accept-Encoding@. They are one list, made by the first answer of the
--- second and shared by the others ('OfSecond'), for a client that asks for
--- no compression. Every other answer, of an error, of another type, with a
+-- Accept-Encoding@. For a client that asks for no compression they are one
+-- list, made by the first answer of the second and shared by the others
+-- ('ofSecond'). Every other answer, of an error, of another type, with a
 -- header of its own or for a client that reads zstd or gzip, goes through
 -- the compression, which chooses its headers, and gets the first two in
 -- front. The order of the headers is the same either way.
