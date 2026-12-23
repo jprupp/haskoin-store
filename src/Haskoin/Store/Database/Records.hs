@@ -88,12 +88,15 @@ module Haskoin.Store.Database.Records
 
     -- * Transactions
     TxRecord (..),
+    TxPlace (..),
     txRecordSize,
     txPlaceSize,
     encodeTxRecord,
     decodeTxRecord,
+    decodeTxPlace,
     encodeTxId,
     txidKey,
+    txidKeyIn,
     txidKeyOfIndex,
     decodeTxId,
     txNumber32,
@@ -465,7 +468,13 @@ recordHead height r =
 -- numbers holds it.
 data TxRecord = TxRecord
   { txid :: !TxHash,
-    -- | where its bytes start in the block record
+    place :: !TxPlace
+  }
+  deriving stock (Show, Eq, Generic)
+
+-- | Where a transaction is in its block.
+data TxPlace = TxPlace
+  { -- | where its bytes start in the block record
     offset :: !Word32,
     -- | where the coins that it spends start in the undo record
     coins :: !Word32,
@@ -486,16 +495,20 @@ txPlaceSize = 12
 
 -- | The bytes of a record of @txs@.
 encodeTxRecord :: TxRecord -> ByteString
-encodeTxRecord r = encodeTxId r.txid <> runPut (mapM_ (putBE @Word32) [r.offset, r.coins, r.firstOutput])
+encodeTxRecord r = encodeTxId r.txid <> runPut (mapM_ (putBE @Word32) [r.place.offset, r.place.coins, r.place.firstOutput])
 
 -- | A record of @txs@ from its bytes.
 decodeTxRecord :: ByteString -> Either String TxRecord
-decodeTxRecord bytes
+decodeTxRecord bytes = do
+  place <- decodeTxPlace bytes
+  txid <- decodeTxId (BS.take 32 bytes)
+  return TxRecord {txid, place}
+
+-- | The place in a record of @txs@, whose id is not read.
+decodeTxPlace :: ByteString -> Either String TxPlace
+decodeTxPlace bytes
   | BS.length bytes /= txRecordSize = Left ("a tx record of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = do
-      let (h, place) = BS.splitAt 32 bytes
-      txid <- decodeTxId h
-      runGet (TxRecord txid <$> getBE @Word32 <*> getBE @Word32 <*> getBE @Word32) place
+  | otherwise = Right (TxPlace (be32At bytes 32) (be32At bytes 36) (be32At bytes 40))
 
 -- | The 32 bytes of a txid at the start of its record, in the order of the
 -- @Serial@ instance of haskoin-core.
@@ -508,9 +521,11 @@ encodeTxId = encode
 -- too ('txidKeyOfIndex'). About a hundred pairs of transactions of mainnet
 -- share a key, and every candidate is confirmed in @txs@.
 txidKey :: TxHash -> ByteString
-txidKey h =
-  let bytes = encodeTxId h
-   in BS.snoc (BS.take 6 bytes) (BS.index bytes 6 .&. 0xf8)
+txidKey = txidKeyIn . encodeTxId
+
+-- | The key of a transaction ('txidKey') from the 32 bytes of its id.
+txidKeyIn :: ByteString -> ByteString
+txidKeyIn bytes = BS.snoc (BS.take 6 bytes) (BS.index bytes 6 .&. 0xf8)
 
 -- | The key in @txids@ of the transactions with a numeric identifier, of
 -- which the low 53 bits count.
@@ -539,7 +554,7 @@ encodeTxNumber n = runPut (putBE @Word32 n)
 decodeTxNumber :: ByteString -> Either String Word32
 decodeTxNumber bytes
   | BS.length bytes /= 4 = Left ("a tx number of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (getBE @Word32) bytes
+  | otherwise = Right (be32At bytes 0)
 
 -- | A record of the slots @spenders@: the spender's tx number (the stamp)
 -- and its input index, 4 bytes each, most significant first: the
@@ -553,7 +568,7 @@ encodeSpender s = runPut (putBE @Word32 s.tx >> putBE @Word32 s.input)
 decodeSpender :: ByteString -> Either String Spender
 decodeSpender bytes
   | BS.length bytes /= spenderSize = Left ("a spender of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (Spender <$> getBE @Word32 <*> getBE @Word32) bytes
+  | otherwise = Right (Spender (be32At bytes 0) (be32At bytes 4))
 
 -------------------------------------------------------------------------------
 -- Keys of the runs
@@ -565,7 +580,10 @@ be32 n = runPut (putBE @Word32 n)
 
 -- | The number that 'be32' wrote at an offset; the bytes are there.
 be32At :: ByteString -> Int -> Word32
-be32At bytes at = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 4 (BS.drop at bytes))
+be32At bytes at = byte 0 `shiftL` 24 .|. byte 1 `shiftL` 16 .|. byte 2 `shiftL` 8 .|. byte 3
+  where
+    byte :: Int -> Word32
+    byte i = fromIntegral (BS.index bytes (at + i))
 
 -- | An output index in 4 bytes, least significant first: the outputs of
 -- a transaction then sort by the serialized outpoint, whose index is
