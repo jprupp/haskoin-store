@@ -217,7 +217,16 @@ run perMs mix limit secs clients = do
       Off -> base {ceiling = 0}
       Fixed n -> base {ceiling = n, floor = n}
       Adaptive lo hi t -> base {ceiling = hi, floor = lo, target = t * 1000}
-    base = Settings {ceiling = 0, floor = 1, target = 25_000, room = 64, patience = 1_000_000}
+    base =
+      Settings
+        { ceiling = 0,
+          floor = 1,
+          target = 25_000,
+          room = 64,
+          patience = 1_000_000,
+          -- no request here asks for a huge list
+          huge = Turns {atOnce = 1, places = 0, askers = 0, longest = 0, keep = 0}
+        }
 
 -- | What a long request does.
 request :: Int -> QSem -> Mix -> Int -> IO ()

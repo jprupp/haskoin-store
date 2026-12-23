@@ -127,7 +127,9 @@ import Warpy (Encoded (..))
 -- changes those constants. They are fields only so that a test can make a
 -- page small ("the caps on what one request names" of
 -- @Haskoin.Store.IntegrationSpec@): a request that names 5,001 items does
--- not fit in the head of a request. Each is above 0.
+-- not fit in the head of a request. 'hugeItemCount' (@hugeItems@) is a field
+-- for a test too: a history of 5,001 transactions is slow to make. Each is
+-- above 0.
 data WebLimits = WebLimits
   { -- | maximum number of items in a list response: @maxListItems@
     maxItemCount :: !Word32,
@@ -142,6 +144,11 @@ data WebLimits = WebLimits
     -- | number of items in a list response when no limit is given:
     -- @defaultListItems@
     defItemCount :: !Word32,
+    -- | the items of the longest list of an address, or of several, that is
+    -- answered in a slot of the admission control: a longer one is huge, and
+    -- takes a turn ("Haskoin.Store.Web.Admission"): @hugeItems@. A list
+    -- that the database gives in one page is in hand, and never huge
+    hugeItemCount :: !Int,
     -- | consecutive unused addresses after which xpub derivation stops
     xpubGap :: !Word32,
     -- | the most addresses of an xpub that a request reads, of both
@@ -219,6 +226,10 @@ defaultXPubMaxAddresses = 65535
 defaultListItems :: Word32
 defaultListItems = 100
 
+-- | The items of the longest list that is answered in a slot, 5,000.
+hugeItems :: Int
+hugeItems = 5000
+
 -- | The limits of a page of @maxListItems@ and the others, xpub gap of
 -- 32, @defaultXPubMaxAddresses@, transaction timeout of 30 minutes, and no block timeout of the
 -- operator's, so that the limit follows the chain ('blockTimeoutBy'). No
@@ -231,6 +242,7 @@ defaultWebLimits =
       maxFullItemCount = maxFullListItems,
       maxOffset = maxListOffset,
       defItemCount = defaultListItems,
+      hugeItemCount = hugeItems,
       xpubGap = 32,
       xpubMaxAddresses = defaultXPubMaxAddresses,
       txTimeout = 3600 `div` 2,
@@ -417,6 +429,12 @@ data WebMetrics = WebMetrics
     -- | the round trip that the controller sees, in microseconds
     capRoundTrip :: !StatGauge,
     capOverloaded :: !StatGauge,
+    -- | huge lists that hold a turn
+    capTurns :: !StatGauge,
+    -- | huge lists that go on after their turn lapsed
+    capTurnsLapsed :: !StatGauge,
+    -- | requests for huge lists that wait for a turn
+    capTurnsWaiting :: !StatGauge,
     capSojourn :: !StatTiming,
     refusedFull :: !StatCounter,
     refusedWaited :: !StatCounter,
@@ -497,6 +515,9 @@ createMetrics s = do
   capUsed <- g "cap.used"
   capRoundTrip <- g "cap.round_trip_us"
   capOverloaded <- g "cap.overloaded"
+  capTurns <- g "cap.turns"
+  capTurnsLapsed <- g "cap.turns_lapsed"
+  capTurnsWaiting <- g "cap.turns_waiting"
   capSojourn <- newStatTiming s "web.cap.sojourn" 1
   refusedFull <- newStatCounter s "web.cap.refused_full" 1
   refusedWaited <- newStatCounter s "web.cap.refused_waited" 1

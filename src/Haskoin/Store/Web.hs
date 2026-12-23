@@ -58,8 +58,9 @@
 --   whole blocks and xpubs, are answered at once, as many as the cores keep
 --   up with ("Haskoin.Store.Web.Admission", "Haskoin.Store.Web.Congestion");
 --   the next ones wait in a short line, and are refused with 429 when it
---   stops moving. A store with more to do than its cores can do still
---   answers the simple requests at once.
+--   stops moving. Lists of more than 5,000 entries ('hugeItemCount') take
+--   turns apart from the others, one a core. A store with more to do than
+--   its cores can do still answers the simple requests at once.
 --
 -- * __A request reads one state, and the node is a report.__ What a
 --   request reads of the chain, heights and searches by time included,
@@ -112,6 +113,9 @@ module Haskoin.Store.Web
     protectAsked,
     AfterMove (..),
     afterMove,
+    answeredAgain,
+    admissionSettings,
+    unlessHuge,
     untilBodyEnds,
     runWebSocket,
     serveWeb,
@@ -247,13 +251,17 @@ import Haskoin.Store.Web.Addresses
 import Haskoin.Store.Web.Admission
   ( Admission,
     Load (..),
+    NeedsTurn (..),
     Refusal (..),
     Report (..),
     Settings (..),
+    Turns (..),
     admitted,
     loadNow,
     newAdmission,
+    orTurned,
     regulate,
+    turned,
   )
 import Haskoin.Store.Web.Binfo
 import Haskoin.Store.Web.Blocks
@@ -415,6 +423,58 @@ requestQueue = 64
 requestWait :: Int
 requestWait = 1000000
 
+-- | The huge lists answered at once for each core, one: a huge list is read
+-- and encoded by several threads and seldom waits for the disk, so a few of
+-- them use every core, and more only hold more memory.
+hugeTurnsPerCore :: Int
+hugeTurnsPerCore = 1
+
+-- | The microseconds that a request for a huge list may wait for its turn,
+-- given the seconds that a silent connection lives (@idleTimeout@ of
+-- t'WebConfig'): two thirds of them, 20 seconds in the program.
+--
+-- Warp does not pause that timeout for a request over HTTP\/2, as it does
+-- over HTTP\/1.1: one that waited as long would have its stream or its
+-- connection cut, with no 429. The last third is for what the request does
+-- before it asks for a turn, and for the first byte of an answer whose turn
+-- came late.
+hugeWait :: Int -> Int
+hugeWait idle = idle * 2000000 `div` 3
+
+-- | The microseconds that a huge list keeps its turn while others wait for
+-- one, five seconds: many times what the largest takes a client that reads
+-- fast.
+hugeKeep :: Int
+hugeKeep = 5000000
+
+-- | How a server admits the long requests, given its cores, the ceiling of
+-- the limit (@maxRequests@ of t'WebLimits') and the seconds that a silent
+-- connection lives (@idleTimeout@ of t'WebConfig').
+--
+-- The huge lists in progress, with a turn or after it lapsed, are never
+-- more than the ceiling: as many as could hold a slot if there were no
+-- turns, so that slow readers of them have no more requests refused.
+admissionSettings :: Int -> Int -> Int -> Settings
+admissionSettings cores most idle =
+  Settings
+    { ceiling = most,
+      floor = minRequestsPerCore * cores,
+      target = targetDelay,
+      room = requestQueue,
+      patience = requestWait,
+      huge =
+        Turns
+          { atOnce,
+            places = most - atOnce,
+            -- as many requests as the slots and their line hold
+            askers = requestQueue + most - atOnce,
+            longest = hugeWait idle,
+            keep = hugeKeep
+          }
+    }
+  where
+    atOnce = max 1 (min most (hugeTurnsPerCore * cores))
+
 -- | The seconds that a request may take before the log warns of it, five
 -- ('logIt').
 slowRequest :: Word32
@@ -457,15 +517,7 @@ withWebApplication config serve = do
   let firstWell = memberWellBy first.blocks
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
   cores <- getNumCapabilities
-  admission <-
-    newAdmission
-      Settings
-        { ceiling = fromIntegral config.limits.maxRequests,
-          floor = minRequestsPerCore * cores,
-          target = targetDelay,
-          room = requestQueue,
-          patience = requestWait
-        }
+  admission <- newAdmission (admissionSettings cores (fromIntegral config.limits.maxRequests) config.idleTimeout)
   -- what every handler has besides the state that it answers from: the
   -- settings, metrics and the link to the node, and nothing that reads
   -- the chain, the pool or the fleet; a request reads those through the
@@ -498,33 +550,42 @@ withWebApplication config serve = do
       -- stream of events, which never ends, would hold one for as long as
       -- its client listens. A short one is answered from a view of the
       -- fleet tip, and a long one in a slot of the admission controller,
-      -- or told that the server is full.
+      -- or told that the server is full. One that finds its list huge
+      -- ('unlessHuge') gives its slot and its view back, and is answered
+      -- from the start in a turn ('orTurned').
       aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
           -- a report of the store's own state: no pinned state
           Light -> do
             handled <- newIORef False
-            next (Ctx st Nothing (return ()) handled req)
-          Short -> scopedW
-          Long -> case (metrics, HashMap.lookup info.name capStats) of
+            next (Ctx st Nothing (return ()) handled False req)
+          Short -> scopedW False
+          Long -> orTurned admission $ \turn ->
+            within (if turn then turned admission else admitted admission) (scopedW turn)
+        where
+          -- a long request, let in by a slot or by a turn
+          within ::
+            ((Refusal -> IO ResponseReceived) -> IO ResponseReceived -> IO ResponseReceived) ->
+            IO ResponseReceived ->
+            IO ResponseReceived
+          within enter act = case (metrics, HashMap.lookup info.name capStats) of
             (Just w, Just m) -> do
               asked <- millis
               let refused why = do
                     incrementCounter m.refused 1
                     incrementCounter (refusedBy w why) 1
                     respond fullW
-              admitted admission refused $ do
+              enter refused $ do
                 entered <- millis
                 addTiming m.waited (entered - asked)
                 addTiming w.capSojourn (entered - asked)
                 bracket_
                   (atomically (modifyTVar' m.inSlot (+ 1)))
                   (atomically (modifyTVar' m.inSlot (subtract 1)))
-                  scopedW
+                  act
                   `finally` (millis >>= \left -> addTiming m.held (left - entered))
-            _ -> admitted admission (const (respond fullW)) scopedW
-        where
+            _ -> enter (const (respond fullW)) act
           -- the handler, timed until its answer is sent and, for the
           -- events, counted among the open streams; the view that the
           -- body of a streamed answer reads lasts until the body ends
@@ -540,9 +601,9 @@ withWebApplication config serve = do
           -- the effect of a write is done once in the request, however
           -- many times it is answered: its t'Once' is made here, outside
           -- of the answers (t'Once')
-          scopedW = case config.store.fleet of
+          scopedW turn = case config.store.fleet of
             Nothing -> behindW
-            Just member -> newOnce >>= \o -> sharedW member o (3 :: Int) False
+            Just member -> newOnce >>= \o -> sharedW member turn o (3 :: Int) False
           -- as a member of a fleet: from the view at the fleet tip, with the
           -- pool that the fleet shares on top. The tip is taken to be the
           -- one that the member read at its last turn, which saves asking
@@ -557,7 +618,7 @@ withWebApplication config serve = do
           -- is fresh ('memberFreshView'): its tip and version, with no read
           -- of Redis for them. A request answered again takes them from
           -- Redis.
-          sharedW member o tries fresh = do
+          sharedW member turn o tries fresh = do
             view <- if fresh then return Nothing else memberFreshView member
             known <- case view of
               Just v -> return (Just v.tip)
@@ -571,7 +632,7 @@ withWebApplication config serve = do
               Just Nothing -> behindW
               Just (Just tip) -> do
                 handled <- newIORef False
-                let inFleet p confirm = next (Ctx st (Just p) confirm handled req)
+                let inFleet p confirm = next (Ctx st (Just p) confirm handled turn req)
                     -- a read found the state moved: the request is answered
                     -- again, unless it has begun its answer ('afterMove')
                     moved :: (Exception e) => e -> IO ResponseReceived -> IO ResponseReceived -> IO ResponseReceived
@@ -583,15 +644,15 @@ withWebApplication config serve = do
                 try (withPinned config member view tip o inFleet) >>= \case
                   Right (Just sent) -> return sent
                   Right Nothing
-                    | not fresh && tries > 0 -> sharedW member o (tries - 1) True
+                    | not fresh && tries > 0 -> sharedW member turn o (tries - 1) True
                     -- the tip is a block that the store has not imported
                     -- yet: the request waits for it, and the others wait
                     -- in line meanwhile ('memberAwaitTip')
                     | otherwise ->
                         memberAwaitTip member tip >>= \case
-                          True -> sharedW member o tries True
+                          True -> sharedW member turn o tries True
                           False -> behindW
-                  Left TipMoved -> moved TipMoved (sharedW member o (tries - 1) True) behindW
+                  Left TipMoved -> moved TipMoved (sharedW member turn o (tries - 1) True) behindW
       fullW = W.errorResponse webErrors (Api.ServerBusy (Just 1))
       warpyApp =
         either (error . T.unpack . T.unlines) id $
@@ -777,12 +838,12 @@ datedAt t = Dated (wholeSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, 
 wholeSeconds :: UTCTime -> Int
 wholeSeconds = floor . utcTimeToPOSIXSeconds
 
--- | Report how full the server is to StatsD, in all and the slots that
--- each long route holds, when it changes, and at most once in each period
+-- | Report how full the server is to StatsD, in all and the slots and turns
+-- that each long route holds, when it changes, and at most once in each period
 -- at which the StatsD client flushes ('gaugeGap'). Nothing with StatsD off.
 --
 -- __Nothing while nothing changes.__ It waits in one STM transaction for
--- the slots taken, the line or the slots of a route to differ from what it
+-- the slots or turns taken, or those that wait, to differ from what it
 -- sent last; a change that came before the wait began differs already, so
 -- none is missed. A gauge keeps its value in StatsD until it is set again,
 -- so sending only the changes says the same as sending every second,
@@ -795,10 +856,13 @@ admissionLoop (Just m) capStats admission = onChange gaugeGap now send
     now = do
       l <- loadNow admission
       slots <- traverse (readTVar . (.inSlot)) capStats
-      return (l.busy, l.waiting, slots)
-    send (busy, waiting, slots) = do
-      setGauge m.running busy
-      setGauge m.waiting waiting
+      return ((l.busy, l.waiting), (l.turns, l.lapsed, l.asking), slots)
+    send ((busy, waiting), (turns, lapsed, asking), slots) = do
+      setGauge m.running (busy + turns + lapsed)
+      setGauge m.waiting (waiting + asking)
+      setGauge m.capTurns turns
+      setGauge m.capTurnsLapsed lapsed
+      setGauge m.capTurnsWaiting asking
       forM_ (HashMap.intersectionWith (,) capStats slots) $ \(c, n) -> setGauge c.running n
 
 -- | Run an action at once, and again each time a state differs from what
@@ -884,15 +948,17 @@ reportControl (Just m) r = do
 data CapStats = CapStats
   { -- | requests refused
     refused :: !StatCounter,
-    -- | milliseconds that a request waited for its slot; zero for most
+    -- | milliseconds that a request waited for its slot, zero for most, or
+    -- for its turn
     waited :: !StatTiming,
-    -- | milliseconds that a request held its slot, to the last byte sent
+    -- | milliseconds that a request held its slot or its turn, to the last
+    -- byte sent
     held :: !StatTiming,
-    -- | slots held now
+    -- | slots and turns held now, those that lapsed included
     running :: !StatGauge,
-    -- | slots held now, which @admissionLoop@ reports when it changes: a
-    -- gauge that each request moved up and down would drift with every
-    -- datagram lost
+    -- | slots and turns held now, which @admissionLoop@ reports when it
+    -- changes: a gauge that each request moved up and down would drift with
+    -- every datagram lost
     inSlot :: !(TVar Int)
   }
 
@@ -1366,8 +1432,8 @@ protectAsked req = ("protect", Just "true") `elem` queryString req
 -- light), with the t'Once' through which a write does its effect, made
 -- once for the request and kept when it is answered again, what to run
 -- once it has answered to confirm that the tip did not move under it, the
--- flag that says that it has answered, and the request, which the log of
--- an error names.
+-- flag that says that it has answered, whether it may answer a huge list,
+-- and the request, which the log of an error names.
 data Ctx (n :: Net) = Ctx
   { state :: WebState n,
     -- | the state that the request answers from; 'Nothing' for a report of
@@ -1375,18 +1441,21 @@ data Ctx (n :: Net) = Ctx
     pinned :: Maybe (Pinned n),
     confirm :: IO (),
     handled :: IORef Bool,
+    -- | whether the request has a turn, and may answer a huge list
+    -- ('unlessHuge')
+    turn :: Bool,
     request :: Request
   }
 
 -- | The errors of the API ('Api.storeErrors'), with those of the handlers
--- of the store beside 'Except'. A tip that moved under a request is thrown on, to
--- 'W.around', which answers the request again.
+-- of the store beside 'Except'. What has a request answered again
+-- ('answeredAgain') is thrown on, to 'W.around'.
 webErrors :: Warpy.Errors Api.ApiError
 webErrors =
   Api.storeErrors
     { Warpy.caught = caughtError,
       Warpy.internal = \e ->
-        if movedError e then throwIO e else return (Api.ApiExcept ServerError)
+        if answeredAgain e then throwIO e else return (Api.ApiExcept ServerError)
     }
 
 -- | The error of the API that an exception of a handler is, if it is one.
@@ -1395,10 +1464,37 @@ caughtError e
   | Just x <- fromException e = Just (Api.ApiExcept x)
   | otherwise = Nothing
 
--- | Whether an exception says that the tip moved under a request, which is
--- then answered again (@sharedW@ of @withWebApplication@).
-movedError :: SomeException -> Bool
-movedError e = isJust (fromException e :: Maybe TipMoved)
+-- | Whether an exception says that a request is to be answered again: the
+-- tip moved under it (@sharedW@ of @withWebApplication@), or its list is
+-- huge and it has no turn ('orTurned').
+answeredAgain :: SomeException -> Bool
+answeredAgain e = isJust (fromException e :: Maybe TipMoved) || isJust (fromException e :: Maybe NeedsTurn)
+
+-- | The stream of a list, given the entries of the longest that is not huge
+-- ('hugeItemCount') and whether the request has a turn: without one, a huge
+-- list throws t'NeedsTurn'.
+--
+-- What a request asks for does not say how long its list is: a wallet asks
+-- for all the outputs of its addresses with no limit, and most have a few.
+-- So the pages are read, before the answer begins, until they end or hold
+-- too many; the stream then gives those pages without reading them again.
+-- A list in hand is one page at most, and never huge.
+unlessHuge :: Int -> Bool -> Stream a -> IO (Stream a)
+unlessHuge most turn = \case
+  Paged k pages | not turn -> Paged k <$> small 0 pages
+  PagedEncoded k pages | not turn -> PagedEncoded k <$> small 0 pages
+  s -> return s
+  where
+    small :: Int -> [IO (Maybe [b])] -> IO [IO (Maybe [b])]
+    small _ [] = return []
+    small before (page : more) =
+      page >>= \case
+        Nothing -> return [return Nothing]
+        Just xs
+          | n > most -> throwIO NeedsTurn
+          | otherwise -> (return (Just xs) :) <$> small n more
+          where
+            n = before + length xs
 
 -- | Count the errors that the routes of warpy answer: a 429 is refused,
 -- another 4xx a client error, a 5xx a server error. The 503 of @\/health@ is an answer, not an error.
@@ -1423,7 +1519,7 @@ guardW ctx act =
   tryAny act >>= \case
     Right x -> answered >> return x
     Left e
-      | movedError e -> throwIO e
+      | answeredAgain e -> throwIO e
       | isJust (caughtError e) -> answered >> throwIO e
       | otherwise -> do
           logError ctx.state.logger $ fmtReq ctx.request <> ": " <> T.pack (show e)
@@ -1473,10 +1569,10 @@ withAction a r = r {W.action = a}
 --
 -- A route is of one of three kinds, chosen here:
 --
--- * __a read__ (@short@, @long@, @streamed@, @listed@): it answers from its
---   t'Pinned', and is answered again from the start, from a new one, when
---   a read finds the tip moved (@computed@: a read that reads nothing, a
---   sum of its input);
+-- * __a read__ (@short@, @long@, @streamed@, @inTurns@, @listed@): it
+--   answers from its t'Pinned', and is answered again from the start, from
+--   a new one, when a read finds the tip moved (@computed@: a read that
+--   reads nothing, a sum of its input);
 -- * __a write__ (@write@: @POST \/transactions@): it may
 --   read the view for its check, and does its effect once in the request
 --   (t'Once'), however many times the request is answered;
@@ -1494,9 +1590,9 @@ webRoutes config feeds healthKept st n =
     short Api.getTx handleTx,
     short Api.getTxRaw handleTxRaw,
     write protectAsked Api.postTx publishTx,
-    streamed Long (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
+    inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
     short Api.getAddrBalance handleAddrBalance,
-    streamed Long (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
+    inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
     longList Api.getAddrTokens handleAddrTokens,
     longList Api.getTokenHolders handleTokenHolders,
     longList (Api.getTokenUnspent lims) handleTokenUnspent,
@@ -1518,11 +1614,11 @@ webRoutes config feeds healthKept st n =
     listed (.txBlock) Api.getTxsBlock handleTxsBlock,
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    streamed Long (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
+    inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
     longList Api.getAddrsBalance handleAddrsBalance,
-    streamed Long (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
+    inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light dbStatsEndpoint (dbStats config.store.db),
@@ -1599,6 +1695,17 @@ webRoutes config feeds healthKept st n =
     streamed c df e h =
       W.withMeta (Meta c (Just df) False Nothing) $
         W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
+    -- routes of a stream that may be a huge list, then answered in a turn
+    inTurns ::
+      (WebMetrics -> StatTiming) ->
+      Warpy.Endpoint i (Stream o) ->
+      (WebState n -> Pinned n -> i -> IO (Stream o)) ->
+      W.Route (Ctx n) Meta
+    inTurns df e h =
+      W.withMeta (Meta Long (Just df) False Nothing) $
+        W.serveWith e $ \ctx i ->
+          guardStream ctx $
+            pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->

@@ -178,8 +178,9 @@ flowchart TD
 ```
 
 A heavy request runs in one of a few **slots**; when they are all taken, it waits in a short **line**, and is
-refused with 429 (Too Many Requests: come back later) when the line is full. Light routes, such as `/health` and
-`/events`, never wait.
+refused with 429 (Too Many Requests: come back later) when the line is full. A list of thousands of entries takes a
+**turn** instead, with a line of its own ([congestion-control.md](congestion-control.md#huge-lists-take-turns)).
+Light routes, such as `/health` and `/events`, never wait.
 
 Every store of a fleet answers from the same block, the **fleet tip**: the keeper's newest block ([one-fleet.md,
 "Why"](one-fleet.md#why)). A store keeps a **view** of each recent block of its own: the

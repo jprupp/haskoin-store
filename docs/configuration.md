@@ -38,10 +38,12 @@ store again. Where they are:
 - **The web server:** `Haskoin.Store.Web.State`: 200,000 items in a list
   (`maxListItems`), 5,000 full transactions or items named in a list
   (`maxFullListItems`), an `offset` of 50,000 at most (`maxListOffset`),
-  100 items when no `limit` is given (`defaultListItems`).
+  100 items when no `limit` is given (`defaultListItems`), and 5,000 in the
+  longest list that takes no turn (`hugeItems`).
   `Haskoin.Store.Web`: the admission control's minimum of two long requests
   a core (`minRequestsPerCore`), target of 25 ms (`targetDelay`), line of
-  64 (`requestQueue`) and wait of a second (`requestWait`)
+  64 (`requestQueue`) and wait of a second (`requestWait`), and the turns
+  for longer lists (`hugeTurnsPerCore`, `hugeWait`, `hugeKeep`)
   ([Overload](monitoring.md#overload)), and a warning in the log for a request of 5
   seconds (`slowRequest`). `tickerRefresh` of `Haskoin.Store.Web.Binfo`,
   prices every 90 seconds. `socketMode` of `Haskoin.Store.Web.Listen`,

@@ -6,7 +6,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (ErrorCall (..), bracket, finally, throwIO, try)
+import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
 import Control.Monad (forM_, void, when)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson qualified as A
@@ -86,6 +86,7 @@ import Haskoin.Store.Data
     checkingText,
     zeroBalance,
   )
+import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Backoff (blockedWithin, sleepForever)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
@@ -93,6 +94,7 @@ import Haskoin.Store.Web
     afterMove,
     ageDeadline,
     ailments,
+    answeredAgain,
     dateNowAt,
     logIt,
     logItWith,
@@ -101,8 +103,10 @@ import Haskoin.Store.Web
     protectAsked,
     rerunOn,
     rerunOnWith,
+    unlessHuge,
     untilBodyEnds,
   )
+import Haskoin.Store.Web.Admission (NeedsTurn (..))
 import Haskoin.Store.Web.Binfo (binfoAddrs)
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
@@ -153,6 +157,7 @@ import Text.Read (readMaybe)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
+import Warpy.Stream (Encoded (..), Stream (..))
 import Warpy.Tree (toYaml)
 
 -- | A transaction written by hand, in the format without witness. It has
@@ -546,6 +551,47 @@ spec = do
       putMVar gate ()
       takeMVar done
       readIORef began `shouldReturn` False
+  describe "a huge list" $ do
+    -- pages of the given lengths, numbered through, that count how many
+    -- times one is read
+    let most = 5000
+        pagesOf lengths = do
+          made <- newIORef (0 :: Int)
+          let cut _ [] = []
+              cut from (n : ns) = [from .. from + n - 1] : cut (from + n) ns
+              page xs = xs <$ modifyIORef' made (+ 1)
+          return (made, map (page . Just) (cut (0 :: Int) lengths) <> [page Nothing])
+        pulled = \case
+          [] -> return []
+          p : ps -> p >>= maybe (return []) (\xs -> (xs :) <$> pulled ps)
+        needsTurn act = either (\NeedsTurn -> True) (const False) <$> try (void act)
+    it "needs a turn from the first entry past the limit" $ do
+      (few, small) <- pagesOf [2048, 2048, most - 4096]
+      needsTurn (unlessHuge most False (Paged 9 small)) `shouldReturn` False
+      readIORef few `shouldReturn` 4
+      (many, large) <- pagesOf [2048, 2048, most - 4095, 2048, 2048]
+      needsTurn (unlessHuge most False (Paged 9 large)) `shouldReturn` True
+      -- and no page past the one that tells is read
+      readIORef many `shouldReturn` 3
+      (_, one) <- pagesOf [most + 1]
+      needsTurn (unlessHuge most False (PagedEncoded 9 (map (fmap (fmap (map (Encoded mempty)))) one))) `shouldReturn` True
+    it "is left as it is, unread, when the request has its turn" $ do
+      (count, large) <- pagesOf [2048, 2048, 2048]
+      unlessHuge most True (Paged 9 large) >>= \case
+        Paged 9 pages -> do
+          readIORef count `shouldReturn` 0
+          pulled pages `shouldReturn` [[0 .. 2047], [2048 .. 4095], [4096 .. 6143]]
+        _ -> expectationFailure "another kind of stream"
+    it "is not one that is small, whose pages are the same and read once" $ do
+      (count, small) <- pagesOf [2048, 0, 3]
+      unlessHuge most False (Paged 9 small) >>= \case
+        Paged 9 pages -> do
+          pulled pages `shouldReturn` [[0 .. 2047], [], [2048 .. 2050]]
+          readIORef count `shouldReturn` 4
+        _ -> expectationFailure "another kind of stream"
+    it "has its request answered again, as a tip that moved does" $
+      map answeredAgain [toException NeedsTurn, toException TipMoved, toException (ErrorCall "broken")]
+        `shouldBe` [True, True, False]
   describe "a request whose state moved" $
     it "is answered again only while its answer has not begun, and a few times" $
       [(started, tries, afterMove started tries) | started <- [False, True], tries <- [0, 1]]

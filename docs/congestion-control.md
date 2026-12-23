@@ -14,6 +14,9 @@ link (CUBIC). The line absorbs a burst, and refuses requests at once when it sto
 manages the queues of its network links (CoDel). The cost: under overload some long requests are refused, and
 fewer of those that compute are answered.
 
+Lists of more than 5,000 entries take turns apart from the rest, one a core, so that many at once neither fill the
+memory nor hold the slots of the others.
+
 ## Words used here
 
 The shared words, such as store and xpub, are in [README.md](README.md).
@@ -22,6 +25,8 @@ The shared words, such as store and xpub, are in [README.md](README.md).
 | --- | --- |
 | **long request** | A request for a list, a whole block or an xpub. Only these are limited. |
 | **slot** | The right to run one long request. A request holds its slot until its last byte is sent. |
+| **huge list** | A list of an address, or of several, with more than 5,000 entries. |
+| **turn** | The right to answer one huge list, in place of a slot. A turn that is kept too long **lapses**: it goes to another request, and the answer goes on without it. |
 | **the limit** | How many slots there are now. It moves between the **minimum** and the **ceiling**. |
 | **the line** | The long requests that wait for a slot, first come first. |
 | **capability** | GHC's word for a core that runs Haskell threads. |
@@ -41,7 +46,7 @@ route is found and before its parameters are read:
 | --- | --- | --- |
 | **Light** | Answer from memory, like `/health`. | Never. |
 | **Short** | Look up one thing by its key: a transaction, a balance. | No: they are what most clients ask for, and they are quick. |
-| **Long** | Answer lists, whole blocks and xpubs. | Each takes a slot while it runs, until its last byte is sent. |
+| **Long** | Answer lists, whole blocks and xpubs. | Each takes a slot while it runs, until its last byte is sent; a huge list, a turn instead. |
 
 ## Why a fixed number is wrong
 
@@ -116,24 +121,72 @@ nothing, and a load balancer learns at once that this store is full. Clients and
 **A request in line sets no timer.** GHC's timer manager can block under load, so a sweep enforces the waits, ten
 times a second. A slot that comes free goes straight to the first in line.
 
+## Huge lists take turns
+
+A huge list is read and encoded by several threads, and seldom waits for the disk: a few of them use every core.
+More at once finish no sooner. They only hold more memory, some ten megabytes each, and the slots that quick lists
+could have. So the huge lists have a lane of their own, with its own line, and share neither slots nor line with the
+other long requests.
+
+**The store finds out as it reads.** The request does not tell: a wallet asks for all the outputs of its addresses
+with no limit, and most have a few. So a list begins in a slot like any other, and its entries are read, a page of
+2,048 at a time, before the answer starts:
+
+1. If the list ends within 5,000 entries, it is answered in its slot, from the pages read.
+2. If it does not, the request gives back its slot and its view of the database, waits for a turn, and is answered
+   from the start. The first three pages of a huge list are read twice.
+
+This holds for the lists of transactions and of unspent outputs of an address or of several, which are read and sent
+in pages. The other lists are read whole, in a slot, however long they are.
+
+**There is a turn for each core**, and never more than the ceiling of the slots. The line is served first come first.
+It has no CoDel, and the controller does not change the number of turns.
+
+**A request waits up to 20 seconds for its turn**, not one: the wait is for a few answers of a fraction of a second
+each, and a client refused after a second would only ask again. The line has room for as many requests as the slots
+and their line together, less the turns. A request that finds it full, or that waits in vain, gets the same 429 as
+any other.
+
+The 20 seconds are two thirds of the time after which Warp, the web server library, closes a silent connection. Over
+HTTP/2 that time runs on while a request waits, and at its end the request is cut off, with no 429 to tell its client
+to come back.
+
+**A slow reader cannot keep a turn from the others.** A turn is held until the last byte is sent. It **lapses** when
+another request waits and one of these is true:
+
+- The turn is five seconds old, many times what a client that reads fast needs.
+- The first in line has waited its 20 seconds. The oldest turn then lapses, whatever its age.
+
+A turn that lapses goes to the first in line, and the old answer goes on without one. Slow readers who all come
+at once are then all answered, and none is refused while the cores are idle.
+
+**No more huge lists are in progress than the ceiling of the slots**, with a turn or without: as many as before there
+were turns. At that number no turn lapses, and only then is a request refused for its wait. The sweep that enforces the
+waits does all this.
+
+**An answer holds a few pages, not the list.** The pages of a huge list are read up to four ahead of the network, and
+dropped once sent. What a store holds for huge lists is then a few pages for each answer in progress: with clients that
+read fast, one a core; with as many slow readers as the ceiling, one for each of them.
+
 ## Reorganisations, and a store behind the fleet tip
 
-Nothing here changes for a reorganisation: the slots, the line and its 429 are the same as at any other moment. A
-reorganisation is a move of the fleet tip like any other ([fleet-mempool.md](fleet-mempool.md#when-the-tip-moves)),
-and `/health` says `"reorganising": true` meanwhile, a fact that fails no check. A request that finds the fleet tip
-at a block that its store has not imported yet waits for the import, in its slot if it is a long one
-([one-fleet.md, "At each block"](one-fleet.md#at-each-block)). A store that is unwell (in conflict with the
-keeper's next block, or not close to it, see
-[one-fleet.md, "Close to the keeper's block"](one-fleet.md#close-to-the-keepers-block)) does not wait: it answers
-503 `behind-fleet`, and the load balancer sends the request elsewhere.
+Nothing here changes for a reorganisation: the slots, the turns, the lines and their 429 are the same as at any
+other moment. A reorganisation is a move of the fleet tip like any other
+([fleet-mempool.md](fleet-mempool.md#when-the-tip-moves)), and `/health` says `"reorganising": true` meanwhile, a
+fact that fails no check. A request that finds the fleet tip at a block that its store has not imported yet waits
+for the import, in its slot if it is a long one ([one-fleet.md, "At each block"](one-fleet.md#at-each-block)). A
+store that is unwell (in conflict with the keeper's next block, or not close to it, see [one-fleet.md, "Close to the
+keeper's block"](one-fleet.md#close-to-the-keepers-block)) does not wait: it answers 503 `behind-fleet`, and the
+load balancer sends the request elsewhere.
 
 ## Configuration
 
 | Option | Variable | Default | Meaning |
 | --- | --- | --- | --- |
-| `--max-requests` | `MAX_REQUESTS` | 16 a core | Ceiling of the limit; 0 turns the control off |
+| `--max-requests` | `MAX_REQUESTS` | 16 a core | Ceiling of the limit; 0 turns the control off, the turns too |
 
-The other inputs are constants of `Haskoin.Store.Web`, which a builder changes there:
+The other inputs are constants of `Haskoin.Store.Web`, and `hugeItems` of `Haskoin.Store.Web.State`, which a builder
+changes there:
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
@@ -141,6 +194,10 @@ The other inputs are constants of `Haskoin.Store.Web`, which a builder changes t
 | `targetDelay` | 25 ms | Delay of the scheduler that counts as congestion |
 | `requestQueue` | 64 | Most requests that may wait |
 | `requestWait` | 1 s | Longest wait while the line moves |
+| `hugeItems` | 5,000 | Entries of the longest list that is answered in a slot |
+| `hugeTurnsPerCore` | 1 a core | Turns for huge lists; never more than the ceiling |
+| `hugeWait` | 20 s | Longest wait for a turn: two thirds of the timeout of a silent connection |
+| `hugeKeep` | 5 s | How long a turn is kept while others wait for one |
 
 The step of the controller (half a second, a quarter down, CUBIC's curve up, 90% of the cores) and CoDel's figures
 (5 ms over 100 ms) are fixed in the code: the usual values of these algorithms, none depending on the machine.
@@ -155,12 +212,14 @@ The StatsD metrics under `web.cap.` ([monitoring.md](monitoring.md#statsd) has t
 | `delay_us`, `lateness_us` | The signal, without and with the collector's pauses |
 | `used`, `round_trip_us` | The use of the cores and the round trip that the controller sees |
 | `overloaded` | 1 while CoDel refuses |
-| `sojourn` | How long admitted requests waited |
+| `sojourn` | How long admitted requests waited, for a slot or for a turn |
+| `turns`, `turns_lapsed`, `turns_waiting` | Huge lists that hold a turn, that go on after theirs lapsed, and that wait for one |
 | `refused_full`, `refused_waited`, `refused_codel` | Refusals by reason |
-| `<route>.running`, `<route>.waited`, `<route>.held`, `<route>.refused` | For each long route: slots held now, the wait for a slot, the time a slot was held, and refusals |
+| `<route>.running`, `<route>.waited`, `<route>.held`, `<route>.refused` | For each long route: slots and turns held now, the wait for one, the time one was held, and refusals |
 
 A limit stuck at the ceiling with long waits points at the disk; one stuck at the minimum with a high delay points
-at work that is not limited, such as short requests or another process.
+at work that is not limited, such as short requests or another process. Turns that lapse all the time point at clients
+that read huge lists slowly.
 
 ## What it does not do
 

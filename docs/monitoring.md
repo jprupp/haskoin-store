@@ -259,6 +259,9 @@ requests run at once, and the limit follows what the cores keep up with.
 - **The line** in front of the slots holds up to 64 requests for up to a second, and is managed by CoDel: when
   the line is overloaded, a request that finds no slot free is refused at once. While the cores have room and the
   limit is under its ceiling, the line waits for the limit to grow instead.
+- **Huge lists take turns.** A list of more than 5,000 entries of an address, or of several, is answered in a turn, one
+  a core, in place of a slot. It waits for it up to 20 seconds in a line of its own, so quick lists never wait behind
+  huge ones ([congestion-control.md](congestion-control.md#huge-lists-take-turns)).
 - **A refused request** gets 429, `{"error": "server-busy"}` and `Retry-After: 1`, as nginx's
   `limit_conn_status 429` does: clients and proxies take it to mean "come back later", where some retry a 503 at
   once. Have the load balancer try another server on a 429 (with nginx, `proxy_next_upstream error timeout
@@ -357,17 +360,21 @@ The metrics of admission control ([Overload](#overload)):
 | `web.cap.used` | gauge | Use of the cores that the controller sees, smoothed over two seconds, in hundredths of the capabilities |
 | `web.cap.round_trip_us` | gauge | Time that a long request holds its slot, smoothed, in microseconds: the controller cuts at most once in it |
 | `web.cap.overloaded` | gauge | 1 while CoDel finds the line overloaded |
-| `web.cap.sojourn` | timing | Milliseconds that an admitted long request waited for its slot |
+| `web.cap.sojourn` | timing | Milliseconds that an admitted long request waited for its slot, or for its turn |
 | `web.cap.refused_full` | counter | Requests refused because the line was full |
-| `web.cap.refused_waited` | counter | Requests refused after waiting a second |
+| `web.cap.refused_waited` | counter | Requests refused after waiting too long: a second for a slot, 20 for a turn |
 | `web.cap.refused_codel` | counter | Requests refused by CoDel |
+| `web.cap.turns` | gauge | Huge lists that hold a turn, sent as `web.requests_running` |
+| `web.cap.turns_lapsed` | gauge | Huge lists that go on after their turn went to another |
+| `web.cap.turns_waiting` | gauge | Requests that wait for a turn |
 | `web.requests_refused` | counter | Requests refused with `server-busy`, for any reason |
 | `web.requests_running` | gauge | Long requests being answered, sent when it changes, at most once a second |
-| `web.requests_waiting` | gauge | Long requests waiting for a slot, sent as `web.requests_running` |
+| `web.requests_waiting` | gauge | Long requests waiting for a slot or a turn, sent as `web.requests_running` |
 
 For each long route, named by the fixed segments of its path, such as `address_transactions_full`:
-`web.cap.<route>.running` (gauge, the slots it holds), `web.cap.<route>.waited` and `web.cap.<route>.held`
-(timings in milliseconds: the wait for a slot, and the time that a request held it, to the last byte) and
+`web.cap.<route>.running` (gauge, the slots and turns it holds), `web.cap.<route>.waited` and `web.cap.<route>.held`
+(timings in milliseconds: the wait for a slot or a turn, and the time that a request held it, to the last byte; a
+huge list counts in both, once for its slot and once for its turn) and
 `web.cap.<route>.refused` (counter).
 
 `tools/grafana/haskoin-store.json` is a Grafana dashboard for these, read from InfluxDB as

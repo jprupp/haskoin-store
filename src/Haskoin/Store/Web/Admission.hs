@@ -111,6 +111,40 @@
 -- buffers responses, as nginx does by default, takes them at the speed of
 -- the server; a server that faces slow clients by itself should have a
 -- higher floor.
+--
+-- = Huge lists take turns
+--
+-- A list of thousands of entries holds its slot for a tenth of a second or
+-- more and a few pages of its items all along, some ten megabytes. A few
+-- of them use every core, and more at once make none of them faster: they
+-- only hold more memory, and keep the slots from the quick lists. So the
+-- huge ones are answered in a lane of their own ('turned'), about one a
+-- core at a time, with nothing in common with the slots: a quick list
+-- never waits behind a huge one.
+--
+-- That a list is huge is known only once its first entries are read. Its
+-- request begins in a slot like any other, and says by throwing
+-- t'NeedsTurn' that it needs a turn; the slot is given back, with all that
+-- the request held, and it is answered from the start in a turn
+-- ('orTurned').
+--
+-- The lane has no CoDel and no controller. Its line is served first come
+-- first, and its requests may wait far longer than for a slot
+-- ('longest'): each waits for a few answers of a fraction of a second, and
+-- one refused after the wait of a slot would be asked again, for nothing.
+--
+-- A turn is held until the last byte is sent, as a slot is, but a client
+-- that reads slowly cannot keep it from the others: once a turn is so old
+-- ('keep') and another request waits, it /lapses/ and goes to the first in
+-- line. The answer that had it goes on without one. The oldest turn lapses
+-- as well, whatever its age, for a request that has waited as long as it
+-- may: many slow readers who come at once would otherwise have each other
+-- refused, with the cores idle.
+--
+-- Only so many answers may go on so ('places'), which bounds the memory of
+-- all of them. While every place is taken, no turn lapses, and a request
+-- that has waited as long as it may is refused. 'sweep' does all this: no
+-- request sets a timer.
 module Haskoin.Store.Web.Admission
   ( -- * Admission
     Admission,
@@ -118,6 +152,12 @@ module Haskoin.Store.Web.Admission
     newAdmission,
     admitted,
     Refusal (..),
+
+    -- * Turns for huge lists
+    Turns (..),
+    turned,
+    NeedsTurn (..),
+    orTurned,
 
     -- * The controller
     regulate,
@@ -135,6 +175,7 @@ module Haskoin.Store.Web.Admission
     newAdmissionWith,
     sweep,
     interval,
+    awaitLong,
   )
 where
 
@@ -150,7 +191,7 @@ import Control.Concurrent.STM
     retry,
     writeTVar,
   )
-import Control.Exception (finally, mask, onException)
+import Control.Exception (Exception, finally, mask, onException, try)
 import Control.Monad (replicateM_, unless, when)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import Data.Sequence qualified as Seq
@@ -184,7 +225,25 @@ data Settings = Settings
     room :: !Int,
     -- | microseconds that a request may wait while the line is not
     -- overloaded
-    patience :: !Int
+    patience :: !Int,
+    -- | how the huge lists are let in
+    huge :: !Turns
+  }
+  deriving stock (Eq, Show)
+
+-- | How the huge lists are let in, apart from the other long requests.
+data Turns = Turns
+  { -- | turns: huge lists answered at once, those whose turn lapsed aside
+    atOnce :: !Int,
+    -- | most answers that go on after their turn lapsed
+    places :: !Int,
+    -- | requests that may wait for a turn
+    askers :: !Int,
+    -- | microseconds that a request may wait for a turn: then the oldest
+    -- turn lapses for it, or, with every place taken, it is refused
+    longest :: !Int,
+    -- | microseconds that a turn is kept once another request waits for one
+    keep :: !Int
   }
   deriving stock (Eq, Show)
 
@@ -211,7 +270,18 @@ data Admission = Admission
     refusals :: !(TVar Refusals),
     -- | nanoseconds that the slots given back since the last step of the
     -- controller were held, in all, and how many
-    held :: !(TVar (Int, Int))
+    held :: !(TVar (Int, Int)),
+    lane :: !Lane
+  }
+
+-- | The huge lists being answered, and the requests for one that wait.
+data Lane = Lane
+  { -- | the turns taken, the oldest first, with when each was given
+    holders :: !(TVar (Seq (Int, Waiter))),
+    -- | the answers that go on after their turn lapsed
+    lapsed :: !(TVar Int),
+    -- | the requests that wait for a turn, first come first
+    asking :: !(TVar (Seq Waiter))
   }
 
 -- | A request in line: when it came, and where it is told what became of
@@ -221,9 +291,10 @@ data Waiter = Waiter
     verdict :: !(TVar Verdict)
   }
 
--- | What became of a request in line: still waiting, given a slot, refused
--- by CoDel, or refused for waiting too long.
-data Verdict = Waiting | Given | Shed | Expired
+-- | What became of a request in line: still waiting, given a slot or a
+-- turn, going on after its turn lapsed, refused by CoDel, or refused for
+-- waiting too long.
+data Verdict = Waiting | Given | Lapsed | Shed | Expired
 
 -- | The state of CoDel.
 data Codel = Codel
@@ -290,6 +361,7 @@ newAdmissionWith clock given = do
     <*> newTVarIO False
     <*> newTVarIO (Refusals 0 0 0)
     <*> newTVarIO (0, 0)
+    <*> (Lane <$> newTVarIO Seq.empty <*> newTVarIO 0 <*> newTVarIO Seq.empty)
   where
     s =
       given
@@ -353,13 +425,15 @@ entry a t = do
             w <- Waiter t <$> newTVar Waiting
             Wait w <$ writeTVar a.line (waiting |> w)
 
--- | Wait to be given a slot, or to be refused: 'Nothing' once given one.
+-- | Wait to be given a slot or a turn, or to be refused: 'Nothing' once
+-- given one.
 await :: Waiter -> IO (Maybe Refusal)
 await w =
   atomically $
     readTVar w.verdict >>= \case
       Waiting -> retry
       Given -> return Nothing
+      Lapsed -> return Nothing
       Shed -> return (Just Overloaded)
       Expired -> return (Just WaitedTooLong)
 
@@ -442,18 +516,130 @@ tick a t = do
     waited w = max 0 (t - w.arrived)
     out w rest verdict why = writeTVar a.line rest >> writeTVar w.verdict verdict >> refuse a why
 
--- | Wait until a long request runs or waits for a slot.
+-- | Thrown by a request that finds, before it answers, that its list is
+-- huge and that it has no turn: it is then answered from the start in one
+-- ('orTurned').
+data NeedsTurn = NeedsTurn
+  deriving stock (Show)
+
+instance Exception NeedsTurn
+
+-- | Answer a request that may need a turn: first without one, and then, if
+-- it throws t'NeedsTurn', from the start with one, which 'turned' gives.
+-- The argument says whether it is to have one. With no admission control
+-- there are no turns to wait for, and the request is answered once, as with
+-- one.
+orTurned :: Admission -> (Bool -> IO a) -> IO a
+orTurned a answer
+  | a.settings.ceiling <= 0 = answer True
+  | otherwise = try (answer False) >>= either (\NeedsTurn -> answer True) return
+
+-- | Answer a request for a huge list in a turn, waiting in line for one if
+-- need be; or, if it is refused, do the first action instead. The turn, or
+-- the place that the answer has once its turn lapsed, is given back when
+-- the second action ends, however it ends, and a request that is stopped
+-- while it waits leaves the line.
+turned :: Admission -> (Refusal -> IO a) -> IO a -> IO a
+turned a refused action
+  | a.settings.ceiling <= 0 = action
+  | otherwise = mask $ \restore -> do
+      t <- a.clock
+      w <- Waiter t <$> newTVarIO Waiting
+      let end = a.clock >>= atomically . endTurn a w
+      atomically (askTurn a w) >>= \case
+        Just why -> restore (refused why)
+        Nothing ->
+          restore (await w) `onException` end >>= \case
+            Nothing -> restore action `finally` end
+            Just why -> restore (refused why)
+
+-- | Ask for a turn: it is given at once, or the request waits in line, or
+-- it is refused.
+askTurn :: Admission -> Waiter -> STM (Maybe Refusal)
+askTurn a w = do
+  taken <- readTVar a.lane.holders
+  waiting <- readTVar a.lane.asking
+  -- nobody waits unless every turn is taken: 'callNext' sees to it
+  if
+    | Seq.length taken < a.settings.huge.atOnce -> Nothing <$ giveTurn a w w.arrived
+    | Seq.length waiting >= a.settings.huge.askers -> Just LineFull <$ refuse a LineFull
+    | otherwise -> Nothing <$ writeTVar a.lane.asking (waiting |> w)
+
+-- | A turn is taken at the given time.
+giveTurn :: Admission -> Waiter -> Int -> STM ()
+giveTurn a w t = do
+  modifyTVar' a.lane.holders (|> (t, w))
+  writeTVar w.verdict Given
+
+-- | The free turns go to the first in line.
+callNext :: Admission -> Int -> STM ()
+callNext a t = do
+  taken <- readTVar a.lane.holders
+  when (Seq.length taken < a.settings.huge.atOnce) $
+    (Seq.viewl <$> readTVar a.lane.asking) >>= \case
+      w :< rest -> writeTVar a.lane.asking rest >> giveTurn a w t >> callNext a t
+      EmptyL -> return ()
+
+-- | A request that asked for a turn ends, or is stopped while it waits: it
+-- leaves the line, or its turn goes to the next, or, if its turn had
+-- lapsed, its place comes free and no turn does.
+endTurn :: Admission -> Waiter -> Int -> STM ()
+endTurn a w t =
+  readTVar w.verdict >>= \case
+    Waiting -> modifyTVar' a.lane.asking (Seq.filter (not . same))
+    Given -> modifyTVar' a.lane.holders (Seq.filter (not . same . snd)) >> callNext a t
+    Lapsed -> modifyTVar' a.lane.lapsed (subtract 1)
+    _ -> return ()
+  where
+    same other = other.verdict == w.verdict
+
+-- | While requests wait for a turn, pass on the turns that are too old, and
+-- the oldest to each request that has waited as long as it may, as far as
+-- there are places for the answers that had them; then refuse the requests
+-- that have waited so long and got none.
+sweepTurns :: Admission -> Int -> STM ()
+sweepTurns a t = lapse >> expire
+  where
+    old since most = t - since >= most * 1000
+    overdue w = old w.arrived a.settings.huge.longest
+    lapse = do
+      gone <- readTVar a.lane.lapsed
+      waiting <- readTVar a.lane.asking
+      taken <- readTVar a.lane.holders
+      case (Seq.viewl waiting, Seq.viewl taken) of
+        (next :< _, (since, w) :< rest)
+          | gone < a.settings.huge.places && (old since a.settings.huge.keep || overdue next) -> do
+              writeTVar a.lane.holders rest
+              writeTVar w.verdict Lapsed
+              writeTVar a.lane.lapsed (gone + 1)
+              callNext a t
+              lapse
+        _ -> return ()
+    expire =
+      (Seq.viewl <$> readTVar a.lane.asking) >>= \case
+        w :< rest | overdue w -> do
+          writeTVar a.lane.asking rest
+          writeTVar w.verdict Expired
+          refuse a WaitedTooLong
+          expire
+        _ -> return ()
+
+-- | Wait until a long request runs or waits for a slot, or one for a huge
+-- list waits for a turn. The turns taken need no controller, and no sweep
+-- while nobody waits for one.
 awaitLong :: Admission -> STM ()
 awaitLong a = do
   busy <- readTVar a.running
   waiting <- readTVar a.line
-  when (busy <= 0 && Seq.null waiting) retry
+  asking <- readTVar a.lane.asking
+  when (busy <= 0 && Seq.null waiting && Seq.null asking) retry
 
 -- | End the interval of CoDel if its time has come, and refuse those that
--- have waited too long, as every request does, and 'regulate' ten times a
--- second while long requests run or wait.
+-- have waited too long, as every request does; and pass on the turns that
+-- are too old, and refuse those that waited too long for one. 'regulate'
+-- does it ten times a second while long requests run or wait.
 sweep :: Admission -> IO ()
-sweep a = a.clock >>= atomically . tick a
+sweep a = a.clock >>= \t -> atomically (tick a t >> sweepTurns a t)
 
 -- | Every slot is taken, or a request could not have one at once.
 saturate :: Admission -> STM ()
@@ -524,8 +710,8 @@ data Report = Report
 --
 -- __Nothing while no long request runs or waits.__ After a step in which
 -- none ran, waited or ended, the probes stop, and the controller waits for
--- the event of the next one: a slot taken or a request in the line
--- (@awaitLong@), which every request makes in 'admitted'. Then the
+-- the event of the next one: a slot taken or a request in a line
+-- ('awaitLong'), which every request makes in 'admitted'. Then the
 -- probes start again, and the steps with them. Nothing is decided from
 -- the probes while no request is admitted, and nothing waits to be swept.
 -- Probes on an idle store would keep GHC from collecting an idle program,
@@ -596,6 +782,7 @@ regulate a report
       writeTVar a.climbing (rising settings seenNow w')
       c <- readTVar a.codel
       waiting <- readTVar a.line
+      asking <- readTVar a.lane.asking
       return
         ( w',
           rtt',
@@ -607,8 +794,9 @@ regulate a report
               roundTrip = round rtt',
               overloaded = c.overloaded
             },
-          -- a long request ran in this step, or waits for a slot
-          busy > 0 || ended > 0 || full || not (Seq.null waiting)
+          -- a long request ran in this step, or waits for a slot or a
+          -- turn
+          busy > 0 || ended > 0 || full || not (Seq.null waiting) || not (Seq.null asking)
         )
 
 -- | How full the server is.
@@ -622,7 +810,13 @@ data Load = Load
     -- | whether the line is overloaded (CoDel)
     overloaded :: !Bool,
     -- | requests refused since the start
-    refused :: !Refusals
+    refused :: !Refusals,
+    -- | turns taken by huge lists
+    turns :: !Int,
+    -- | huge lists that go on after their turn lapsed
+    lapsed :: !Int,
+    -- | requests for huge lists that wait for a turn
+    asking :: !Int
   }
   deriving stock (Eq, Show)
 
@@ -640,3 +834,6 @@ loadNow a = do
     <*> (Seq.length <$> readTVar a.line)
     <*> pure c.overloaded
     <*> readTVar a.refusals
+    <*> (Seq.length <$> readTVar a.lane.holders)
+    <*> readTVar a.lane.lapsed
+    <*> (Seq.length <$> readTVar a.lane.asking)

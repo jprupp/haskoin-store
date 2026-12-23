@@ -412,7 +412,7 @@ The web server answers each request in a thread of its own. What those threads s
 
 | Protocol | Machine | Rule |
 | --- | --- | --- |
-| Admission: slots and line | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
+| Admission: slots, turns and their lines | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filter (which needs `functions`, `tweak` and `flags`) |
 | The health check that the web server runs by itself (`healthCheckLoop`) | `rerunOn` | runs again when what it reads changes (1) |
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer (2) |
