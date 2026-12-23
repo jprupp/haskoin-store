@@ -97,7 +97,7 @@ import Haskoin.Store.Web
     answeredAgain,
     asksLittle,
     dateNowAt,
-    heldItems,
+    heldAddresses,
     logIt,
     logItWith,
     newDatedAt,
@@ -1027,18 +1027,19 @@ spec = do
     let items n = C.intercalate "," (replicate n "a")
         asked lists q = asksLittle lists defaultRequest {queryString = q}
         named n = ("addresses", Just (items n))
+        addresses = [("addresses", heldAddresses)]
     it "names few items" $ do
-      asked ["addresses"] [named 1] `shouldBe` True
-      asked ["addresses"] [named heldItems, ("limit", Just "0")] `shouldBe` True
-      asked ["addresses"] [named (heldItems + 1)] `shouldBe` False
+      asked addresses [named 1] `shouldBe` True
+      asked addresses [named heldAddresses, ("limit", Just "0")] `shouldBe` True
+      asked addresses [named (heldAddresses + 1)] `shouldBe` False
       asked [] [] `shouldBe` True
     it "names them once" $ do
-      asked ["addresses"] [named 1, named 1] `shouldBe` False
-      asked ["addresses"] [("addresses", Nothing)] `shouldBe` False
-      asked ["addresses"] [] `shouldBe` False
+      asked addresses [named 1, named 1] `shouldBe` False
+      asked addresses [("addresses", Nothing)] `shouldBe` False
+      asked addresses [] `shouldBe` False
     it "skips nothing" $ do
       asked [] [("offset", Just "5")] `shouldBe` False
-      asked ["addresses"] [named 1, ("offset", Just "0")] `shouldBe` False
+      asked addresses [named 1, ("offset", Just "0")] `shouldBe` False
     -- its fields are parameters too, and nothing has read them yet
     it "brings no form" $
       asksLittle [] defaultRequest {requestHeaders = [("Content-Type", "application/x-www-form-urlencoded")]}

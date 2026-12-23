@@ -73,7 +73,7 @@ import Haskoin
 import Haskoin.Store (HealthReads (..), Store (..), WebConfig, runWebSocket, serveWeb)
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader)
-import Haskoin.Store.Common (sortTxs)
+import Haskoin.Store.Common (fewestShared, sortTxs)
 import Haskoin.Store.Data
   ( BlockData (..),
     DeriveType (..),
@@ -92,7 +92,7 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTestLog)
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.Web (WebConfig (..), heldItems)
+import Haskoin.Store.Web (WebConfig (..), heldAddresses)
 import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
@@ -1144,7 +1144,8 @@ compressionTest bed = do
 
 -- | Which thread answers a request: the one that asks, as the thread of a
 -- connection does, or another. One that computes for long would keep the
--- other connections of its core waiting.
+-- other connections of its core waiting. Transactions can be large, so a
+-- list of them that is worth sharing between cores is long.
 threadsTest :: Bed 'BtcRegTest -> IO ()
 threadsTest bed = do
   w <- newWorld bed
@@ -1168,18 +1169,18 @@ threadsTest bed = do
               rawQueryString = renderSimpleQuery True query,
               queryString = simpleQueryToQuery query
             }
-        lists n =
-          [ (["transactions"], naming "txids" n txid),
-            (["transactions", "raw"], naming "txids" n txid),
-            (["address", "transactions"], naming "addresses" n address),
-            (["address", "balances"], naming "addresses" n address),
-            (["address", "unspent"], naming "addresses" n address)
+        lists txs addresses =
+          [ (["transactions"], naming "txids" txs txid),
+            (["transactions", "raw"], naming "txids" txs txid),
+            (["address", "transactions"], naming "addresses" addresses address),
+            (["address", "balances"], naming "addresses" addresses address),
+            (["address", "unspent"], naming "addresses" addresses address)
           ]
         ofAddress = [(["address", address, "transactions"], []), (["address", address, "unspent"], [])]
         single = [(["dbstats"], []), (["transaction", txid], []), (["address", address, "balance"], [])]
-    forM_ (single <> ofAddress <> lists 1) $ \r ->
+    forM_ (single <> ofAddress <> lists 1 1 <> lists (fewestShared - 1) heldAddresses) $ \r ->
       (r,) <$> here r `shouldReturn` (r, True)
-    forM_ ((["mempool"], []) : lists (heldItems + 1)) $ \(path, query) ->
+    forM_ ((["mempool"], []) : lists fewestShared (heldAddresses + 1)) $ \(path, query) ->
       (path,) <$> here (path, query) `shouldReturn` (path, False)
 
 -- | Where two bodies differ, and what they have there.
