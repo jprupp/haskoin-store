@@ -307,12 +307,12 @@ subsidyReads net txss back =
           same "heads of the blocks" [Just b.head | b <- chain.blocks] <$> mapM (C.getBlockHead held.chain . (.hash)) chain.blocks
     L.initBest r >>= either (fail . show) return
     mapM_ (importPlain r) (drop 1 plain.blocks)
-    before <- heads plain
+    heightsBefore <- heads plain
     forM_ (take back (reverse plain.blocks)) $ \b -> L.takeBack r b.hash >>= either (fail . show) return
-    after <- withPlainChain net (kept <> branch) $ \files' plain' -> do
+    heightsAfter <- withPlainChain net (kept <> branch) $ \files' plain' -> do
       mapM_ (importPlain r {NR.blockFiles = Just files'}) (drop (length kept + 1) plain'.blocks)
       heads plain'
-    return (before .&&. counterexample "after the reorganisation" after)
+    return (heightsBefore .&&. counterexample "after the reorganisation" heightsAfter)
   where
     trunk = chainFrom 600 (genesisNode net) txss
     kept = take (length trunk - back) trunk
@@ -478,7 +478,7 @@ spendersOf plain = \t -> Map.findWithDefault IntMap.empty t.number made
 compareReads :: forall n. (KnownNetwork n) => Network n -> PlainChain n -> C.Chain n -> IO Property
 compareReads net plain chain = do
   let best = fromIntegral (length plain.blocks) - 1 :: Word32
-      total = fromIntegral (length plain.txs) :: Word64
+      txTotal = fromIntegral (length plain.txs) :: Word64
       unknownBlock = case genesisBlock @n of
         Block g _ -> headerHash (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
       hashes = unknownBlock : map (.hash) plain.blocks
@@ -530,8 +530,8 @@ compareReads net plain chain = do
         same "unspent outputs" [o >>= coinOf | (_, o) <- outpoints] <$> mapM (C.getUnspent chain body . fst) outpoints
       ]
   -- addresses
-  let spans = [0 .. fromIntegral (total `div` 8) + 1] :: [Word32]
-      starts = Nothing : Just maxBound : Just (2 ^ (30 :: Int)) : map Just (nub [0, 1, 7, 8, total `div` 2, total - 1])
+  let spans = [0 .. fromIntegral (txTotal `div` 8) + 1] :: [Word32]
+      starts = Nothing : Just maxBound : Just (2 ^ (30 :: Int)) : map Just (nub [0, 1, 7, 8, txTotal `div` 2, txTotal - 1])
       froms = Nothing : map Just positions
       addressBalances = balances plain
       addressCoins = coinsOf plain
@@ -550,7 +550,7 @@ compareReads net plain chain = do
         same "span entries" (map (\sp -> [rowOf sp]) spans) <$> mapM (\sp -> C.getSpanEntries chain sp [encode a]) spans,
         same "entry heads" [[take k entries] | k <- [1, 3]] <$> mapM (\k -> C.getEntryHeads chain k [a]) [1, 3],
         same "tx heads" [[places Map.! e.number | e <- take 3 entries]] <$> C.getTxHeads chain 3 [a],
-        same "entries from" [[[e | e <- entries, e.number >= lo]] | lo <- [0, 5, total]] <$> mapM (\lo -> C.getEntriesFrom chain lo [a]) [0, 5, total]
+        same "entries from" [[[e | e <- entries, e.number >= lo]] | lo <- [0, 5, txTotal]] <$> mapM (\lo -> C.getEntriesFrom chain lo [a]) [0, 5, txTotal]
       ]
         <> [ same ("history from " <> show start <> " past " <> show skip) (entriesFrom start skip) <$> runConduit (C.historySkipC chain a start skip .| sinkList)
            | start <- starts,
