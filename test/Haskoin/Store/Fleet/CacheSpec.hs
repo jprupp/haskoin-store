@@ -271,6 +271,8 @@ spec = do
       (`withBed` poolViewTest)
     it "asks Redis what the pool does at an address only if the view of the pool may hold it, or without a view" $
       (`withBed` viewCallsTest)
+    it "does not make the reads of the pool for a request that reads the chain alone" $
+      (`withBed` chainAloneTest)
     it "answers an address from the view that the request took, whatever the pool and the tip do meanwhile" $
       (`withBed` viewMovesTest)
     it "answers no key from a view whose version the clean-up of the pool has passed" $
@@ -377,6 +379,17 @@ viewCallsTest bed = do
       let asked held = ((lists, 2 * min 1 held), (bals, min 1 held), (map Just bals, held))
       read' (Just v) v.tip as `shouldReturn` asked (fromIntegral (length (filter (== busy) as)))
       read' Nothing v.tip as `shouldReturn` asked (fromIntegral (length as))
+
+-- | The reads of the pool are made when a request reads the pool, and not
+-- with its queries: a request for the best block is answered where making
+-- them is an error.
+chainAloneTest :: Bed 'BtcRegTest -> IO ()
+chainAloneTest bed = do
+  chainTip <- atTip bed (.getBestBlock)
+  (Just tip, _, _) <- fleetState bed.a.redis bed.a.keys
+  alone <- answeringWith bed.a tip $ \pin r _ _ ->
+    fleetQuery bed.a pin r (error "The reads of the pool were made") >>= (.getBestBlock)
+  alone `shouldBe` Just chainTip
 
 -- | A request that took a view answers every read at its version and its
 -- block. Two addresses, of which the pool touches one in that view, are

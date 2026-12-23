@@ -238,6 +238,10 @@ data PoolReads (n :: Net) = PoolReads
 
 -- | The queries of a store that answers from the chain as a reader has it,
 -- which is to be the view of the database at a block, with a pool on top.
+--
+-- Inlined, so that a caller that puts other functions in some fields of it
+-- ('Haskoin.Store.Fleet.Member.fleetQuery') makes one record, and none of
+-- what it replaces.
 pooledRead :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> StoreRead n
 pooledRead r pool =
   StoreRead
@@ -253,8 +257,8 @@ pooledRead r pool =
       getTransactionsWith = getTransactionsWith r pool,
       getTxBytesWith = getTxBytesWith r pool,
       getBlockSlices = blockSlices r,
-      getBlockTransactions = tipBlockTransactions r pool (pooledRead r pool),
-      getBlockTxBytes = tipBlockTxBytes r (pooledRead r pool),
+      getBlockTransactions = tipBlockTransactions r pool (keyedRead r pool),
+      getBlockTxBytes = tipBlockTxBytes r (keyedRead r pool),
       getSpender = getSpender r pool,
       getBalance = getBalance r pool,
       getUnspent = getUnspent r pool,
@@ -274,7 +278,7 @@ pooledRead r pool =
         Derived ext chg <- derivedAddrs r xpub
         scanXPubBals (getBalances r pool) r.initGap r.maxGap r.maxAddrs ext chg
           >>= maybe (throwIO (xPubTooLarge r.maxAddrs)) return,
-      xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (pooledRead r pool).xPubBals xpub,
+      xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (keyedRead r pool).xPubBals xpub,
       xPubUnspents = \_ -> xPubUnspents r pool,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
       getAddressTokens = getAddressTokens r pool,
@@ -289,6 +293,13 @@ pooledRead r pool =
     only = \case
       [found] -> found
       _ -> Nothing
+{-# INLINE pooledRead #-}
+
+-- | 'pooledRead' as its own fields use it. Not inlined: a function that
+-- refers to itself cannot be.
+keyedRead :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> StoreRead n
+keyedRead = pooledRead
+{-# NOINLINE keyedRead #-}
 
 -- | A pool that has nothing. The queries of this module with it answer
 -- from the chain alone.

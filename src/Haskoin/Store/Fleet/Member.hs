@@ -1595,8 +1595,8 @@ answeringFrom m given tip action = case decodeSmall tip of
 fleetQuery :: (KnownNetwork n) => Member n -> Pin -> DatabaseReader n -> PoolReads n -> IO (StoreRead n)
 fleetQuery member pin reader pool = do
   kept <- newIORef HashMap.empty
-  let q = Asked {member, pin, reader, pool, kept}
-  return
+  let !q = Asked {member, pin, reader, pool, kept}
+  return $!
     (pooledRead reader pool)
       { getAddressTxs = \a -> txsOf q [] [a],
         getAddressesTxs = txsOf q [],
