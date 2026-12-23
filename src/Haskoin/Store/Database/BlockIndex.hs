@@ -24,10 +24,10 @@
 -- = Tags
 --
 -- The folder of the node and the first block file not left for good are
--- tags of the folder ('blockModeTag', 'leftForGoodTag'), written with the
--- next step of a block ('queueTag'), in the bootstrap's formats: the mode
--- as the hex of its bytes, the file as a decimal number. One queued and
--- not yet written is read as written.
+-- tags of the folder ('blockModeTag', 'leftForGoodTag'), carried by every
+-- step of a block once set ('setTag'), in the bootstrap's formats: the mode
+-- as the hex of its bytes, the file as a decimal number. One set and not
+-- yet carried by a step is read as the folder's.
 module Haskoin.Store.Database.BlockIndex
   ( -- * Places
     getBlockFileVal,
@@ -62,7 +62,7 @@ import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), recordAt)
-import Haskoin.Store.Database.Folder (Folder, Held (..), movePlaces, movedPlaces, queueTag, queuedTag)
+import Haskoin.Store.Database.Folder (Folder, Held (..), movePlaces, movedPlaces, ownTag, setTag)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
@@ -144,20 +144,20 @@ instance Exception ModeChanged where
     where
       place (SharedFilesMode blocks _) = "in the node's block files in " <> blocks
 
--- | Settle where the folder reads the node's files: queue the tag for the
--- next step on a folder that has none, which the function given is told
+-- | Settle where the folder reads the node's files: set the tag on a
+-- folder that has none, which the function given is told
 -- of; do nothing if it is the one wanted; throw t'ModeChanged' if it is
 -- another. A tag that does not decode is thrown as an error: the folder
 -- wrote it.
 settleBlockMode :: (Text -> IO ()) -> DatabaseReader n -> BlockMode -> IO ()
 settleBlockMode report r wanted = do
-  queued <- queuedTag folder blockModeTag
+  own <- ownTag folder blockModeTag
   tagged <- withChain r $ \c -> return (c.view.tag blockModeTag)
-  case maybe tagged Just queued of
+  case maybe tagged Just own of
     Nothing -> do
       report $ case wanted of
         SharedFilesMode blocks _ -> "The folder reads its blocks in the node's block files in " <> T.pack blocks
-      queueTag folder blockModeTag (hexOf (encode wanted))
+      setTag folder blockModeTag (hexOf (encode wanted))
     Just text -> case decode =<< unhex text of
       Left e -> throwIO (userError ("The tag of the block mode does not decode: " <> e))
       Right recorded
@@ -167,21 +167,21 @@ settleBlockMode report r wanted = do
     folder = readerFolder r
 
 -- | The first block file of the node that may not be left for good, if
--- the store ever set it: queued for the next step, or in the tag.
+-- the store ever set it: in this process, or in the tag of the folder.
 getLeftForGood :: DatabaseReader n -> IO (Maybe Int)
 getLeftForGood r = do
-  queued <- queuedTag (readerFolder r) leftForGoodTag
+  own <- ownTag (readerFolder r) leftForGoodTag
   tagged <- withChain r $ \c -> return (c.view.tag leftForGoodTag)
-  case maybe tagged Just queued of
+  case maybe tagged Just own of
     Nothing -> return Nothing
     Just text -> case readMaybe (B8.unpack text) of
       Just n | n >= 0 -> return (Just n)
       _ -> throwIO (userError ("The tag of the files left for good is not a number: " <> show text))
 
 -- | Set the first block file of the node that may not be left for good:
--- queued for the next step.
+-- a tag of every step from now on.
 setLeftForGood :: DatabaseReader n -> Int -> IO ()
-setLeftForGood r n = queueTag (readerFolder r) leftForGoodTag (B8.pack (show n))
+setLeftForGood r n = setTag (readerFolder r) leftForGoodTag (B8.pack (show n))
 
 -- | Bytes as hex, two lower-case digits a byte: how the tag of the block
 -- mode holds its bytes, as the bootstrap writes it.

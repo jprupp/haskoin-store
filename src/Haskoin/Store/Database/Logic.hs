@@ -32,6 +32,7 @@ module Haskoin.Store.Database.Logic
     initBest,
     takeBack,
     TakenBack (..),
+    TakeBackFailure (..),
     genesisPlaces,
     writerFolder,
   )
@@ -200,13 +201,21 @@ data TakenBack = TakenBack
     head :: !BlockHead
   }
 
+-- | Why the best block was not taken back.
+data TakeBackFailure
+  = -- | the block is not one to take back: 'BlockNotBest' for a block that
+    -- is not the best block, 'BestBlockNotFound' for an empty folder or
+    -- the genesis block
+    NotToTakeBack !ImportException
+  | -- | the steps of the folder do not reach below the block:
+    -- 'Sediment.TooDeep' when the files hold it, and then only a rebuild
+    -- of the folder takes it back
+    StepsNotDropped !S.RollbackFailure
+  deriving (Eq, Show)
+
 -- | Take the best block back: drop its step, and keep it, with the ids of
--- its transactions, as a block taken back, a t'LeftBlock'. 'BlockNotBest'
--- for a block that is not the best block, 'BestBlockNotFound' for an empty
--- folder or the genesis block. The t'Sediment.RollbackFailure' of the folder, for
--- a block below the steps it keeps, is thrown as it is: the caller
--- rebuilds.
-takeBack :: DatabaseReader n -> BlockHash -> IO (Either ImportException TakenBack)
+-- its transactions, as a block taken back, a t'LeftBlock'.
+takeBack :: DatabaseReader n -> BlockHash -> IO (Either TakeBackFailure TakenBack)
 takeBack r h = do
   found <- withHeld folder r.net r.spanBits r.metrics $ \held -> do
     let c = held.chain
@@ -224,11 +233,11 @@ takeBack r h = do
                     txids <- C.blockTxIds c (recordHead height best)
                     return (Right (height, best, bhead, txids))
   case found of
-    Left e -> return (Left e)
+    Left e -> return (Left (NotToTakeBack e))
     Right (height, best, bhead, txids) -> do
       let parent = StepId {height = height - 1, hash = encodeSmall best.header.prev}
       rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids}] >>= \case
-        Left e -> throwIO (userError ("Cannot take back block " <> show (blockHashToHex h) <> ": " <> show e))
+        Left e -> return (Left (StepsNotDropped e))
         Right () -> return (Right TakenBack {hash = h, head = bhead})
   where
     folder = writerFolder r

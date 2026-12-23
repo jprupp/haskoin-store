@@ -433,6 +433,7 @@ test-suite spec
       Haskoin.Store.Database.ChainSpec
       Haskoin.Store.Database.CombineSpec
       Haskoin.Store.Database.DbStatsSpec
+      Haskoin.Store.Database.FolderSpec
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
       Haskoin.Store.Database.KeysSpec

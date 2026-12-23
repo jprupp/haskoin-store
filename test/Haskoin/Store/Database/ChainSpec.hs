@@ -23,7 +23,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
+import Data.Maybe (fromJust, isJust)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (ColumnFamily, DB, Iterator)
@@ -64,7 +64,7 @@ import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Held (..), queuedTag, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder (Held (..), ownTag, storeOptions, withFolder, withHeld)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.Reader qualified as NR
 import Haskoin.Store.Database.Records
@@ -126,6 +126,7 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
 import Sediment (StepId (..))
+import Sediment qualified as S
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck
@@ -268,7 +269,7 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
       r0 <- NR.readerOf net 20 3 Nothing folder
       let r = r0 {NR.blockFiles = db.blockFiles}
           mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
-      -- tags queued before the first step, which carries them
+      -- tags set before the first step, which carries them
       NI.settleBlockMode (const (return ())) r mode
       NI.setLeftForGood r 3
       L.initBest r >>= either (fail . show) return
@@ -313,7 +314,10 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
         let hash = headerHash b.header
         (,) <$> RI.getRawBlock db hash <*> NI.getRawBlock r hash
       leftForGood <- NI.getLeftForGood r
-      queued <- (,) <$> queuedTag folder blockModeTag <*> queuedTag folder leftForGoodTag
+      -- what was set is what the newest view has, though the step that
+      -- carried the tags first is far below it
+      set <- mapM (ownTag folder) [blockModeTag, leftForGoodTag]
+      carried <- withHeld folder net 3 Nothing $ \held -> return (map (S.tag held.view) [blockModeTag, leftForGoodTag])
       NI.settleBlockMode (const (return ())) r mode
       changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
       return $
@@ -321,7 +325,8 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
           [ taken,
             matched,
             same "files left for good, from the tag" (Just 3) leftForGood,
-            same "tags still queued" (Nothing, Nothing) queued,
+            same "tags set" True (all isJust set),
+            same "tags of the newest view" set carried,
             same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
             same "bodies of the transactions" bodiesRocks bodies,
             same "bodies of the blocks" (map fst byBlocks) (map snd byBlocks),

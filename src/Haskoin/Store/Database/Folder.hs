@@ -52,8 +52,8 @@ module Haskoin.Store.Database.Folder
     settledStep,
 
     -- * Beside the steps
-    queueTag,
-    queuedTag,
+    setTag,
+    ownTag,
     movePlaces,
     movedPlaces,
   )
@@ -131,8 +131,9 @@ data Folder = Folder
     left :: !(TVar [LeftBlock]),
     -- | set by a push: a fold may be due
     due :: !(TMVar ()),
-    -- | tags for the next step, newest first ('queueTag')
-    queued :: !(TVar [(ByteString, ByteString)]),
+    -- | the tags that this process set, each with its newest value: every
+    -- step carries them ('setTag')
+    ownTags :: !(TVar (Map ByteString ByteString)),
     -- | where the node's files hold blocks now, found by this process
     -- after the folder recorded other places for them ('movePlaces')
     moved :: !(TVar (Map BlockHash BlockFileVal))
@@ -166,9 +167,9 @@ withFolder dir cashTokens opts action =
     latest <- newMVar Blocks.noBlocks
     left <- newTVarIO []
     due <- newEmptyTMVarIO
-    queued <- newTVarIO []
+    ownTags <- newTVarIO Map.empty
     moved <- newTVarIO Map.empty
-    let folder = Folder {sediment, cashTokens, keep = opts.keep, keyed = keyed128 seed, latest, left, due, queued, moved}
+    let folder = Folder {sediment, cashTokens, keep = opts.keep, keyed = keyed128 seed, latest, left, due, ownTags, moved}
     withAsync (maintainer folder) $ \a -> link a >> action folder
   where
     open' =
@@ -264,31 +265,27 @@ withHeld folder net spanBits metrics = bracket (takeHeld folder net spanBits met
 -- Changes
 -------------------------------------------------------------------------------
 
--- | Put the step of a block on top of the layer, with the tags queued for
--- it ('queueTag'). The block is no longer one taken back, if it was; those
--- more than @keep@ heights below it are forgotten. A fold may be due after
--- it.
+-- | Put the step of a block on top of the layer, with the tags that this
+-- process set ('setTag'), but those that the step sets itself. The block
+-- is no longer one taken back, if it was; those more than @keep@ heights
+-- below it are forgotten. A fold may be due after it.
 pushStep :: Folder -> Step -> IO (Either S.PushFailure ())
 pushStep folder step = mask_ $ do
-  tags <- readTVarIO folder.queued
-  let own = map fst step.tags
-      added = [(k, v) | (k, v) <- latestOf tags, k `notElem` own]
+  own <- readTVarIO folder.ownTags
   let Step {id = sid, appended, grown, fills, bounds, entries, records} = step
-      tagged = Step {id = sid, appended, grown, fills, bounds, entries, records, tags = step.tags <> added}
+      tags = Map.toList (Map.union (Map.fromList step.tags) own)
+      tagged = Step {id = sid, appended, grown, fills, bounds, entries, records, tags}
   S.push folder.sediment tagged >>= \case
     Left e -> return (Left e)
     Right v -> do
       S.release v
       atomically $ do
-        modifyTVar' folder.queued (filter (`notElem` added))
         modifyTVar' folder.left (filter (\l -> encodeSmall l.hash /= step.id.hash && fresh l))
         void (tryPutTMVar folder.due ())
       return (Right ())
   where
     fresh :: LeftBlock -> Bool
     fresh l = fromIntegral l.head.height + folder.keep > (fromIntegral step.id.height :: Int)
-    -- the newest value of each tag
-    latestOf = Map.toList . Map.fromList . reverse
 
 -- | Drop the steps above a block, the parent of the blocks taken back,
 -- which are given newest first, as they come in the views from now on.
@@ -308,16 +305,19 @@ rollbackTo folder target dropped = mask_ $ do
 -- Beside the steps
 -------------------------------------------------------------------------------
 
--- | Queue a tag for the next step that 'pushStep' puts: a change of the
--- state of the folder that no block makes (the first block file left for
--- good, the mode of the places). Lost if the process stops first, as the
--- write of a block that did not end; the caller writes it again then.
-queueTag :: Folder -> ByteString -> ByteString -> IO ()
-queueTag folder k v = atomically (modifyTVar' folder.queued ((k, v) :))
+-- | Set a tag of the folder that no block makes: the first block file left
+-- for good, the mode of the places. Every step that 'pushStep' puts from
+-- now on carries its newest value, so the tag stays when a reorganisation
+-- drops the step that carried it first. It is lost if the process stops
+-- before a fold wrote such a step, as the step itself is; the caller sets
+-- it again then.
+setTag :: Folder -> ByteString -> ByteString -> IO ()
+setTag folder k v = atomically (modifyTVar' folder.ownTags (Map.insert k v))
 
--- | The newest value of a tag queued for the next step, if any.
-queuedTag :: Folder -> ByteString -> IO (Maybe ByteString)
-queuedTag folder k = lookup k <$> readTVarIO folder.queued
+-- | The newest value of a tag that this process set, if it set it. The
+-- views have it from the next step on.
+ownTag :: Folder -> ByteString -> IO (Maybe ByteString)
+ownTag folder k = Map.lookup k <$> readTVarIO folder.ownTags
 
 -- | Note where the node's files hold a block now, in place of the places
 -- that the folder recorded: in memory only (@docs\/shared-files.md@).
