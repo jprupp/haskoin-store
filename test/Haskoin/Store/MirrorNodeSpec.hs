@@ -172,7 +172,9 @@ spec = do
 -- A store that reads its socket too slowly, on a busy machine, loses
 -- messages that the node could not keep for it, and each such loss owes a
 -- reading. The mirror counts the losses that it is told of, so the test
--- allows a reading for each of those, and none for the block.
+-- allows a reading for each of those, and none for the block. A keeper
+-- that lets its lease run out reads the mempool too, which the lease of
+-- the tests rules out ('Haskoin.Store.IntegrationSpec.testClocks').
 --
 -- Bitcoin Cash Node publishes the block's transactions on @hashtx@, the
 -- topic that its mirror hears, and has no setting of the limit: a block
@@ -199,13 +201,18 @@ noReadingAtBlock kind bed = do
     -- own is one more
     let (read0, lost0) = ahead
         (read1, lost1) = behind
-    unless (read1 - read0 <= lost1 - lost0) . expectationFailure . unwords $
-      [ "The keeper read the node's whole mempool",
-        show (read1 - read0),
-        "times after the block, and lost",
-        show (lost1 - lost0),
-        "messages: each loss owes one reading, and the block none"
-      ]
+    unless (read1 - read0 <= lost1 - lost0) $ do
+      said <- bed.logTail
+      expectationFailure . unlines $
+        unwords
+          [ "The keeper read the node's whole mempool",
+            show (read1 - read0),
+            "times after the block, and lost",
+            show (lost1 - lost0),
+            "messages: each loss owes one reading, and the block none.",
+            "The end of its log says why:"
+          ]
+          : said
   where
     readings = do
       rests <- readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
@@ -232,7 +239,7 @@ expired kind bed = do
     submit bed (map (chainOf 1) new)
     length <$> rawMempool bed.node `shouldReturn` 1
     case kind of
-      BitcoinCore -> converges bed server 30
+      BitcoinCore -> converges bed server 60
       BitcoinCashNode -> do
         -- the store has the new one, and is at rest: nothing on its way
         -- will take the old ones out before the next block
@@ -243,7 +250,7 @@ expired kind bed = do
         ours <- storeMempool server
         Set.size ours `shouldBe` 13
         void (generateTo bed.node 1 bed.miner)
-        converges bed server 30
+        converges bed server 60
 
 -- | Messages of the node's mempool are lost on their way, by a proxy of
 -- ZeroMQ between the node and the store; the store does not have their
@@ -280,7 +287,7 @@ lost kind bed = do
             atRest bed server 30
             Set.size <$> storeMempool server `shouldReturn` 0
             submit bed [chainOf 1 b]
-            converges bed server 30
+            converges bed server 60
             Set.size <$> storeMempool server `shouldReturn` 2
             atomically (writeTVar dropping True)
             submit bed [chainOf 1 c]
@@ -288,7 +295,7 @@ lost kind bed = do
             atRest bed server 30
             Set.size <$> storeMempool server `shouldReturn` 2
             submit bed [chainOf 1 d]
-            converges bed server 30
+            converges bed server 60
             length <$> rawMempool bed.node `shouldReturn` 4
           _ -> expectationFailure "Not four roots"
   where

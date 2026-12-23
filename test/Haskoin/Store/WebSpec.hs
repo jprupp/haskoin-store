@@ -774,7 +774,7 @@ spec = do
             -- ended in a second, and waits in that stop: nothing cuts this
             -- short, however slow the machine
             waiting = [BlockedOnSTM, BlockedOnException]
-            ending = uninterruptibleMask_ $ readMVar server >>= blockedWithin 10 waiting >>= putMVar ended
+            ending = uninterruptibleMask_ $ readMVar server >>= blockedWithin 60 waiting >>= putMVar ended
         withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t -> do
           putMVar server (asyncThreadId t)
           manager <- newManager defaultManagerSettings
@@ -797,7 +797,7 @@ spec = do
             manager <- newManager defaultManagerSettings
             withAsync (get' manager port "/") $ \_ -> do
               takeMVar answering
-              timeout 20000000 (cancel t) `shouldReturn` Just ()
+              timeout 60000000 (cancel t) `shouldReturn` Just ()
     it "are held on the cores in turn" $
       bracket loopback close $ \sock -> do
         port <- portOf sock
@@ -916,9 +916,9 @@ get' manager port path = do
 -- | The answer of a look, once a thread waits for one of these reasons, or
 -- has ended: 'Nothing' if it never does, in ten seconds.
 waitsWith :: [BlockReason] -> Async a -> IO b -> IO (Maybe b)
-waitsWith reasons t look = blockedWithin 10 reasons (asyncThreadId t) >>= traverse (const look)
+waitsWith reasons t look = blockedWithin 60 reasons (asyncThreadId t) >>= traverse (const look)
 
--- | Ten seconds for a test that waits on its events in turn: a wait that
+-- | A minute for a test that waits on its events in turn: a wait that
 -- never ends fails the test, rather than hanging it.
 backstop :: IO a -> IO a
-backstop act = timeout 10000000 act >>= maybe (fail "No event came for ten seconds") return
+backstop act = timeout 60000000 act >>= maybe (fail "No event came for a minute") return

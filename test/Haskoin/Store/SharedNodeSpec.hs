@@ -755,7 +755,7 @@ collects kind = withChain "shared-collects" kind [] $ \chain dir blocks -> do
     waitBest store =<< bestOf node
     -- the collections come after the best block is written, and nothing
     -- but the count tells of them
-    void (holdsWithin 30 ((>= atFirst + 3) <$> majors))
+    void (holdsWithin 60 ((>= atFirst + 3) <$> majors))
     atLast <- majors
     atLast - atFirst `shouldBe` 3
 

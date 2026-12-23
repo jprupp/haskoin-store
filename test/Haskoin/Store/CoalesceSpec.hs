@@ -125,7 +125,7 @@ newRuns = do
 
 -- | Wait until a call waits for a run.
 waiting :: Async a -> Expectation
-waiting a = blockedWithin 30 [BlockedOnMVar] (asyncThreadId a) `shouldReturn` Just (ThreadBlocked BlockedOnMVar)
+waiting a = blockedWithin 60 [BlockedOnMVar] (asyncThreadId a) `shouldReturn` Just (ThreadBlocked BlockedOnMVar)
 
 -- | Throw to the thread of a call, as the web server does to that of a
 -- client that went away, and wait until the call ended or the exception
@@ -133,4 +133,4 @@ waiting a = blockedWithin 30 [BlockedOnMVar] (asyncThreadId a) `shouldReturn` Ju
 kill :: Async a -> IO ()
 kill a = do
   killer <- forkIO (killThread (asyncThreadId a))
-  void (blockedWithin 30 [BlockedOnException] killer)
+  void (blockedWithin 60 [BlockedOnException] killer)

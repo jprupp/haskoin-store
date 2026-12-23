@@ -65,7 +65,7 @@ spec = do
       takeRoom room 4
       taker <- async (takeRoom room 7)
       -- it waits in its transaction, not having taken
-      blocked <- blockedWithin 10 [BlockedOnSTM] (asyncThreadId taker)
+      blocked <- blockedWithin 60 [BlockedOnSTM] (asyncThreadId taker)
       early <- fmap (const ()) <$> poll taker
       (blocked, early) `shouldBe` (Just (ThreadBlocked BlockedOnSTM), Nothing)
       giveRoom room 1

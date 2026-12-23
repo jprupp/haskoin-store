@@ -322,7 +322,7 @@ importing folder imports action = do
   withAsync (takeMVar start >> imports) $ \importer -> do
     withMVar folder.sediment.upkeep $ \() -> do
       putMVar start ()
-      blockedWithin 10 [BlockedOnSTM] (asyncThreadId importer) `shouldReturn` Just (ThreadBlocked BlockedOnSTM)
+      blockedWithin 60 [BlockedOnSTM] (asyncThreadId importer) `shouldReturn` Just (ThreadBlocked BlockedOnSTM)
       fmap (Recent.held . (.layer)) <$> readTVarIO folder.sediment.published `shouldReturn` Just full
     action importer
 

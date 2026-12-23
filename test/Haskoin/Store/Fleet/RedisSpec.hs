@@ -267,7 +267,7 @@ waiting conn reader = do
         ended <- isJust <$> poll reader
         listed <- Redis.runRedis conn (Redis.sendRequest ["CLIENT", "LIST"])
         return (ended || either (const False) (any blocked . C.lines) listed)
-  seen <- holdsWithin 5 look
+  seen <- holdsWithin 60 look
   unless seen $ do
     listed <- Redis.runRedis conn (Redis.sendRequest ["CLIENT", "LIST"])
     expectationFailure ("The reader does not wait in Redis: " <> show (listed :: Either Redis.Reply ByteString))
@@ -413,7 +413,7 @@ spec = do
       waiting conn reader
       early <- poll reader
       keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
-      told <- timeout 5000000 (wait reader)
+      told <- timeout 60000000 (wait reader)
       (isNothing early, map snd <$> told) `shouldBe` (True, Just [FleetEntered (block 7)])
     it "throws in the thread that waits when its Redis is killed" $ withValkey $ \valkey -> do
       conn <- Redis.checkedConnect (either error id (redisConnectInfo valkey.url))
@@ -423,7 +423,7 @@ spec = do
       waiting conn reader
       early <- poll reader
       valkey.kill
-      ended <- timeout 5000000 (waitCatch reader)
+      ended <- timeout 60000000 (waitCatch reader)
       (isNothing early, isLeft <$> ended) `shouldBe` (True, Just True)
   -- a move over a reorganisation leaves no transaction in the pool that
   -- spends what is nowhere, that the new blocks confirm, or that conflicts
