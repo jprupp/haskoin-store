@@ -20,8 +20,8 @@ import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.Either (isLeft, isRight, lefts)
-import Data.List (partition)
 import Data.Int (Int64)
+import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
