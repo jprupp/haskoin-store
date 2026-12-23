@@ -34,7 +34,7 @@ module Haskoin.Store.Web.Preparing
 where
 
 import Control.Concurrent.STM (TVar, readTVarIO)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.Int (Int64)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)

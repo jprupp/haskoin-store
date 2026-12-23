@@ -81,8 +81,7 @@ import Control.Concurrent.Async (withAsync)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (unless)
-import Data.Aeson (toEncoding)
-import Data.Aeson.Encoding (encodingToLazyByteString)
+import Data.Bytewise.Json qualified as Json
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, encode, putBE, runPut)
@@ -313,15 +312,15 @@ micro = do
   _ <- evaluate (force (tds, tdbytes, ts, addrs, legacy))
   bench "addrToText cashaddr" (addrToText . pick addrs)
   bench "addrToText base58" (addrToText . pick legacy)
-  bench "Address JSON (cashaddr)" (encodingToLazyByteString . toEncoding . pick addrs)
+  bench "Address JSON (cashaddr)" (Json.encode . pick addrs)
   bench "txHash" (txHash . pick txs)
   bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData 'BchRegTest)
   bench "toTransaction" (toTransaction . pick tds)
-  bench "Transaction JSON" (encodingToLazyByteString . toEncoding . pick ts)
-  bench "TxHash JSON" (encodingToLazyByteString . toEncoding . txHash . pick txs)
-  bench "BlockRef JSON" (\i -> encodingToLazyByteString (toEncoding (BlockRef (fromIntegral i) 1)))
-  bench "StoreOutput JSON" (encodingToLazyByteString . toEncoding . firstOf . (.outputs) . pick ts)
-  bench "StoreInput JSON" (encodingToLazyByteString . toEncoding . firstOf . (.inputs) . pick ts)
+  bench "Transaction JSON" (Json.encode . pick ts)
+  bench "TxHash JSON" (Json.encode . txHash . pick txs)
+  bench "BlockRef JSON" (\i -> Json.encode (BlockRef (fromIntegral i) 1))
+  bench "StoreOutput JSON" (Json.encode . firstOf . (.outputs) . pick ts)
+  bench "StoreInput JSON" (Json.encode . firstOf . (.inputs) . pick ts)
   where
     n = 200000
     firstOf = fromMaybe (error "empty") . listToMaybe

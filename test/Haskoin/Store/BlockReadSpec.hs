@@ -16,8 +16,7 @@ module Haskoin.Store.BlockReadSpec (spec) where
 
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, void, (<=<))
-import Data.Aeson (toEncoding)
-import Data.Aeson.Encoding (encodingToLazyByteString)
+import Data.Bytewise.Json qualified as Json
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
@@ -135,7 +134,7 @@ spec = sequential $ aroundAll withWorld $ do
     it "with outputs spent in the pool, has those spenders" $ \w -> do
       let q = pooledRead w.db w.pool
       found <- concat <$> forM w.blocks (\b -> concat <$> (mapM snd =<< q.getBlockTransactions 100 (headIn w b)))
-      let json = L.toStrict (mconcat (map (encodingToLazyByteString . toEncoding) found))
+      let json = L.toStrict (mconcat (map (Json.encode) found))
       encodeUtf8 (txHashToHex poolSpender) `B.isInfixOf` json `shouldBe` True
   describe "the ids of a block" $ do
     it "are read in pages as the block lists them" $ \w ->
@@ -262,8 +261,8 @@ sameAnswers q h b = do
   oldRaw <- mapM snd (pieced 100 (fmap catMaybes . q.getManyTxBytes) b.txs)
   newRaw <- mapM snd =<< q.getBlockTxBytes 100 h
   -- each item as warpy encodes it in a page
-  let json = map (encodingToLazyByteString . toEncoding) :: [Transaction 'BtcRegTest] -> [L.ByteString]
-      binfo numeric = map (encodingToLazyByteString . toEncoding . toBinfoTxSimple numeric)
+  let json = map (Json.encode) :: [Transaction 'BtcRegTest] -> [L.ByteString]
+      binfo numeric = map (Json.encode . toBinfoTxSimple numeric)
   pure $
     map fst oldPieces == map fst newPieces
       && map length old == map length new

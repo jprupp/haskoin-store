@@ -14,7 +14,7 @@ where
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_)
-import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, withObject, (.:), (.:?))
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -80,7 +80,7 @@ folder :: FilePath
 folder = "test/data/regtest/"
 
 loadJson :: (FromJSON a) => FilePath -> IO a
-loadJson name = either fail pure =<< eitherDecodeFileStrict (folder <> name)
+loadJson name = either fail pure . eitherDecodeStrict =<< B.readFile (folder <> name)
 
 loadChain :: IO [NodeBlock]
 loadChain = loadJson "chain.json"

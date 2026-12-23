@@ -24,7 +24,7 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
-import Data.Aeson.Encoding (fromEncoding)
+import Data.Bytewise.Json (fromEncoding)
 import Data.ByteString.Builder qualified as Builder
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap

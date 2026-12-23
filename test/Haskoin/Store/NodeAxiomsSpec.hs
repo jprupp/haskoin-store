@@ -23,8 +23,8 @@ import Control.Concurrent.Async (concurrently_, wait, withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, forever, unless, void)
-import Data.Aeson (Value (..))
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..))
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)

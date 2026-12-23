@@ -8,9 +8,9 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryRe
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
 import Control.Monad (forM_, void, when)
-import Data.Aeson (Value (..), toJSON)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), toJSON)
+import Data.Bytewise.Json qualified as A
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
@@ -159,7 +159,6 @@ import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
 import Warpy.Stream (Encoded (..), Stream (..))
-import Warpy.Tree (toYaml)
 
 -- | A transaction written by hand, in the format without witness. It has
 -- version 1, one input that spends output 0 of transaction aa..aa with an
@@ -353,40 +352,8 @@ dataField k c = field "data" (toJSON c) >>= field k
 -- | A field of a JSON object.
 field :: T.Text -> Value -> Maybe Value
 field k = \case
-  Object o -> KeyMap.lookup (fromString (T.unpack k)) o
+  Object o -> KeyMap.lookup k o
   _ -> Nothing
-
--- | The lines of a YAML file that hold a plain scalar that a reader of
--- YAML 1.1 takes for a Boolean other than @true@ and @false@ (@y@, @n@,
--- @yes@, @no@, @on@, @off@, in any case), as a key, a value or an item of
--- a list, with their numbers. The Haskell @yaml@ package is one such
--- reader: a parameter written @name: n@ is named @false@ to it.
---
--- It reads the file line by line, not as YAML: the prose of block scalars
--- (@description: |@) is skipped, and a quoted scalar is never one of the
--- words. That is enough for @swagger.yaml@, which is checked with it.
-bareBooleans :: ByteString -> [(Int, T.Text)]
-bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
-  where
-    go _ [] = []
-    go block ((i, l) : ls)
-      | Just k <- block, T.null (T.strip l) || indent l > k = go block ls
-      | otherwise =
-          [(i, l) | any boolean (scalars item)] <> go (if opens then Just (indent l) else Nothing) ls
-      where
-        item = dashes (T.strip l)
-        (key, rest) = T.breakOn ":" item
-        value = T.strip (T.drop 1 rest)
-        opens = not (T.null rest) && T.take 1 value `elem` ["|", ">"]
-        scalars t
-          | T.null rest = flow t
-          | otherwise = T.strip key : flow value
-    indent = T.length . T.takeWhile (== ' ')
-    dashes t = maybe t (dashes . T.strip) (T.stripPrefix "- " t)
-    flow t = case T.stripSuffix "]" =<< T.stripPrefix "[" t of
-      Just inner -> map T.strip (T.splitOn "," inner)
-      Nothing -> [t]
-    boolean t = T.toLower t `elem` ["y", "n", "yes", "no", "on", "off"]
 
 spec :: Spec
 spec = do
@@ -721,11 +688,6 @@ spec = do
     it "come in the order of their bytes, not in that of the hash map" $
       looseOf [(a, zeroBalance a) | a <- reverse ordered] `shouldBe` ordered
 
-  describe "swagger.yaml" $
-    it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
-      case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of
-        Left e -> expectationFailure (show e)
-        Right t -> bareBooleans (BL.toStrict (toYaml t)) `shouldBe` []
   describe "log of requests" $ do
     it "has an error only for an error of the server" $ do
       levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]

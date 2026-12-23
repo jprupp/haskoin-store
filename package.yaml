@@ -100,7 +100,6 @@ library:
   include-dirs: cbits
   cc-options: -Wall -Wextra -O2
   dependencies:
-    - aeson ^>= 2.2.5.1
     - async ^>= 2.2.6
     - bytestring ^>= 0.12.2.0
     - bytewise >= 0.1 && < 0.2
@@ -175,7 +174,6 @@ internal-libraries:
   integration:
     source-dirs: integration
     dependencies:
-      - aeson ^>= 2.2.5.1
       - bytestring ^>= 0.12.2.0
       - bytewise >= 0.1 && < 0.2
       - containers ^>= 0.7
@@ -285,7 +283,6 @@ tests:
       # flake.nix), which override these.
       - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
-      - aeson ^>= 2.2.5.1
       - async ^>= 2.2.6
       - bytestring ^>= 0.12.2.0
       - case-insensitive ^>= 1.2.1.0
@@ -349,7 +346,6 @@ benchmarks:
       - -rtsopts
       - -with-rtsopts=-N
     dependencies:
-      - aeson ^>= 2.2.5.1
       - async ^>= 2.2.6
       - bytestring ^>= 0.12.2.0
       - bytewise >= 0.1 && < 0.2

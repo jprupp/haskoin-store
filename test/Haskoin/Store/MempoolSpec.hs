@@ -66,8 +66,8 @@ import Control.Concurrent.STM
   )
 import Control.Exception (bracket_, finally, throwIO, try)
 import Control.Monad (filterM, forM, forM_, replicateM_, unless, void, when)
-import Data.Aeson (Value (..), toJSON)
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), toJSON)
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8

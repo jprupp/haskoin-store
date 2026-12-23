@@ -39,8 +39,7 @@ import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
-import Data.Aeson (Value (..), object, toJSON, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.Bytewise.Json (Value (..), object, toJSON, (.=))
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (decode)
@@ -51,7 +50,6 @@ import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Vector qualified as V
 import Data.Word (Word64)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin
@@ -272,7 +270,7 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
     -- the blocks taken back are kept for the life of the process only:
     -- those of a height are compared without them
     answer server path =
-      fmap (\case Array v -> Array (V.filter ((/= Just (Bool False)) . field "mainchain") v); other -> other) <$> getJSON server path
+      fmap (\case Array v -> toJSON (filter ((/= Just (Bool False)) . field "mainchain") (toList v)); other -> other) <$> getJSON server path
     rebuildOf :: SomeException -> Maybe RebuildNeeded
     rebuildOf e
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner
@@ -933,7 +931,7 @@ madeTokens node = do
         _ -> Null
       holding less =
         object
-          [ Key.fromText to
+          [ to
               .= object
                 [ "amount" .= amount less,
                   "tokenData" .= object ["category" .= field "txid" coin, "amount" .= ("1000" :: Text)]

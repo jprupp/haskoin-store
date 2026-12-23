@@ -47,7 +47,7 @@ module Haskoin.Store.JsonSpec (spec) where
 
 import Control.Exception (bracket, try)
 import Control.Monad (forM, forM_)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B

@@ -40,7 +40,7 @@ module Haskoin.Store.Web.Pinned
 where
 
 import Control.Exception (throwIO)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Haskoin (BlockHash, Net, blockHashToHex)

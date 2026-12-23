@@ -66,9 +66,8 @@ where
 
 import Control.Exception (Exception, throwIO)
 import Control.Monad (void)
-import Data.Aeson (Value (..), object, (.=))
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), object, (.=))
+import Data.Map.Strict qualified as KeyMap
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (listToMaybe)
@@ -479,7 +478,7 @@ ensureWallet node =
 
 -- | Field of a JSON object.
 field :: Text -> Value -> Maybe Value
-field k (Object o) = KeyMap.lookup (Key.fromText k) o
+field k (Object o) = KeyMap.lookup k o
 field _ _ = Nothing
 
 -- | The check of a type in an answer of @\/health@: the first of its list
@@ -535,7 +534,7 @@ sendTo node addr amount =
 -- transaction. Returns the transaction hash.
 sendMany :: Node -> [(Text, Word64)] -> IO Text
 sendMany node outs =
-  rpc node "sendmany" [String "", object [Key.fromText a .= btc v | (a, v) <- outs]]
+  rpc node "sendmany" [String "", object [a .= btc v | (a, v) <- outs]]
     >>= asText
 
 -- | Decoded transaction.

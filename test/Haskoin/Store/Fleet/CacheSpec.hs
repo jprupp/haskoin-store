@@ -45,9 +45,8 @@ import Control.Concurrent.STM (atomically, newTVarIO, readTVar, readTVarIO, writ
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (SomeException, handle, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void)
-import Data.Aeson qualified as Aeson
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json qualified as Aeson
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
@@ -1645,10 +1644,10 @@ aheadTest bed = do
     routesOf = \case
       Aeson.Object o
         | Just (Aeson.Object paths) <- KeyMap.lookup "paths" o ->
-            [ (C8.pack (map toUpper (Key.toString m)), T.splitOn "/" (T.drop 1 (Key.toText p)))
+            [ (C8.pack (map toUpper (T.unpack m)), T.splitOn "/" (T.drop 1 (p)))
             | (p, Aeson.Object ms) <- KeyMap.toList paths,
               m <- KeyMap.keys ms,
-              Key.toText m `elem` ["get", "post", "delete", "put"]
+              m `elem` ["get", "post", "delete", "put"]
             ]
       _ -> []
     matches m path (a, posted) =

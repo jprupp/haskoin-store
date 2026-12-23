@@ -64,10 +64,9 @@ import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (handle, throwIO)
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
-import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
-import Data.Aeson qualified as Aeson
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), eitherDecode, object, toJSON, (.=))
+import Data.Bytewise.Json qualified as Aeson
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
@@ -1169,7 +1168,7 @@ spend env x ref cs' outs = do
 -- | Create, sign with keys and send a transaction. Returns its hash.
 signAndSend :: Env n -> [Value] -> [(Text, Word64)] -> [Text] -> [Value] -> IO Text
 signAndSend env ins outs wifs prevs = do
-  raw <- rpc env.node "createrawtransaction" [toJSON ins, object [Key.fromText a .= btc v | (a, v) <- outs]]
+  raw <- rpc env.node "createrawtransaction" [toJSON ins, object [a .= btc v | (a, v) <- outs]]
   reply <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
   unless (field "complete" reply == Just (Bool True)) $
     expectationFailure ("Could not sign: " <> show reply)
@@ -1526,7 +1525,7 @@ endpointsTest env = do
   -- Bitcoin's regtest.
   let legacy = addrToText (addrOf x [0, 0] :: Address 'BtcRegTest)
       keys = \case
-        Object o -> map Key.toText (KeyMap.keys o)
+        Object o -> KeyMap.keys o
         v -> error ("Not an object: " <> show v)
   short <- plainJSON env ("/blockchain/balance?active=" <> T.unpack a)
   keys short `shouldBe` [legacy]
@@ -2123,7 +2122,7 @@ trialsTest env = do
   (length trials, length answers) `shouldBe` (length served, length served - length blank)
   where
     lookupKey k = \case
-      Object o -> KeyMap.lookup (Key.fromText k) o
+      Object o -> KeyMap.lookup k o
       _ -> Nothing
     tried t r = do
       base <- HTTP.parseRequest (env.plain.url <> C8.unpack (trialTarget r))
@@ -2374,7 +2373,7 @@ httpTest env = do
   statusOf reference `shouldBe` 200
   -- one server, the one that served it, wherever it is mounted
   let described = BL.toStrict (HTTP.responseBody reference)
-  described `shouldSatisfy` C8.isInfixOf "servers:\n  - url: \"./\"\n"
+  described `shouldSatisfy` C8.isInfixOf "\"servers\":[{\"url\":\"./\""
   described `shouldNotSatisfy` C8.isInfixOf "api.haskoin.com"
 
 -- | Transactions posted to the store. A good one is given to the node
@@ -2445,7 +2444,7 @@ unsent :: (KnownNetwork n) => Env n -> IO (Tx n)
 unsent env = do
   to <- getNewAddress env.node
   raw <-
-    rpc env.node "createrawtransaction" [toJSON ([] :: [Value]), object [Key.fromText to .= btc 300000]]
+    rpc env.node "createrawtransaction" [toJSON ([] :: [Value]), object [to .= btc 300000]]
   funded <- rpc env.node "fundrawtransaction" [raw]
   reply <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
   case reply ! "hex" of
@@ -2471,7 +2470,7 @@ unsentFree env = do
   case coins of
     c : _ -> do
       let spent = object ["txid" .= (c ! "txid"), "vout" .= (c ! "vout")]
-      rpc env.node "createrawtransaction" [toJSON [spent], object [Key.fromText to .= (c ! "amount")]]
+      rpc env.node "createrawtransaction" [toJSON [spent], object [to .= (c ! "amount")]]
         >>= signed env Nothing
     [] -> fail "The wallet has no coin"
 
@@ -2562,7 +2561,7 @@ protectTest env = do
         env.node
         "createrawtransaction"
         [ toJSON [object ["txid" .= (c ! "txid"), "vout" .= (c ! "vout")]],
-          object [Key.fromText a .= btc s | (a, s) <- outs]
+          object [a .= btc s | (a, s) <- outs]
         ]
         >>= signed env Nothing
 
@@ -2636,7 +2635,7 @@ legacySpend env = do
   rpc
     env.node
     "createrawtransaction"
-    [toJSON [object ["txid" .= (c ! "txid"), "vout" .= (c ! "vout")]], object [Key.fromText to .= amount]]
+    [toJSON [object ["txid" .= (c ! "txid"), "vout" .= (c ! "vout")]], object [to .= amount]]
     >>= signed env Nothing
 
 -- | Tokens of Bitcoin Cash made by the node, confirmed, and then a spend of
@@ -2653,7 +2652,7 @@ inflatedTokens env = do
         other -> other
       holding tokens less =
         object
-          [ Key.fromText to
+          [ to
               .= object
                 [ "amount" .= amount less,
                   "tokenData" .= object ["category" .= (c ! "txid"), "amount" .= (tokens :: Text)]
@@ -2901,7 +2900,7 @@ tokenTest env = do
         other -> error ("Not an amount: " <> show other)
       holding less =
         object
-          [ Key.fromText to
+          [ to
               .= object
                 [ "amount" .= amount less,
                   "tokenData" .= object ["category" .= (coin ! "txid"), "amount" .= ("1000" :: Text)]
@@ -3633,7 +3632,7 @@ pricesTest env = do
   part "history" >>= (`shouldBe` (down, Just (Bool True), [Bool True]))
   where
     key k = \case
-      Object o -> KeyMap.lookup (Key.fromText k) o
+      Object o -> KeyMap.lookup k o
       _ -> Nothing
 
 -- | A list one item longer than the cap of a server with the default
@@ -3687,7 +3686,7 @@ samplesOf env = do
   (_, deep) <- getJSON env.plain "/block/height/100"
   (_, first) <- getJSON env.plain "/block/height/1"
   let key k = \case
-        Object o -> KeyMap.lookup (Key.fromText k) o
+        Object o -> KeyMap.lookup k o
         _ -> Nothing
       partsOf v = (key "hash" v, key "height" v, key "time" v, key "tx" v)
       only = \case

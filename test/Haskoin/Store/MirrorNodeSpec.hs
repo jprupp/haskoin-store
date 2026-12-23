@@ -30,8 +30,8 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (bracket, finally, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
-import Data.Aeson (Value (..), toJSON)
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), toJSON)
+import Data.Map.Strict qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B

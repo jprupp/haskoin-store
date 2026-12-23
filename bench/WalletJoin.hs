@@ -126,8 +126,8 @@ import Control.Concurrent.STM (atomically, readTVarIO)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (foldM, forM, forM_, replicateM_, unless, void, when)
-import Data.Aeson qualified as Aeson
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json qualified as Aeson
+import Data.Map.Strict qualified as KeyMap
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C

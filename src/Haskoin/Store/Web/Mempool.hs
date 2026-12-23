@@ -16,7 +16,7 @@ module Haskoin.Store.Web.Mempool
 where
 
 import Control.Exception (throwIO)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Store.Api.Mempool qualified as Api

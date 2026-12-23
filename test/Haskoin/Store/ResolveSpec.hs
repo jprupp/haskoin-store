@@ -13,7 +13,7 @@
 -- case, so that a change of the code that changes a case shows here.
 module Haskoin.Store.ResolveSpec (spec) where
 
-import Data.Aeson (Value, object, (.=))
+import Data.Bytewise.Json (Value, object, (.=))
 import Data.Either (isLeft)
 import Data.Maybe (isJust)
 import Data.Text (Text)

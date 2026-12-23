@@ -29,7 +29,7 @@ import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)

@@ -32,8 +32,8 @@ module Haskoin.Store.StartSpec (spec) where
 import Control.Concurrent.Async (link, withAsync)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Monad (forM, forM_, forever, unless, void)
-import Data.Aeson (Value (..))
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..))
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -41,7 +41,6 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
-import Data.Vector qualified as V
 import Haskoin
   ( Address (..),
     BlockHash,
@@ -426,7 +425,7 @@ txidsAt :: RpcConfig -> Int -> IO [String]
 txidsAt rpc h = do
   hash <- call rpc (rawMethod "getblockhash" [Number (fromIntegral h)]) >>= orFail
   call rpc (rawMethod "getblock" [hash, Number 1]) >>= orFail >>= \case
-    Object o | Just (Array ts) <- KeyMap.lookup "tx" o -> return [T.unpack t | String t <- V.toList ts]
+    Object o | Just (Array ts) <- KeyMap.lookup "tx" o -> return [T.unpack t | String t <- toList ts]
     v -> fail ("getblock answered " <> show v)
 
 -- | The files under a folder, with their sizes and times of change, by
@@ -496,7 +495,7 @@ mineMany :: (KnownNetwork n) => RpcConfig -> Network n -> Int -> IO BlockHash
 mineMany rpc net n =
   call rpc (rawMethod "generatetoaddress" [Number (fromIntegral n), String (addressText net)]) >>= \case
     Right (Array hs)
-      | Just (String h) <- V.unsnoc hs >>= Just . snd ->
+      | String h : _ <- reverse (toList hs) ->
           maybe (fail ("not a hash: " <> T.unpack h)) return (hexToBlockHash h)
     Right v -> fail ("generatetoaddress answered " <> show v)
     Left e -> fail (T.unpack (describeRpcError e))
@@ -678,7 +677,7 @@ mine :: (KnownNetwork n) => RpcConfig -> Network n -> IO BlockHash
 mine rpc net = do
   call rpc (rawMethod "generatetoaddress" [Number 1, String (addressText net)]) >>= \case
     Right (Array hs)
-      | [String h] <- V.toList hs ->
+      | [String h] <- toList hs ->
           maybe (fail ("not a hash: " <> T.unpack h)) return (hexToBlockHash h)
     Right v -> fail ("generatetoaddress answered " <> show v)
     Left e -> fail (T.unpack (describeRpcError e))

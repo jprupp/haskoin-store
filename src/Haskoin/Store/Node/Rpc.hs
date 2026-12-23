@@ -80,9 +80,9 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception)
 import Control.Monad (unless)
-import Data.Aeson (Value (..))
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..))
+import Data.Bytewise.Json qualified as A
+import Data.Map.Strict qualified as KeyMap
 import Data.Char (chr, digitToInt, isHexDigit)
 import Data.Foldable (toList)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -331,7 +331,7 @@ getCoinStatsIndex = method "getindexinfo" [String "coinstatsindex"] $ \case
   Object o -> case KeyMap.lookup "coinstatsindex" o of
     Just (Object i)
       | Just (Bool True) <- KeyMap.lookup "synced" i -> Right IndexReady
-      | Just n <- KeyMap.lookup "best_block_height" i, A.Success h <- A.fromJSON n -> Right (IndexAt h)
+      | Just n <- KeyMap.lookup "best_block_height" i, Just h <- A.parseMaybe A.parseJSON n -> Right (IndexAt h)
       | otherwise -> Left "an index with no height"
     Just _ -> Left "not an object for coinstatsindex"
     Nothing -> Right NoIndex

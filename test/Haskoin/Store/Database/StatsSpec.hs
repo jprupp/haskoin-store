@@ -3,7 +3,7 @@
 module Haskoin.Store.Database.StatsSpec (spec) where
 
 import Control.Monad (foldM, forM_)
-import Data.Aeson qualified as A
+import Data.Bytewise.Json qualified as A
 import Data.List (sort)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T

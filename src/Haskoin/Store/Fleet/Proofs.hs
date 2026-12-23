@@ -71,8 +71,8 @@ module Haskoin.Store.Fleet.Proofs
 where
 
 import Control.Exception (Exception, throwIO)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json qualified as A
+import Data.Map.Strict qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Maybe (fromMaybe)

@@ -177,8 +177,8 @@ import Control.Concurrent.STM
 import Control.Exception (Exception, SomeException, catch, evaluate, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
 import Control.Monad (forM, forM_, forever, unless, when)
-import Data.Aeson qualified as A
-import Data.Aeson.Types (parseMaybe)
+import Data.Bytewise.Json qualified as A
+import Data.Bytewise.Json (parseMaybe)
 import Data.Bifunctor (bimap)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
@@ -694,7 +694,7 @@ withWebApplication config serve = do
                     W.DocsPaths
                       { W.page = [],
                         W.json = ["openapi.json"],
-                        W.yaml = Just ["swagger.yaml"],
+                        W.alsoJson = [["swagger.yaml"]],
                         W.assets = []
                       }
               }

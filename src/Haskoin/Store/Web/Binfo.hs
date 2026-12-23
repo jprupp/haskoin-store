@@ -72,7 +72,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Exception (throwIO)
 import Control.Monad (forM_, unless, when, (>=>))
-import Data.Aeson (eitherDecode', encode)
+import Data.Bytewise.Json (eitherDecode, encode)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
@@ -172,11 +172,11 @@ addQuery params req = req {HTTP.queryString = query <> (if B.length query > 1 th
 
 -- | The prices now, by currency, from the body of the price service.
 readTicker :: BL.ByteString -> Either String (HashMap Text BinfoTicker)
-readTicker = eitherDecode'
+readTicker = eitherDecode
 
 -- | The prices of the past from the body of the price service.
 readRates :: BL.ByteString -> Either String [BinfoRate]
-readRates = eitherDecode'
+readRates = eitherDecode
 
 -- | The body of a request for the prices of the past: their times.
 timesBody :: [Word64] -> BL.ByteString
