@@ -154,8 +154,9 @@ view finds it less than *W* old, as it does the pool: it takes the view only whi
 - The view of one loop is in use until the next loop's reply is applied. So with no news a shortfall is about
   250 ms old when its view is written, and about 500 ms old when the next replaces it.
 
-The steps that change the shortfall (`keeperRestored`, run by the mirror) append no news: they do not run under the
-keeper's lock of writes, and a news count changed outside that lock would abort a batch that watches it.
+The steps that begin a shortfall (a reorganisation, an emptied pool) append their `m` entry in the same step. The
+step that ends one (`keeperRestored`, run by the mirror) appends no news: it does not run under the keeper's lock of
+writes, and a news count changed outside that lock would abort a batch that watches it.
 
 If the connection fails, or there is a gap, the view is no longer `synced`. The listener logs a warning, waits one
 second and goes back to Start.
