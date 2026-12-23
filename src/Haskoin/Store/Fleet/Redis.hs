@@ -76,7 +76,6 @@ module Haskoin.Store.Fleet.Redis
     newPin,
     newPinTelling,
     pinAt,
-    atEnd,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -112,7 +111,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (Get, Put, encode, get, put, runPut)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, newIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
 import Database.Redis (Connection, Redis, Reply (..))
@@ -398,14 +397,10 @@ data Pin = Pin
     onTake :: !((ByteString, Integer) -> IO ()),
     -- | what the request lets go of when it is answered to its last byte:
     -- the iterators of a list that is read in pages while it is sent
-    -- ('atEnd'), run by the one that made the pin for a request
+    -- run by the one that made the pin for a request
     -- (@answeringWith@ of "Haskoin.Store.Fleet.Member")
     held :: !(IORef [IO ()])
   }
-
--- | Have a request let go of something when it is answered.
-atEnd :: Pin -> IO () -> IO ()
-atEnd p release = atomicModifyIORef' p.held (\rs -> (release : rs, ()))
 
 -- | The state of a request that answers from a block, before its first
 -- read of the pool.

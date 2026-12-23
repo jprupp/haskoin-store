@@ -153,11 +153,9 @@ module Haskoin.Store.Database.Types
     balanceToVal,
     addBalVal,
     UnspentVal (..),
-    toUnspent,
     unspentToVal,
     valToUnspent,
     OutVal (..),
-    expectByte,
   )
 where
 
@@ -469,21 +467,6 @@ instance Serial UnspentKey where
 instance Key UnspentKey
 
 instance KeyValue UnspentKey UnspentVal
-
--- | Build an t'Unspent' from an address output entry. Returns 'Nothing' for a short key.
-toUnspent :: AddrOutKey n -> OutVal -> Maybe (Unspent n)
-toUnspent (AddrOutKey address block outpoint) (OutVal value script) =
-  -- the key holds the address that 'scriptToAddressBS' gave the script
-  -- when the output was indexed: no need to parse the script again
-  Just
-    Unspent
-      { block = block,
-        value = Satoshi value,
-        script = script,
-        outpoint = outpoint,
-        address = Just address
-      }
-toUnspent _ _ = Nothing
 
 -- | What the mempool does at an address, added up: what the pool of the
 -- fleet gives for an address ("Haskoin.Store.Fleet.Pool.Decide"), so that its

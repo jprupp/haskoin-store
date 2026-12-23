@@ -27,8 +27,6 @@ module Haskoin.Store.Database.Chain
     newChain,
     chainWith,
     readBlocks,
-    rangeC,
-    prefixC,
 
     -- * Blocks
     count,
