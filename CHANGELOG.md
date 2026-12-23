@@ -37,11 +37,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   in one rename, which is the commit of a block. The newest blocks (100 to
   116) are held in memory until they are written, so a reorganisation of up
   to 100 blocks changes nothing on disk. **What an operator must do:**
-  the new store does not convert the old database folder, and does not delete
-  it unasked: on the old folder it stops with exit status 78 (which the units
+  the new store does not convert the old database folder, and (outside the pod,
+  which sets that option) does not delete it unasked: on the old folder it stops with exit status 78 (which the units
   do not restart) and changes nothing. Either start it with
-  `--replace-old-database` (`REPLACE_OLD_DATABASE=true`, which the pod and the
-  NixOS module can set), which deletes the old `db` folder of the network and
+  `--replace-old-database` (`REPLACE_OLD_DATABASE=true`, which the pod sets and
+  the NixOS module can set), which deletes the old `db` folder of the network and
   builds the new one; or stop the store, delete that folder by hand (in
   `--dir`; the pod's volume of the store, or `/var/lib/haskoin-store` on
   NixOS), and start 4.0.0. Either way it builds
@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   jobs, Bloom filters and compaction of the store are gone, and with them
   their constants and log lines (`write stall`), the metrics
   `db.pending_compaction_bytes`, `db.write_delayed` and `db.iterators`, with
-  their panels of the Grafana dashboard, and the check `database` of `/health` (writes delayed or stopped can no longer happen).
+  their panels of the Grafana dashboard, and the check `database` of `/health` (writes delayed or stopped can no
+  longer happen).
   The system libraries `librocksdb` and `rocksdb-devel` are no longer needed
   to build the store, and the libraries `rocksdb-haskell-jprupp` and
   `rocksdb-query` are no longer dependencies. Raise `LimitNOFILE` only for the
@@ -102,22 +103,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   client that read them must stop. The fields are in
   [Monitoring](docs/monitoring.md#database-statistics).
 
-- **The ids and places of the transactions of a block are in a flat file,
-  `txs.dat`, out of RocksDB: a resync is needed.** Each transaction of a
-  block that is imported has a slot, a 40-byte record in `txs.dat` in the
-  database folder: where it starts in its block's record and in the block's
-  undo record (4 bytes each), then its id (32). A block's slots are given when it is
-  imported and never given again, also when a reorganisation takes it back,
-  so a view that is still open reads the same records. The record of a
-  transaction is one read at 40 times its slot, where before the store
-  decoded the places of the whole block (12 kB for 3,000 transactions) and
-  the chunks of its ids. The keys `0x1b` (places) and `0x1e` (chunks of
-  ids) are gone; the head of a block and the value of a number hold the
-  slot. The records are written and synced before the block is committed, so
-  a crash leaves at most records that nothing names. The database folder of
-  4.0.0 records the database version, 34, as a tag of its manifest: the
-  store refuses an older one with exit status 78; start it with
-  `--replace-old-database` to delete it and build it again.
 - **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
   addresses of no key in `addresses` come after the keys, sorted by their
   bytes (the kind of address, then its hash). Before, their order was that
@@ -128,20 +113,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   functions that hold a network or an address take it too (`StoreConfig n`,
   `WebConfig n`, the address keys of the database). The program picks the
   network once, from `--net`, and runs the store for that type. Nothing
-  changes for a user of the store: the command line, the API, the
-  database and Redis are as they were.
+  changes for a user of the store: the command line, the API and Redis are as
+  they were; the database changes in the entry on sediment above.
 - **`Haskoin.Store.Data`, `Haskoin.Store.Api` and the client come from
   [haskoin-client](https://github.com/jprupp/haskoin-client)**, the package
   that holds them now that haskoin-core has only the Bitcoin types. The
   module names are the same.
 - **persist replaces cereal and bytes** as the one binary serialisation,
   in the library, the program, the tests, the benchmark and the tools.
-  Every key and value of the database keeps its bytes, so a database of
-  3.0.0 opens as it is: a test holds each of them to the bytes that 3.0.0
-  wrote (`Haskoin.Store.Database.GoldenSpec`). What the store keeps in
-  Redis, reads in the node's files and sends as JSON is unchanged too.
+  What the store keeps in Redis, reads in the node's files and sends as JSON
+  is unchanged: a test holds the record bytes of the database folder
+  (`Haskoin.Store.Database.GoldenSpec`).
+  A database of 3.0.0 does not open (see the entry on sediment above).
 - **Temporary pins.** haskoin-core 5 and the libraries beside it
-  (haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server,
+  (haskoin-client, sediment, bytewise, warpy, warpy-server,
   nqe, statsd-rupp, secp256k1-haskell, murmur3, testbed) are taken from a
   commit of their master, in `stack.yaml` and `flake.nix`, until each has
   a release; the bounds of `package.yaml` that wait for those releases are
@@ -169,9 +154,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   converted with `Data.Text`, and bytes are read as text leniently
   (`decodeUtf8Lenient`) where they were before, so no log line and no
   answer changes. The temporary pins moved to the masters of haskoin-core,
-  haskoin-client, rocksdb-haskell and the other libraries that dropped the
-  same two packages (`defaultConfig` of rocksdb-haskell-jprupp, which is
-  3.0.0 for it, `defaultNoTx` and the like of haskoin-client).
+  haskoin-client and the other libraries that dropped the same two packages
+  (`defaultNoTx` and the like of haskoin-client).
 
 ## [3.0.0] - 2026-12-17
 

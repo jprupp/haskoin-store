@@ -54,7 +54,7 @@ all need exactly those answers, for many users at once, in milliseconds.
 Haskoin Store is the indexer that gives them. It takes each block of the
 node's best chain, keeps the shared mempool equal to the node's, keeps
 indices by address, transaction and extended public key in a folder of flat
-files (the library sediment), and
+files (written by the library sediment), and
 serves them over a REST API. The node talks to the peer-to-peer network and
 checks every rule of the chain; the store does neither, so it has no rules
 of its own to get wrong. It serves public Bitcoin and Bitcoin Cash APIs such
@@ -183,8 +183,8 @@ NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /s
 - **Redis:** that of `--redis-url`, else the one on port 6379; anything else
   there is an error ([Configuration](#configuration)).
 - **An empty database** is built by the bootstrap from the node's block files,
-  then the store follows the node. A store that was run before sediment
-  (4.0.0) has a RocksDB folder that the new store does not convert: it stops
+  then the store follows the node. A store that was run before 4.0.0
+  has a RocksDB folder that the new store does not convert: it stops
   with exit status 78 and changes nothing, unless it runs with
   `--replace-old-database` (`REPLACE_OLD_DATABASE=true`), which deletes that
   folder and builds the new one from the node's files ([CHANGELOG](CHANGELOG.md)).

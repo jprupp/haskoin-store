@@ -58,8 +58,7 @@ RPC answers, its ZeroMQ messages arrive, it is out of its initial block
 download, and the store follows its chain, with why not when it stopped),
 the mempool (the transactions asked of the node and not yet taken in,
 whether the pool is in sync with the node's, and whether the store is
-reading the node's mempool again), the database of a store older than 4.0.0
-(whether writes flow, the compaction backlog, any throttling), the fleet (whether the store is its
+reading the node's mempool again), the fleet (whether the store is its
 keeper), the prices, and the checks of `/health` that fail or are
 degraded. Each line has the mark of its check: green when it passes,
 yellow when it is degraded, red when it fails. A store that is not ready
@@ -70,9 +69,8 @@ the summary shows none.
 
 **An unknown is shown as unknown.** `hsq` does not read `/dbstats`. The node's best block is not known to
 a store just started: `headers` of the check `blocks` is `null`, and the
-summary says the sync is unknown, with no bar. Each number of the check `database`, which stores have had until 4.0.0, may be
-`null` when RocksDB did not give it, and `hsq` writes "unknown" for it,
-never 0. For a check that fails or is degraded, `hsq` prints its `text`
+summary says the sync is unknown, with no bar.
+For a check that fails or is degraded, `hsq` prints its `text`
 under it, and the store's own `text` under the title line when the store
 is not healthy or a check is degraded. A sync is expected to fail some
 checks: the blocks, and the node while it is still in its initial block

@@ -223,7 +223,7 @@ changes, and a request reads one view.
 
 | Table | What it is | Its key or index |
 | --- | --- | --- |
-| `blocks` | One record for each block of the main chain, of 200 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
+| `blocks` | One record for each block of the main chain, of 224 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
 | `txs` | The id of each transaction, where it starts in its block's record, where its coins start in the block's undo record, and where its first output is. 44 bytes. | tx number |
 | `txids` | The tx number of an id. A hash index, with a seed that belongs to the folder. | txid |
 | `spenders` | The transaction and input that spend each output; all ones if nothing does. 8 bytes. | output number |
@@ -232,7 +232,7 @@ changes, and a request reads one view.
 | `tokens` | The CashTokens records (below). Bitcoin Cash only. | kind, then 65 bytes |
 
 A **tx number** is the count of transactions before a transaction in the main chain, in 4 bytes; an **output number**
-is the same count of outputs. Both are the same on every store and after every rebuild. The first four tables are
+is the same count of outputs. Both are the same on every store and after every rebuild. The first two tables are
 **arrays**: record number *n* is at offset *n* times the record size. `spenders` is a table of **slots**, written as the
 blocks come, which a later block fills. Each slot has a stamp, the spender's tx number, and a view has a bound, its
 count of transactions: a slot whose stamp is at or above the bound reads as empty, so a view never sees a spender that

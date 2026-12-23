@@ -356,8 +356,6 @@ data BlockRecord = BlockRecord
 -- +------+------+-----------------------------------------------+
 -- | 221  | 3    | zeros                                         |
 -- +------+------+-----------------------------------------------+
---
--- The design said 200 bytes, but its fields take 220.
 blockRecordSize :: Int
 blockRecordSize = 224
 

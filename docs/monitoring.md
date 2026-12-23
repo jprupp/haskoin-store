@@ -304,10 +304,10 @@ The metrics of the block store:
 | `store.blocks` | gauge | Height of the best block |
 | `store.block` | timing | Milliseconds to import a block, with publishing its events |
 | `store.block_prepare` | timing | Of those, working out what the import needs of the block |
-| `store.block_prefetch` | timing | Reading ahead what the rules will read |
-| `store.block_read_unspents` | timing | Of the read ahead: the unspent outputs that the block spends |
+| `store.block_prefetch` | timing | Reading the block's undo record and finding the outputs that it spends |
+| `store.block_read_unspents` | timing | Of those: finding the outputs that the block spends |
 | `store.block_apply` | timing | The rules, in memory |
-| `store.block_write` | timing | Writing the step of the block to the database |
+| `store.block_write` | timing | Putting the step of the block on the recent layer |
 | `store.last_block_ms`, `store.last_block_prepare_ms`, `store.last_block_prefetch_ms`, `store.last_block_apply_ms`, `store.last_block_write_ms` | gauge | The same times of the latest block, kept until the next one, so that a chart averaging seconds shows them right at any zoom |
 | `store.block_pool`, `store.block_tip` | timing | Sent by the keeper alone, once for each move of the fleet tip: milliseconds from the end of the import of a block until the shared mempool is in step with the keeper's node again, and of those, until the keeper moved the fleet tip to the block. `store.block` does not count them ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after a block") |
 | `store.last_block_pool_ms`, `store.last_block_tip_ms` | gauge | The same times of the latest block, kept until the next one |
@@ -428,8 +428,7 @@ Read it in this order:
    stay at each fold: a reorganisation deeper than that needs a rebuild.
 
 `best` is the newest block of the store and `settled` the newest one in the files; each is `null` until there is
-one. `records` is `null` for a `run`, which does not count them. The fields about memtables, compaction, write
-stalls and the block cache went with RocksDB.
+one. `records` is `null` for a `run`, which does not count them.
 
 ## Memory
 

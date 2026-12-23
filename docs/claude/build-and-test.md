@@ -140,7 +140,7 @@ Read this when you build, run or write tests.
   in `ScanPlanSpec`, `PlanSpec`, `ScanFilesSpec`,
   `ScanRecordsSpec` and the static
   asserts of `cbits/`: run `haskell-dev test Settled` and recompute each.
-- A change of what the import writes (`Haskoin.Store.Logic`) is a change
+- A change of what the import writes (`Haskoin.Store.Database.Logic`) is a change
   of the bootstrap too: `Bootstrap.EqualSpec` compares every table of a
   bootstrapped database with a followed one. Run `haskell-dev test
   Bootstrap`; its counterexample names the table and the first key.

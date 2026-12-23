@@ -30,7 +30,7 @@ The shared words (store, node, the chain, the pool, the tip) are in
 | --- | --- |
 | **the rules** | The code that says what a block changes in the database: outputs made and spent, balances, the indexes of addresses. |
 | **step** | All the changes of one block to every table of the database, made in memory and then put on the recent layer in one move: all of them or none. |
-| **stage** | One of the four steps of an import: prepare, find, apply, push. |
+| **stage** | One of the four steps of an import: prepare, find, apply, push. The metrics of [monitoring.md](monitoring.md#statsd) name them `prepare`, `prefetch` and `read_unspents` (find), `apply` and `write` (push). |
 | **recent layer** | The newest 100 to 116 steps, held in memory over the files of the database ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)). |
 | **view** | The database as of one block: the files of one manifest and the layer at that block. It does not change. |
 | **spender** | The transaction that spends an output. The `spenders` table has one slot of 8 bytes for each output, by its number, which holds the number of the spending transaction. A slot of all ones is unspent. |

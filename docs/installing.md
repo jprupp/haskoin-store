@@ -514,11 +514,11 @@ and drop-ins, and restarts only what changed. To go back: on NixOS, `sudo nixos-
 Nix or from source, run the native installer with `--version` and the old tag. For a pod,
 [pod.md](pod.md#updates) shows how to pin the old image.
 
-After an update, `/health` may say "not ready" for a while: the new store is converting or building its database.
+After an update, `/health` may say "not ready" for a while: the new store is building its database.
 That is normal. The update to 4.0.0 changes the database from RocksDB to flat files, which no store converts: it
 is built again from the node's files, hours on Bitcoin. A store that finds the old RocksDB folder stops with status 78
 and changes nothing, unless it runs with `REPLACE_OLD_DATABASE=true` (`--replace-old-database`), which deletes that
-folder and builds the new database; the pod and the NixOS module can set it, a native unit needs the line
+folder and builds the new database; the pod sets it, the NixOS module can set it, a native unit needs the line
 `Environment=REPLACE_OLD_DATABASE=true` ([CHANGELOG](../CHANGELOG.md)).
 
 ### When the store refuses the database
