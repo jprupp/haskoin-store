@@ -130,14 +130,13 @@ describeFound = \case
 -- replaced with it, and a newer one is never deleted, which the text says
 -- when the setting is on.
 versionRefusal :: Bool -> FoundVersion -> String
-versionRefusal replaceOld UnknownFolder =
+versionRefusal _ UnknownFolder =
   unwords
     [ "The database folder holds files that this haskoin-store did not write, and no manifest.",
       "Nothing was changed.",
       "Look at what is there: if it is wanted, point the store at a new data directory (--dir);",
       "if it is not, remove the database folder, or start the store with --replace-old-database",
       "(REPLACE_OLD_DATABASE=true), which deletes the folder"
-        <> (if replaceOld then " (it is on, but not for this)" else "")
         <> " and builds the database again from the node's files (a full resync)."
     ]
 versionRefusal replaceOld v

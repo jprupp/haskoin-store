@@ -61,9 +61,11 @@ import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (blockModeOf)
 import Haskoin.Store.Node.Link (NodeLink (..), chainWork)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Prepare (creatingDatabase)
 import Haskoin.Store.Settled.Build.Machine (roomForFolder)
 import Haskoin.Store.Startup (StartupError (..))
 import NQE (Publisher, publish, withPublisher)
+import System.FilePath (takeDirectory)
 
 -- | What every key of the fleet in Redis starts with. The number is that of
 -- the way the fleet keeps its state: stores that keep it in another way
@@ -218,17 +220,20 @@ connectDB cfg files f = do
     KeepDatabase -> return ()
     RefuseDatabase v -> refuse (versionRefusal False v)
     ReplaceDatabase v -> refuse (versionRefusal False v)
-  withStoreReader
-    cfg.net
-    (cfg.net.chain == BitcoinCash)
-    cfg.gap
-    cfg.db
-    FolderOptions {keep = fromIntegral cfg.keep, foldEvery = storeOptions.foldEvery, joinAbove = storeOptions.joinAbove}
-    stats
-    $ \db0 -> do
-      let db = db0 {maxAddrs = cfg.maxAddresses}
-      checkSlots db >>= either refuse return
-      withBlockFiles db f
+  -- a folder that is made here carries the marker of a database being made
+  -- until it is open ('creatingDatabase')
+  let opened =
+        withStoreReader
+          cfg.net
+          (cfg.net.chain == BitcoinCash)
+          cfg.gap
+          cfg.db
+          FolderOptions {keep = fromIntegral cfg.keep, foldEvery = storeOptions.foldEvery, joinAbove = storeOptions.joinAbove}
+          stats
+  creatingDatabase (takeDirectory cfg.db) opened $ \db0 -> do
+    let db = db0 {maxAddrs = cfg.maxAddresses}
+    checkSlots db >>= either refuse return
+    withBlockFiles db f
   where
     -- a fault of the start, which the program reports in words
     refuse :: String -> IO x

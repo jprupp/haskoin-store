@@ -15,8 +15,8 @@ import Control.Concurrent.STM
     readTVarIO,
     writeTVar,
   )
-import Control.Exception (bracket)
-import Control.Monad (forM_, forever)
+import Control.Exception (IOException, bracket, catch)
+import Control.Monad (forM_, forever, when)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.List (sort)
@@ -51,6 +51,7 @@ import Haskoin.Store.Prepare
     bootstrapMargin,
     bootstrapMarker,
     clearMarked,
+    creatingDatabase,
     markBootstrap,
     markRebuild,
     needsIndex,
@@ -116,7 +117,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         createDirectory (folder </> "db")
         createDirectory (folder </> "bootstrap")
         writeFile (bootstrapMarker folder) ""
-        clearMarked quiet folder `shouldReturn` ["A bootstrap started and did not end"]
+        clearMarked quiet folder `shouldReturn` ["A database was being made and did not end"]
         listDirectory folder `shouldReturn` []
         createDirectory (folder </> "db")
         clearMarked quiet folder `shouldReturn` []
@@ -142,7 +143,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         createDirectory (folder </> "db")
         markRebuild folder "deep"
         writeFile (bootstrapMarker folder) ""
-        clearMarked quiet folder `shouldReturn` ["deep", "A bootstrap started and did not end"]
+        clearMarked quiet folder `shouldReturn` ["deep", "A database was being made and did not end"]
         listDirectory folder `shouldReturn` []
   describe "settleVersion" $ do
     it "replaces a database of an older version with the setting: deleted, and why said" $
@@ -240,8 +241,32 @@ spec = describe "Haskoin.Store.Prepare" $ do
           writeFile (folder </> "db" </> "notes.txt") "half built"
           markBootstrap folder
           doesFileExist (bootstrapMarker folder) `shouldReturn` True
-          acceptDatabase quiet on folder (pure ()) `shouldReturn` ["A bootstrap started and did not end"]
+          acceptDatabase quiet on folder (pure ()) `shouldReturn` ["A database was being made and did not end"]
           listDirectory folder `shouldReturn` []
+    it "clears the remains of a creation that was killed, with the marker, and refuses the same files without it" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        createDirectory (folder </> "db")
+        forM_ ["writer.lock", "blocks.arr"] $ \n -> writeFile (folder </> "db" </> n) ""
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused _) -> True
+        markBootstrap folder
+        acceptDatabase quiet False folder (pure ()) `shouldReturn` ["A database was being made and did not end"]
+        listDirectory folder `shouldReturn` []
+    it "marks a database folder that is absent or empty while it is opened, and removes the marker before the action" $
+      forM_ [False, True] $ \existing ->
+        withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+          when existing (createDirectory (folder </> "db"))
+          let open k = do
+                doesFileExist (bootstrapMarker folder) `shouldReturn` True
+                writeFile (folder </> "db" </> "manifest") "x" `catch` \(_ :: IOException) -> createDirectory (folder </> "db") >> writeFile (folder </> "db" </> "manifest") "x"
+                k ()
+          creatingDatabase folder open $ \() ->
+            doesFileExist (bootstrapMarker folder) `shouldReturn` False
+    it "never marks a database folder that has files: a kill would delete a good database" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        versioned folder storeVersion
+        let open k = (doesFileExist (bootstrapMarker folder) >>= (`shouldBe` False)) >> k ()
+        creatingDatabase folder open $ \() ->
+          doesFileExist (bootstrapMarker folder) `shouldReturn` False
   describe "acceptDatabase" $ do
     -- a stand-in for systemd's socket of notifications, in the folder of
     -- a test; the action that the store runs once it has accepted its
@@ -359,7 +384,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
                 index = Nothing,
                 step = Nothing,
                 problem = Nothing,
-                rebuild = Just "A bootstrap started and did not end"
+                rebuild = Just "A database was being made and did not end"
               }
           health = preparingHealth web 2000000000 p
       health.ok `shouldBe` False
@@ -367,7 +392,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         `shouldBe` [("service", Passing), ("preparation", Failing)]
       [d | Check {detail = PreparationDetail d} <- health.checks] `shouldBe` [p]
       health.text `shouldSatisfy` T.isInfixOf "initial block download"
-      health.text `shouldSatisfy` T.isInfixOf "A bootstrap started and did not end"
+      health.text `shouldSatisfy` T.isInfixOf "A database was being made and did not end"
   where
     replacedWhy = replacedAs ("of version " <> T.pack (show (storeVersion - 1)))
     unknownWhy = "The database folder held files that this store did not write, and --replace-old-database is on"

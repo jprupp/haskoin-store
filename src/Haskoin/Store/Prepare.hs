@@ -147,6 +147,7 @@ module Haskoin.Store.Prepare
     bootstrapMarker,
     rebuildMarker,
     markBootstrap,
+    creatingDatabase,
     markRebuild,
     RebuildNeeded (..),
     clearMarked,
@@ -202,7 +203,7 @@ import Haskoin.Store.Node.Rpc
   )
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (isRegtest, nodeSynced)
-import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory, renamePath)
+import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeFile, removePathForcibly, renameDirectory, renamePath)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
@@ -398,16 +399,46 @@ markRebuild folder why = writeMarker (rebuildMarker folder) folder (why <> "\n")
 -- network: the first file of the database is written after this returns,
 -- so a power loss never leaves a database that no marker accounts for.
 markBootstrap :: FilePath -> IO ()
-markBootstrap folder = writeMarker (bootstrapMarker folder) folder "A bootstrap started and did not end"
+markBootstrap folder = writeMarker (bootstrapMarker folder) folder "A database was being made and did not end"
 
 -- | Write a file with this text, and sync it and the folder that holds it.
 writeMarker :: FilePath -> FilePath -> Text -> IO ()
 writeMarker marker folder text = do
   T.writeFile marker text
-  synced marker
-  synced folder
-  where
-    synced path = bracket (openFd path ReadOnly defaultFileFlags) closeFd fileSynchronise
+  syncedPath marker
+  syncedPath folder
+
+-- | Have the system write a file or a folder to the drive.
+syncedPath :: FilePath -> IO ()
+syncedPath path = bracket (openFd path ReadOnly defaultFileFlags) closeFd fileSynchronise
+
+-- | Whether the database folder of a network is not there or is empty: the
+-- store is about to create it.
+absentOrEmpty :: FilePath -> IO Bool
+absentOrEmpty dir =
+  doesDirectoryExist dir >>= \case
+    True -> null <$> listDirectory dir
+    False -> not <$> doesPathExist dir
+
+-- | Run the opening of the database folder of a network, which creates it
+-- if it is absent or empty. A kill during the creation would leave files
+-- and no manifest, which the next start refuses as unknown. So the marker
+-- is written first ('markBootstrap'), and removed, with the folder synced,
+-- once the open has returned and its manifest is on the drive, before
+-- anything is pushed: the action gets nothing to do with it. A folder that
+-- has files is never marked: a kill would then delete a good database. A
+-- failed open leaves the marker, since the folder held nothing.
+--
+-- The first argument is the folder of the network.
+creatingDatabase :: FilePath -> ((a -> IO b) -> IO b) -> (a -> IO b) -> IO b
+creatingDatabase folder open action = do
+  creating <- absentOrEmpty (folder </> "db")
+  when creating (markBootstrap folder)
+  open $ \r -> do
+    when creating $ do
+      removeFile (bootstrapMarker folder)
+      syncedPath folder
+    action r
 
 -- | The store stops to be built again at its next start: it wrote the
 -- marker ('markRebuild'), and says why. The program exits with
@@ -470,7 +501,7 @@ clearRebuild logger folder = do
 clearBootstrap :: Logger -> FilePath -> IO [Text]
 clearBootstrap logger folder = do
   let marker = bootstrapMarker folder
-      why = "A bootstrap started and did not end"
+      why = "A database was being made and did not end"
   there <- doesFileExist marker
   if not there
     then pure []
