@@ -41,11 +41,13 @@ module Haskoin.Store.Database.Reader
   )
 where
 
+import Control.Concurrent (getNumCapabilities)
 import Control.Exception (Exception (..), throw)
 import Data.IORef (IORef, newIORef)
 import Data.Word (Word32)
 import Haskoin (BlockHash, KnownChain, Net, Network)
 import Haskoin.Store.BlockFiles (BlockReader)
+import Haskoin.Store.Cores (Fan, newFan)
 import Haskoin.Store.Data (XPubSpec)
 import Haskoin.Store.Database.Chain (Chain)
 import Haskoin.Store.Database.Derived (Derived (..), DerivedCache, derivedIn, newDerivedCache, xpubGapInit)
@@ -95,7 +97,11 @@ data DatabaseReader (n :: Net) = DatabaseReader
     -- of an address leaves out: a row holds the entries of @2^spanBits@
     -- numbers, its span. 'productionSpanBits' wherever the store opens a
     -- folder; the tests set fewer, so that a few blocks cross spans
-    spanBits :: !Int
+    spanBits :: !Int,
+    -- | the threads that read lists for requests, on the cores that are
+    -- free: one count for all that read the folder, so that the lists of
+    -- many clients do not take more threads than there are cores
+    fan :: !Fan
   }
 
 -- | The span of a row of the history of an address in the folders that the
@@ -109,6 +115,7 @@ readerOf :: Network n -> Word32 -> Int -> Maybe DataMetrics -> Folder -> IO (Dat
 readerOf net gap spanBits metrics folder = do
   derived <- newDerivedCache
   relocate <- newIORef (\_ -> return Nothing)
+  fan <- newFan =<< getNumCapabilities
   return
     DatabaseReader
       { db = Live folder,
@@ -120,7 +127,8 @@ readerOf net gap spanBits metrics folder = do
         derived,
         blockFiles = Nothing,
         relocate,
-        spanBits
+        spanBits,
+        fan
       }
 
 -- | Open the folder in a directory, made if missing, and run an action
