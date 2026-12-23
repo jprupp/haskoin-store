@@ -285,6 +285,7 @@ import Haskoin.Store.BlockFiles
     fileName,
     fileNumbers,
     openNodeReader,
+    withListedFile,
     withNodeFile,
   )
 import Haskoin.Store.NodeFiles
@@ -1504,9 +1505,9 @@ gone floors kind numbers folder =
     present = IntSet.fromList numbers
 
 -- | The records of a file from an offset, up to another if one is given.
--- A file shorter than its floor fails. A walk that meets a record that
--- passes the end of the file, which the node may be writing, stops before
--- it.
+-- A file shorter than its floor fails, and one that went since the files
+-- were listed counts as empty. A walk that meets a record that passes the
+-- end of the file, which the node may be writing, stops before it.
 walkFile ::
   WatchFolder n ->
   Kind ->
@@ -1517,7 +1518,7 @@ walkFile ::
   Maybe Int ->
   Attempt WatchFailure [record]
 walkFile folder kind walk number from floor' upto = do
-  result <- readFolder . withNodeFile folder.blocks kind number $ \unbuffered -> do
+  result <- readFolder . withListedFile folder.blocks kind number $ \unbuffered -> do
     whole <- bufferedFile walkBuffer unbuffered
     size <- whole.size
     let file = maybe whole (`upTo` whole) upto
@@ -1525,9 +1526,13 @@ walkFile folder kind walk number from floor' upto = do
       then pure (Left size)
       else Right <$> walkUpTo (min from size) file
   case result of
-    Left size -> failWith (FileShrank (folder.blocks.path </> fileName kind number) size floor')
-    Right records -> pure records
+    Just (Right records) -> pure records
+    Just (Left size) -> shrank size
+    Nothing
+      | floor' > 0 -> shrank 0
+      | otherwise -> pure []
   where
+    shrank size = failWith (FileShrank (folder.blocks.path </> fileName kind number) size floor')
     walkUpTo start = recordsUpTo (walk folder.blocks.magic folder.blocks.key number start)
 
 -- | The bytes that a walk reads at once ('bufferedFile'): a megabyte, the

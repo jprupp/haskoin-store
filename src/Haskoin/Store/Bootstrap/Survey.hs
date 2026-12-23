@@ -10,7 +10,7 @@
 -- "Haskoin.Store.Bootstrap".
 --
 -- The folder is opened and read through "Haskoin.Store.BlockFiles", the
--- one reader of the node's files: a walk is its 'withNodeFile'. What
+-- one reader of the node's files: a walk is its 'withListedFile'. What
 -- is here is the bootstrap's own: the order of the walks, how many run
 -- at once, and the pairing of blocks with undo records. What the bytes
 -- mean is in the pure modules "Haskoin.Store.NodeFiles" and
@@ -44,8 +44,12 @@
 --
 -- A file that ends inside a record stops the survey (@Damaged@), and so
 -- do files without the first block of the network (@Unmapped@). A failure
--- of the system, such as a file that went between the listing and the
--- walk, throws an 'IOError'.
+-- of the system throws an 'IOError'.
+--
+-- A file that the node removed between the listing and the walk is as one
+-- that was not listed. No chain is shorter for it: 'chainTo', which the
+-- bootstrap asks for the chain up to a block of the node, refuses a chain
+-- that lacks a block or an undo record.
 module Haskoin.Store.Bootstrap.Survey
   ( -- * The survey of all the files
     Survey (..),
@@ -60,11 +64,13 @@ where
 
 import Control.Concurrent.Async (replicateConcurrently)
 import Control.DeepSeq (force)
-import Control.Exception (evaluate)
+import Control.Exception (evaluate, tryJust)
+import Control.Monad (guard)
 import Data.ByteString qualified as BS
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Store.Attempt (Attempt, attempt, io, mapFailure, orFail, runAttempt)
@@ -73,13 +79,14 @@ import Haskoin.Store.BlockFiles
     Kind (..),
     fileName,
     fileNumbers,
-    withNodeFile,
+    withListedFile,
   )
 import Haskoin.Store.NodeFiles hiding (readBlock, readUndo, unmask)
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
 import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import System.FilePath ((</>))
+import System.IO.Error (isDoesNotExistError)
 import Text.Printf (printf)
 
 -- | What the walk of all the files of a folder found.
@@ -150,7 +157,7 @@ unpackUndo packed = [UndoRecord (Place file offset size) count | (file, offset, 
 type FileWalk record = Word32 -> XorKey -> Int -> Int -> File IO -> IO (Either FileError (Walk record))
 
 -- | The records of every file of one kind, by the number of the file,
--- several files at once.
+-- several files at once, without a file that went since the listing.
 walkAll ::
   Int ->
   BlockReader n ->
@@ -161,30 +168,36 @@ walkAll ::
 walkAll readers folder kind walk pack = do
   numbers <- io (fileNumbers folder kind)
   walks <- mapFailure Damaged . attempt $ sequence <$> pooled readers numbers packed
-  pure (Map.fromList (zip numbers walks))
+  pure (Map.fromList (catMaybes walks))
   where
     -- Packed now, in the thread of the walk: the list of the records of a
     -- file must not outlive it
     packed number =
       walkFile folder kind walk number >>= \case
-        Left failure -> pure (Left failure)
-        Right found -> do
-          Right <$> evaluate (pack found.records)
+        Nothing -> pure (Right Nothing)
+        Just (Left failure) -> pure (Left failure)
+        Just (Right found) -> do
+          records <- evaluate (pack found.records)
+          pure (Right (Just (number, records)))
 
--- | The records of one file of the folder.
-walkFile :: BlockReader n -> Kind -> FileWalk record -> Int -> IO (Either FileError (Walk record))
-walkFile folder kind walk number = withNodeFile folder kind number (walk folder.magic folder.key number 0)
+-- | The records of one file of a listing, or 'Nothing' if it went since.
+walkFile :: BlockReader n -> Kind -> FileWalk record -> Int -> IO (Maybe (Either FileError (Walk record)))
+walkFile folder kind walk number = withListedFile folder kind number (walk folder.magic folder.key number 0)
 
 -- | Pairs the blocks of a block file with these records of its undo file
--- by the checksums, which reads the undo file whole.
+-- by the checksums, which reads the undo file whole. A file that went
+-- since its walk pairs nothing.
 pairWhole :: BlockReader n -> [LinkedBlock] -> Int -> [UndoRecord] -> IO Pairing
-pairWhole folder blocks number records = do
-  bytes <- unmask folder.key 0 <$> BS.readFile (folder.path </> fileName UndoFile number)
-  let stored record = BS.take (record.place.size + checksumSize) (BS.drop record.place.offset bytes)
-      pairing = pairByChecksum blocks [(record, stored record) | record <- records]
-  -- Evaluated now: a pairing left for later would keep the bytes of the
-  -- whole file in memory
-  evaluate (force pairing)
+pairWhole folder blocks number records =
+  tryJust (guard . isDoesNotExistError) (BS.readFile (folder.path </> fileName UndoFile number)) >>= \case
+    Left () -> pure mempty
+    Right masked -> do
+      let bytes = unmask folder.key 0 masked
+          stored record = BS.take (record.place.size + checksumSize) (BS.drop record.place.offset bytes)
+          pairing = pairByChecksum blocks [(record, stored record) | record <- records]
+      -- Evaluated now: a pairing left for later would keep the bytes of the
+      -- whole file in memory
+      evaluate (force pairing)
 
 -- | Runs an action on each item, at most so many at once, and gives the
 -- results in the order of the items. The survey walks files this way.

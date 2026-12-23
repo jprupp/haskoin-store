@@ -17,7 +17,7 @@ import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.Node.Locate
 import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
-import System.Directory (createDirectory, createDirectoryIfMissing, removeFile, renameFile)
+import System.Directory (createDirectory, createDirectoryIfMissing, createFileLink, removeFile, renameFile)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import Test.Hspec
@@ -114,6 +114,15 @@ probeSpec = describe "probeFolder and locateFiles" $ do
   it "refuse a folder without a first block file" $
     withDataDir $ \dir best -> do
       removeFile (blocksIn dir </> "blk00000.dat")
+      probeFolder btcRegTest best (candidateIn dir) `shouldReturn` NotTheNode (blocksIn dir) NoFirstFile
+  it "pass over a file that the node removed since the folder was listed" $
+    withDataDir $ \dir best -> do
+      -- a link to nothing is listed, and is not there when it is opened
+      createFileLink "removed" (blocksIn dir </> "blk00005.dat")
+      probeFolder btcRegTest best (candidateIn dir)
+        `shouldReturn` Usable SharedFolder {blocks = blocksIn dir, index = blocksIn dir </> "index"}
+      removeFile (blocksIn dir </> "blk00000.dat")
+      createFileLink "removed" (blocksIn dir </> "blk00000.dat")
       probeFolder btcRegTest best (candidateIn dir) `shouldReturn` NotTheNode (blocksIn dir) NoFirstFile
   it "refuse a folder without a block index" $
     withDataDir $ \dir best -> do

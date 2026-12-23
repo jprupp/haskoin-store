@@ -101,7 +101,7 @@ import Haskoin.Store.BlockFiles
     Kind (..),
     fileNumbers,
     openNodeReader,
-    withNodeFile,
+    withListedFile,
   )
 import Haskoin.Store.Node.Watch (readIndexStamp)
 import Haskoin.Store.NodeFiles
@@ -298,15 +298,16 @@ probeFolder network best candidate =
     firstOf folder numbers
       | 0 `notElem` numbers = pure (Left NoFirstFile)
       | otherwise =
-          either (Left . NoGenesis) Right
-            <$> withNodeFile folder BlockFile 0 (checkFirstRecord folder.magic folder.key genesis)
+          maybe (Left NoFirstFile) (either (Left . NoGenesis) Right)
+            <$> withListedFile folder BlockFile 0 (checkFirstRecord folder.magic folder.key genesis)
     genesis = headerHash network.genesisHeader
     -- a record that the node is writing at the end of its last file ends
-    -- the walk, and the blocks before it count
+    -- the walk, and the blocks before it count; a file that the node
+    -- removed since the listing holds none
     holdsBlock _ [] = pure False
     holdsBlock folder (number : rest) = do
-      records <- withNodeFile folder BlockFile number (recordsUpTo (blockRecords folder.magic folder.key number 0))
-      if any (\r -> headerHash r.header == best) records then pure True else holdsBlock folder rest
+      records <- withListedFile folder BlockFile number (recordsUpTo (blockRecords folder.magic folder.key number 0))
+      if any (any (\r -> headerHash r.header == best)) records then pure True else holdsBlock folder rest
     indexOf tried = go tried
       where
         go [] = pure (NotTheNode candidate.blocks (NoIndex tried))

@@ -139,6 +139,9 @@ The reads of a record:
 
 - `readBlockBytes` reads the block at a place, unmasked, or nothing if
   the file does not hold all of it. It checks no hash: the caller does.
+- A file that is not there, since the node pruned it or indexed its files
+  again, reads as one that does not hold the record. So the reader looks
+  for the block's new place, as for any record that is not at its place.
 - `readUndoData` reads the undo record at a place, and checks its
   checksum against the hash of the parent of its block. It says why it
   refuses: the file ends inside the record, or the checksum differs.
@@ -148,10 +151,10 @@ The reads of a record:
 - Before each read, the reader looks at the size of the file. A place
   that a damaged index names could be gigabytes long, and the memory
   taken for it would stop the program; such a place gives nothing.
-- A failure of the system, such as a file that is not there, throws an
-  error, as any other. A file that the node removed while the reader
-  keeps it open is read as it was: every caller checks what it reads (the
-  hash of a block, the checksum of an undo record).
+- Any other failure of the system, such as a file that may not be read or
+  too many open files, throws an error. A file that the node removed while
+  the reader keeps it open is read as it was: every caller checks what it
+  reads (the hash of a block, the checksum of an undo record).
 - A raw block (`getRawBlock` of `Haskoin.Store.Database.BlockIndex`,
   for `/block/:hash/raw` and the other raw blocks) is one read at the
   block's place, and leaves the reader only if its header hashes to the
