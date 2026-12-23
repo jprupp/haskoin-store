@@ -863,13 +863,13 @@ spec = do
       keeperPut conn keys 4 (pays 1 "living") `shouldReturn` True
       keeperPut conn keys 4 (pays 2 "dying") `shouldReturn` True
       -- a request pins the version at its first read
-      pinned <- newPin (block 1)
-      void (sumsAt pinned)
+      early <- newPin (block 1)
+      void (sumsAt early)
       keeperPut conn keys 4 (pays 3 "late") `shouldReturn` True
       -- the request pinned before the put of the third does not see it,
       -- nor the address that nothing was put for
-      pinnedSums <- sumsAt pinned
-      summary pinnedSums `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
+      earlySums <- sumsAt early
+      summary earlySums `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
       -- a request of now sees the three
       now <- newPin (block 1) >>= sumsAt
       summary now `shouldBe` [(0, True, 1), (1, True, 1), (2, True, 1)]

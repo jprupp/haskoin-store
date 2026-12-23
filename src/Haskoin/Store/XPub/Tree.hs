@@ -118,7 +118,6 @@ module Haskoin.Store.XPub.Tree
     Stored (..),
     treePut,
     treeAddresses,
-    poolMembers,
     pagesRead,
 
     -- * In memory
@@ -130,7 +129,7 @@ module Haskoin.Store.XPub.Tree
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
-import Control.Monad (forM, replicateM, unless, when)
+import Control.Monad (replicateM, unless, when)
 import Data.Bits (setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -173,6 +172,8 @@ import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Counter (Counter, addCounter, newCounter, readCounter)
 import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..))
+import Haskoin.Store.Fleet.Pool.Layout (poolLua)
+import Haskoin.Store.Fleet.Redis (Pin (..), pinned)
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -1121,7 +1122,7 @@ treeKey :: ByteString -> ByteString -> ByteString
 treeKey prefix i = treeBase prefix <> i
 
 treeScript :: Script
-treeScript = script $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/tree.lua" >>= embedFile)
+treeScript = script (poolLua <> $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/tree.lua" >>= embedFile))
 {-# NOINLINE treeScript #-}
 
 -- | What read one gives of a key at the block of a request, from the
@@ -1175,35 +1176,44 @@ writtenOf bytes
           (h, block) = B.splitAt 4 one
        in Written {height = B.foldl' (\n b -> n * 256 + fromIntegral b) 0 h, block} : writtenOf rest
 
--- | Read one: for each key, by its id, what the cache has at a block
--- as a t'Found', with the pages that a t'Want' asks for, and if @touch@, the
--- test of the pool and the loose addresses of the request. One call.
+-- | Read one: for each key, by its id, what the cache has at the block of
+-- the state of a request as a t'Found', with the pages that a t'Want' asks
+-- for, and if @touch@, the test of the pool and the loose addresses of the
+-- request. One call.
+--
+-- The test of the pool is a read of the pool at the version of that state
+-- ('pinned'): the set of its addresses holds every one that has a posting
+-- at the version as long as the version can be read. It takes the version
+-- if no read has, and throws v'Haskoin.Store.Fleet.Redis.TipMoved' if it
+-- cannot be read any more.
 treeWallet ::
   (KnownNetwork n) =>
   Connection ->
   -- | the prefix of the fleet
   ByteString ->
-  -- | the block, 32 bytes
-  ByteString ->
+  Pin ->
   Want ->
   Bool ->
   [ByteString] ->
   [Address n] ->
   IO [Either String (Found n)]
 treeWallet _ _ _ _ _ [] _ = return []
-treeWallet conn prefix block want touch ids loose = do
-  reply <-
-    R.runRedis conn (evalScript treeScript [] args) >>= redisError "wallet"
-  case reply of
-    MultiBulk (Just ks) | length ks == length ids -> do
-      let found = map key ks
-          pages = sum [length k.pages | Right Found {keyRead = Just k} <- found]
-      addCounter pagesCounter (fromIntegral pages)
-      return found
-    other -> fail ("Redis, wallet: an answer of another shape: " <> show other)
+treeWallet conn prefix pin want touch ids loose = do
+  ks <- if touch then pinned pin call else snd <$> call [pin.tip, "", ""]
+  unless (length ks == length ids) $
+    fail ("Redis, wallet: " <> show (length ks) <> " answers for " <> show (length ids) <> " keys")
+  let found = map key ks
+      pages = sum [length k.pages | Right Found {keyRead = Just k} <- found]
+  addCounter pagesCounter (fromIntegral pages)
+  return found
   where
-    args =
-      ["wallet", treeBase prefix, prefix <> "pool:addrs", block]
+    call state =
+      R.runRedis conn (evalScript treeScript [] (args state)) >>= redisError "wallet" >>= \case
+        MultiBulk (Just (st : ks)) | Just now <- bulks st -> return (now, ks)
+        other -> fail ("Redis, wallet: an answer of another shape: " <> show other)
+    args state =
+      ["wallet", treeBase prefix, prefix]
+        <> state
         <> ( case want of
                Newest p start -> ["n", num p, maybe "" num start, ""]
                Below p start b -> ["n", num p, maybe "" num start, num b]
@@ -1372,17 +1382,6 @@ treeAddresses conn prefix i =
   R.runRedis conn (R.hmget (treeKey prefix i) ("a0" :| ["a1"])) >>= redisError "addresses" >>= \case
     [a, b] -> return (fromMaybe B.empty a, fromMaybe B.empty b)
     other -> fail ("Redis answered a read of two fields with " <> show (length other))
-
--- | Of some addresses, those that the pool's set of addresses has, many
--- at a time: the test of read one, for a tree made in memory.
-poolMembers :: (KnownNetwork n) => Connection -> ByteString -> [Address n] -> IO (HashSet.HashSet (Address n))
-poolMembers conn prefix as = fmap (HashSet.fromList . concat) . forM (chunks4000 as) $ \cs -> do
-  reply <- R.runRedis conn (R.sendRequest ("SMISMEMBER" : (prefix <> "pool:addrs") : map encode cs))
-  ns <- redisError "SMISMEMBER" reply :: IO [Integer]
-  return [a | (a, 1) <- zip cs ns]
-  where
-    chunks4000 [] = []
-    chunks4000 xs = let (a, b) = splitAt 4000 xs in a : chunks4000 b
 
 -------------------------------------------------------------------------------
 -- In memory

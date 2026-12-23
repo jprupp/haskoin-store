@@ -165,19 +165,26 @@ than the mark:
 - `viewedPool` lays the sets of that same value of the view over the reads of `redisPool`, and answers from them
   what they can, with no read of Redis. The sets are used only with the pin that comes from the same value: a pin
   taken from Redis may be newer than the sets.
-  - `summaries`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose hash is not
-    in `addrs`: no postings;
+  - `summaries`, `postings`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose
+    hash is not in `addrs`: no postings;
   - `bodies`, for an id in neither `txs` nor `spent`: not in the pool, and no output spent there;
   - `spenders`, for an output whose id is not in `spent`: not spent.
 
   The other reads (categories, pages of the mempool, prefixes of ids), and the rest of a mixed list, go to Redis at
   the pinned version.
 
+  `postings` is what the read of a wallet asks of the pool for all its addresses at once
+  ([xpub-indexing.md](../xpub-indexing.md), "The two reads of Redis"). So a request for the transactions or the
+  unspent outputs of addresses that the pool does not touch makes no call to Redis. A request for a key still makes
+  one call, for its trees and for which of its addresses the pool touches.
+
 Otherwise, the request takes its state from Redis, and its pin raises the mark.
 
-A replay after a move (`TipMoved`) always goes to Redis. A pin taken from a view whose version fell below the floor,
-because the tip moved three times or the pool was emptied within *W*, gets `gone`. The replay must not take the same
-view again, or it would spend its three tries at once.
+A replay after a move (`TipMoved`) always goes to Redis. The version of a pin taken from a view may fall below the
+floor, because the tip moved three times or the pool was emptied since the view was read. Every read of the pool in
+Redis checks the pin, the test of the addresses of a key too, and then gets `gone`. What the view itself answers is
+right for its version whatever the floor is, so a request that needs nothing else ends without asking. The replay
+must not take the same view again, or it would spend its three tries at once.
 
 `/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis.
 
@@ -258,8 +265,12 @@ goes on from it. A change of keeper wipes nothing.
 Nothing else writes the members of the three keys: only `writes`, for transactions new to the pool, in batches that
 publish. The Lua scripts write only `pool:memo`.
 
-The extended keys read `pool:addrs` without a version (`Haskoin.Store.XPub.Tree`). With a view, that read may be
-up to *W* after the version of the pin, as it may already be after a slow request. It is a superset there too.
+The extended keys ask `pool:addrs` in Redis which of their addresses the pool touches (`wallet` of `tree.lua`, or
+`touched` of `read.lua` for a tree made in memory), later than the version of the pin. That key has no versions, and
+the clean-up takes addresses from it. It holds every address with a posting at the version of the pin only while that
+version is at or above the floor. So the script checks the pin in the same step, as every read of the pool does
+(`pool.pin`), and a request below the floor gets `gone` rather than an answer without the payment. An address that
+came after the version of the pin may be there too: the postings, read at that version, show nothing for it.
 
 ### Startup
 
@@ -284,5 +295,12 @@ the log has a warning each time that the listener loses the news.
 
 - `Haskoin.Store.Fleet.PoolViewSpec`: the entries of the news, read back and applied to a view; gaps and other
   words; the freshness and the mark.
-- `Haskoin.Store.Fleet.CacheSpec`: a request that takes the view gives the same answer as one that reads Redis, as
-  the pool changes.
+- `Haskoin.Store.Fleet.CacheSpec`:
+  - a request that takes the view gives the same answer as one that reads Redis, as the pool changes;
+  - the calls to Redis of a request for the lists of addresses, with a view and without one, for addresses in the
+    pool and not in it;
+  - a request that took a view gives the same answer after a payment enters the pool and after the tip moves;
+  - a request that took a view finds the payment of a key in the pool until the floor passes its version, and is then
+    answered again, with a tree from the cache and with one made in memory.
+- `Haskoin.Store.XPub.TreeSpec`: the test of the addresses of a key checks the version of the request, and takes one
+  if it has none.
