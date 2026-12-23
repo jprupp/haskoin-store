@@ -64,6 +64,48 @@
 -- genesis block paid an address would stop the bootstrap at once, rather
 -- than give a database that differs from the import's.
 --
+-- = The memory of the build of a sediment folder
+--
+-- Every phase plans within a budget @M@: the memory that the machine
+-- gives, and at most 1 GiB and 320 MiB for each processor
+-- ('folderMemory'). With @P@ processors, @B@ bytes of bits of the unspent
+-- outputs (an eighth of a byte for each output of the chain), and 1 MiB
+-- = 2^20 bytes, the phases hold:
+--
+-- * The scan: 256 MiB, 56 bytes for each block, and the files in memory
+--   with the buffers of each scan
+--   ("Haskoin.Store.Settled.Build.ScanPlan"): up to @M@.
+-- * The join: @B@, 16 bytes for each block, and the ranges sorted at once
+--   ("Haskoin.Store.Settled.Build.SpendersPlan"): up to @M@.
+-- * The index of the ids: 3 × 64 MiB.
+-- * The addresses: the tasks share @M \/ 2@, and are @P@ at most. One
+--   takes its bucket of 68 bytes for each output, 48 bytes more for each,
+--   and 16 MiB: 71 MiB for a bucket of 32 MiB. A larger bucket, of
+--   an address with millions of outputs, waits for its room; one that
+--   needs more than @M \/ 2@ runs alone, above the plan.
+-- * The sort of the records of a run: twice a bucket of
+--   @min (M \/ 8) (256 MiB)@.
+-- * The coins: @B@, and 192 MiB for each task, up to @M@ in all; then
+--   64 MiB for each task, up to @M \/ 2@.
+--
+-- So the peak is that of the scan and the join: at most
+-- @min M (1 GiB + P × 320 MiB)@. For Bitcoin, estimated at 1.4 billion
+-- transactions, 3.5 billion outputs (@B@ = 440 MB) and 2.5 billion
+-- history rows, on 24 processors:
+--
+-- +-----------------+-------------+-----------+--------+--------+
+-- | allowed         | scan, join  | addresses | sort   | coins  |
+-- +=================+=============+===========+========+========+
+-- | 4 GB            | 4.0 GB      | 1.8 GB    | 0.5 GB | 3.9 GB |
+-- +-----------------+-------------+-----------+--------+--------+
+-- | 8 GB            | 8.0 GB      | 1.8 GB    | 0.5 GB | 5.3 GB |
+-- +-----------------+-------------+-----------+--------+--------+
+-- | 16 GB           | 9.1 GB      | 1.8 GB    | 0.5 GB | 5.3 GB |
+-- +-----------------+-------------+-----------+--------+--------+
+--
+-- The tokens of Bitcoin Cash are the exception: they are in memory whole
+-- ("Haskoin.Store.Bootstrap.Tokens").
+--
 -- = What it assumes
 --
 -- The node keeps running. The blocks up to the end are on the drive once
@@ -90,6 +132,9 @@ module Haskoin.Store.Bootstrap
     Folder (..),
     bootstrapFolder,
     buildFolder,
+
+    -- * Memory
+    folderMemory,
   )
 where
 
@@ -132,32 +177,37 @@ import Haskoin.Store.Bootstrap.Coins
     bucketsFor,
     coinRecordsOf,
     coinTables,
+    coinTaskBytes,
+    extractAtOnce,
     extractCoins,
     isBip30Unspendable,
     loadAtOnce,
   )
+import Haskoin.Store.Bootstrap.KeyBuckets (drainKeyBuckets, keyBucketsFor, newKeyBuckets)
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows
-  ( addressRecordsOf,
+  ( addressBucketsFor,
+    addressRecordsOf,
     addressTablesOf,
-    drainKeyBuckets,
-    newKeyBuckets,
-    putKeyed,
+    bytesPerFunding,
     spreadFile,
     txTables,
   )
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
-import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, familyTable, spenderTable)
+import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, addressRecordSize, familyTable, spenderTable)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps, tokenRecords)
 import Haskoin.Store.Data (BlockRef (..))
+import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Database.Rocks.BlockIndex (leftForGoodOps, settleBlockMode)
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Database.Rocks.TxSlots (slotsFile)
 import Haskoin.Store.Database.Rocks.Version (checkVersion, currentVersion)
 import Haskoin.Store.Database.Schema
-  ( addressesName,
+  ( addressesKeySize,
+    addressesName,
     blockModeTag,
     blocksName,
+    coinsKeySize,
     coinsName,
     idsName,
     leftForGoodTag,
@@ -195,14 +245,14 @@ import Haskoin.Store.Settled.Build.ScanFiles
     fundingsFile,
     txsFile,
   )
-import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
+import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..), reservedFiles)
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, spendersFile, unspentFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
-import Sediment.Build (Finish (..), abandon, addIndex, addRun, commit, create, pathOf, seedOf)
+import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
 import Sediment.Seeded (keyed128)
-import System.Directory (createDirectoryIfMissing, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, getFileSize, removeFile, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode, WriteMode), hClose, hFileSize, openBinaryFile, withBinaryFile)
 import System.Posix.IO (OpenMode (ReadOnly))
@@ -564,11 +614,33 @@ bootstrapFolder keep s tell = do
         cached = s.cached,
         spanBits = productionSpanBits,
         processors = machine.processors,
-        memory = machine.memory,
+        memory = folderMemory machine,
         checkCoins = \h at ours -> (>>= agreesWithNode h ours) <$> nodeCoinsOf s.rpc at,
         tell
       }
     <* giveBackFreeMemory
+
+-- | The memory, in bytes, that the build of a sediment folder plans with:
+-- what the machine gives it, and no more than 1 GiB and 320 MiB for each
+-- processor. With that each processor still scans a file, and some files
+-- are read ahead; more would only hold more files that wait and larger
+-- buffers ("Haskoin.Store.Settled.Build.ScanPlan"). On 24 processors it is 8.5 GiB.
+folderMemory :: Machine -> Int
+folderMemory machine = min machine.memory (1024 * mebibyte + 320 * mebibyte * machine.processors)
+
+-- | The records of an index that are sorted in memory at once, in bytes.
+-- The library takes about three times that.
+indexPart :: Int
+indexPart = 64 * mebibyte
+
+-- | The bytes that a bucket of the records of a run may have: an eighth
+-- of the memory, and 256 MiB at most. One is in memory at a time, and
+-- takes less than twice that.
+runBucketBytes :: Int -> Int
+runBucketBytes memory = max mebibyte (min (256 * mebibyte) (memory `div` 8))
+
+mebibyte :: Int
+mebibyte = 1024 * 1024
 
 -- | Builds a sediment folder ("Haskoin.Store.Database.Schema") as the
 -- steps of the blocks up to the end leave it, folded: the arrays of the
@@ -585,10 +657,12 @@ buildFolder f b = bracket open closeBlockReader (folderWith f b)
 -- | The work of 'buildFolder', once the node's folder is open.
 folderWith :: forall n. (KnownNetwork n) => Folder -> Build n -> BlockReader n -> IO Bootstrapped
 folderWith f b node = do
-  Front {atOnce, keyBuckets, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
+  Front {atOnce, cores, memory, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
   let txCount = fromIntegral marker.transactions :: Word64
       outputCount = fromIntegral marker.outputs :: Word64
       cashTokens = b.net.chain == BitcoinCash
+  -- Refused before anything is written: the last number is the largest
+  either failed (const (pure ())) (txNumber32 (txCount - 1))
   createDirectoryIfMissing True b.dbDir
   builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
   flip onException (abandon builder) $ do
@@ -606,26 +680,37 @@ folderWith f b node = do
       chain
       firstOutputs
       (map (factsFile folders) (fileNumbers chain))
-    addIndex builder txidsName [txidsPath]
+    addIndexWith indexPart builder txidsName [txidsPath]
+    removeFile txidsPath
     b.tell "writing the spender of each output"
     spenderSlots (spendersFile folders) (pathOf builder spendersName) outputCount
     b.tell "writing the history and the balance of each address"
-    addressBuckets <- spreadAddresses b atOnce keyBuckets chain firstOutputs firstTxs
-    fees <- B.readFile (feesFile folders)
-    addresses <- newKeyBuckets tables "address-records"
-    addressRecordsOf atOnce keyed fees firstTxs b.spanBits addresses addressBuckets
+    fundings <- sum <$> mapM (fmap fromIntegral . getFileSize . fundingsFile folders) (fileNumbers chain)
+    machine <- readMachine cores (Just memory)
+    let addressBucketCount = addressBucketsFor (machine.openFiles - reservedFiles cores) fundings
+        limit = runBucketBytes memory
+    addressBuckets <- spreadAddresses b atOnce addressBucketCount chain firstOutputs firstTxs
+    addresses <-
+      newKeyBuckets tables "address-records" addressesKeySize $
+        keyBucketsFor limit (bytesPerFunding * (fundings `div` addressRecordSize))
+    addressRecordsOf cores (memory `div` 2) keyed (feesFile folders) firstTxs b.spanBits addresses addressBuckets
     _ <- intoRun builder addressesName (drainKeyBuckets addresses)
     b.tell "reading the coins"
-    bits <- B.readFile (unspentFile folders)
-    let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
-    found <- extractCoins atOnce node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
+    (buckets, found) <- do
+      bits <- B.readFile (unspentFile folders)
+      let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
+          tasks = extractAtOnce cores memory (B.length bits)
+      (,) buckets <$> extractCoins tasks node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
     b.tell "writing the coins"
-    coinRecords <- newKeyBuckets tables "coin-records"
-    coins <- coinRecordsOf atOnce b.net keyed firstTxs b.buildDir buckets (putKeyed coinRecords)
+    -- a record of the run is never larger than that of its coin
+    coinRecords <- newKeyBuckets tables "coin-records" coinsKeySize (keyBucketsFor limit (fromIntegral found.written))
+    let coinTasks = max 1 (min cores (memory `div` 2 `div` coinTaskBytes))
+    coins <- coinRecordsOf coinTasks b.net keyed firstTxs b.buildDir buckets coinRecords
     unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
     _ <- intoRun builder coinsName (drainKeyBuckets coinRecords)
     when cashTokens $ do
       b.tell "writing the tokens"
+      bits <- B.readFile (unspentFile folders)
       tokens <- chainTokens atOnce node blocks top bits
       records <- either failed pure (tokenRecords keyed firstTxs tokens)
       _ <- intoRun builder tokensName (\put -> mapM_ (uncurry put) records >> pure (length records))
