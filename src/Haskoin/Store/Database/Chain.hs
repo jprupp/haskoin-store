@@ -34,6 +34,8 @@ module Haskoin.Store.Database.Chain
 
     -- * Blocks
     count,
+    recordAt,
+    txRecordsAt,
     getBestBlock,
     getBlocksAtHeight,
     getBlockHead,
@@ -68,6 +70,7 @@ module Haskoin.Store.Database.Chain
     getTxIdsIn,
     checkSlots,
     getChainSpender,
+    outputSource,
     chainSpendersOf,
     withChainSpenders,
 
@@ -839,6 +842,13 @@ checkSlots c = return $ case Blocks.newest c.blocks of
           (name, held) : _ ->
             Left ("The array " <> show name <> " holds " <> show held <> " records, and the best block names transactions up to " <> show needed)
 
+-- | The records in @txs@ of some transactions in a row, from a number:
+-- where each is in its block and its undo record.
+txRecordsAt :: Chain n -> Word64 -> Int -> IO [TxRecord]
+txRecordsAt c n k = do
+  bytes <- c.view.element txsName n k
+  orFail "txs" (mapM decodeTxRecord (records txRecordSize bytes))
+
 -- | The output number of the first output of the transaction of a
 -- number, in its block, and how many outputs it has: from its record in
 -- @txs@ and the next one, or the block's count for its last.
@@ -876,6 +886,29 @@ getChainSpender c p =
     head' = \case
       [h] -> h
       _ -> error "One id read for one number"
+
+-- | Where an output of the main chain is, if it is there and no block
+-- spends it: the number of its transaction and its output number, which
+-- is its slot in @spenders@. What the step of a block needs of each output
+-- that it spends ("Haskoin.Store.Database.Step"). Of two transactions with
+-- one id, the later one (@txNumberOf@).
+outputSource :: Chain n -> OutPoint -> IO (Maybe (Word64, Word64))
+outputSource c p =
+  txNumberOf c p.hash >>= \case
+    Nothing -> return Nothing
+    Just n ->
+      refOf c n >>= \case
+        BlockRef {height}
+          | Just r <- recordAt c height -> do
+              (o, k) <- outputsOf c r n
+              let out = o + fromIntegral p.index
+              if p.index >= k
+                then return Nothing
+                else
+                  c.view.slot spendersName out 1 >>= \case
+                    [Nothing] -> return (Just (n, out))
+                    _ -> return Nothing
+        _ -> throwIO (NumberUnknown n)
 
 -- | Records of transactions, with the inputs of blocks that spend their
 -- outputs added to whatever spenders the records have already

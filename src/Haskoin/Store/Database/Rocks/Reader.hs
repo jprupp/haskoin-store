@@ -76,10 +76,7 @@ where
 
 import Control.Exception (bracket)
 import Control.Monad (forM)
-import Data.HashMap.Strict (HashMap)
-import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
-import Data.Maybe (fromMaybe)
+import Data.IORef (IORef, newIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
@@ -87,8 +84,8 @@ import Database.RocksDB hiding (withDB)
 import GHC.Conc (getNumProcessors)
 import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader)
-import Haskoin.Store.Common
 import Haskoin.Store.Data
+import Haskoin.Store.Database.Derived (Derived (..), DerivedCache, derivedIn, newDerivedCache, xpubGapInit)
 import Haskoin.Store.Database.Metrics (DataMetrics)
 import Haskoin.Store.Database.Rocks.BlockTable (BlockTable)
 import Haskoin.Store.Database.Rocks.Merge (balanceOperator, historyOperator, tokenOperator)
@@ -155,46 +152,9 @@ data DatabaseReader (n :: Net) = DatabaseReader
     slots :: !TxSlots
   }
 
--- | Addresses of an xpub, external then change, in order of index. Each
--- list is infinite and lazy: it is derived as far as queries have needed,
--- and shared by later queries of the same xpub. Deriving an address costs
--- an elliptic curve operation and two hashes, which made up most of the
--- time of an xpub query.
-data Derived (n :: Net) = Derived ![(Word32, Address n)] ![(Word32, Address n)]
-
--- | Recently used xpubs and their addresses. When the newer generation is
--- full it becomes the older one, so the cache holds at most twice
--- @derivedCacheSize@ (512) xpubs, and an xpub stays while it is in use.
-data DerivedCache (n :: Net) = DerivedCache
-  { newer :: !(HashMap XPubSpec (Derived n)),
-    older :: !(HashMap XPubSpec (Derived n))
-  }
-
--- | Number of xpubs in each generation of the cache of derived addresses.
-derivedCacheSize :: Int
-derivedCacheSize = 512
-
 -- | Addresses of an xpub, from the cache or a new lazy derivation.
 derivedAddrs :: (KnownChain n) => DatabaseReader n -> XPubSpec -> IO (Derived n)
-derivedAddrs r xpub = do
-  let ref = r.derived
-      -- none for a key that cannot derive its addresses, which the
-      -- requests refuse first ('xPubDerivable')
-      fresh =
-        let addrs m =
-              maybe [] (\c -> deriveAddresses (deriveFunction r.net xpub.deriv) c 0) $
-                childKey xpub.key m
-         in Derived (addrs 0) (addrs 1)
-  atomicModifyIORef' ref $ \c ->
-    case HashMap.lookup xpub c.newer of
-      Just d -> (c, d)
-      Nothing ->
-        let d = fromMaybe fresh (HashMap.lookup xpub c.older)
-            c'
-              | HashMap.size c.newer >= derivedCacheSize =
-                  DerivedCache {newer = HashMap.singleton xpub d, older = c.newer}
-              | otherwise = c {newer = HashMap.insert xpub d c.newer}
-         in (c', d)
+derivedAddrs r = derivedIn r.net r.derived
 
 -- | Open the database and run an action with it. Creates the database and
 -- its column families if missing ('layeredFamilyConfig').
@@ -250,7 +210,7 @@ withReader ::
 withReader families check net gap dir blockCache stats m = do
   jobs <- defaultBackgroundJobs <$> getNumProcessors
   withDBCF dir (cfg jobs) (families False) $ \db -> bracket (openTxSlots (slotsFile dir)) closeTxSlots $ \slots -> do
-    derived <- newIORef (DerivedCache HashMap.empty HashMap.empty)
+    derived <- newDerivedCache
     relocate <- newIORef (\_ -> return Nothing)
     let bdb =
           DatabaseReader
@@ -306,12 +266,6 @@ writeBufferBytes = 256 * 1024 * 1024
 -- be deleted.
 maxWalBytes :: Int
 maxWalBytes = 1024 * 1024 * 1024
-
--- | The addresses of each chain of an xpub looked at when it has no
--- transactions, 20: an xpub with none used among them counts as unused
--- (docs\/architecture.md, Extended public keys).
-xpubGapInit :: Word32
-xpubGapInit = 20
 
 -- | The state of the database, for @\/dbstats@, as a t'DbStats': its
 -- memory, its size on disk, the work that it waits for, and its limit of

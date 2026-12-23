@@ -60,8 +60,13 @@ import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Database.BlockIndex qualified as NI
+import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
+import Haskoin.Store.Database.Folder (Held (..), queuedTag, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Logic qualified as L
+import Haskoin.Store.Database.Reader qualified as NR
 import Haskoin.Store.Database.Records
   ( BlockRecord (..),
     TokensKey (..),
@@ -84,6 +89,8 @@ import Haskoin.Store.Database.Records
     tokensKey,
     txidKey,
   )
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.BlockIndex qualified as RI
 import Haskoin.Store.Database.Rocks.Bodies (chainTxData)
 import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Rocks.Reader
@@ -101,9 +108,11 @@ import Haskoin.Store.Database.Rocks.Reader
 import Haskoin.Store.Database.Schema
   ( Name,
     addressesName,
+    blockModeTag,
     blocksName,
     coinsName,
     idsName,
+    leftForGoodTag,
     spendersName,
     tokensName,
     txidsName,
@@ -131,6 +140,12 @@ spec = describe "The reads of a view of the sediment folder" $ do
       ioProperty (sameReads bchRegTest blocks)
   it "give the tokens of a category as the RocksDB database does" $
     sameReads bchRegTest ceilingChain >>= quickCheck'
+  it "give what the RocksDB database gives after the import into a folder, with a block taken back and imported again, on chains of Bitcoin" $
+    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+      ioProperty (folderReads btcRegTest blocks)
+  it "give what the RocksDB database gives after the import into a folder, with a block taken back and imported again, on chains of Bitcoin Cash" $
+    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+      ioProperty (folderReads bchRegTest blocks)
   it "give a block taken back with its transactions, beside the main chain" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
       ioProperty (leftReads btcRegTest blocks)
@@ -238,6 +253,81 @@ withViewOf net txss f =
       let blockTxs = (case genesisBlock @n of Block _ txs -> txs) : txss
       (view, made) <- viewOf db blockTxs
       f db view made
+
+-- | The blocks of a chain imported into a sediment folder through the
+-- import ("Haskoin.Store.Database.Logic"), at the places and with the undo
+-- records of the node's files that the RocksDB import wrote: the reads of
+-- the newest view give what the RocksDB database gives. The best block is
+-- taken back and imported again first: taken back, the parent is the best
+-- block and the block is one taken back at its height; imported again, it
+-- is of the main chain.
+folderReads :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
+folderReads net txss = withViewOf net txss $ \db _ made ->
+  withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
+    withFolder (dir </> "folder") (net.name == bchRegTest.name) storeOptions $ \folder -> do
+      r0 <- NR.readerOf net 20 3 Nothing folder
+      let r = r0 {NR.blockFiles = db.blockFiles}
+          mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
+      -- tags queued before the first step, which carries them
+      NI.settleBlockMode (const (return ())) r mode
+      NI.setLeftForGood r 3
+      L.initBest r >>= either (fail . show) return
+      L.initBest r >>= either (fail . show) return
+      blocks <- forM [1 .. fromIntegral (length txss)] $ \height -> do
+        hash <-
+          Q.getBlocksAtHeight db height >>= \case
+            h : _ -> return h
+            [] -> fail ("no block at the height " <> show height)
+        b <- Q.getBlockHead db hash >>= maybe (fail "no head") return
+        places <- getBlockFileVal db hash >>= maybe (fail "no places") return
+        let txs = txss !! fromIntegral (height - 1)
+        return (Block b.header txs, BlockNode {header = b.header, height, work = b.work}, places)
+      let importOne (b, node, places) = L.importBlockAt r b node places >>= either (fail . show) (const (return ()))
+      mapM_ importOne blocks
+      taken <- case reverse blocks of
+        [] -> return (property True)
+        best@(b, node, _) : _ -> do
+          let hash = headerHash b.header
+          _ <- L.takeBack r hash >>= either (fail . show) return
+          (tip, atHeight) <- withHeld folder net 3 Nothing $ \held ->
+            (,) <$> C.getBestBlock held.chain <*> C.getBlocksAtHeight held.chain node.height
+          importOne best
+          (tip', atHeight') <- withHeld folder net 3 Nothing $ \held ->
+            (,) <$> C.getBestBlock held.chain <*> C.getBlocksAtHeight held.chain node.height
+          return $
+            conjoin
+              [ same "best block after the block is taken back" (Just b.header.prev) tip,
+                same "blocks at its height when taken back" [hash] atHeight,
+                same "best block after its import again" (Just hash) tip',
+                same "blocks at its height after its import again" [hash] atHeight'
+              ]
+      matched <- withHeld folder net 3 Nothing $ \held -> compareReads db held.chain made
+      -- the bodies, one by one and by blocks, and the raw blocks
+      bodiesRocks <- chainTxData db made.refs
+      bodies <- NB.chainTxData r made.refs
+      byBlocks <- forM blocks $ \(b, _, _) -> do
+        let hash = headerHash b.header
+        bd <- Q.getBlock db hash >>= maybe (fail "no block") return
+        (,) <$> chainTxData db [(h, BlockRef bd.height i) | (i, h) <- zip [0 ..] bd.txs] <*> NB.blockTxDataOrKeys r bd
+      raws <- forM blocks $ \(b, _, _) -> do
+        let hash = headerHash b.header
+        (,) <$> RI.getRawBlock db hash <*> NI.getRawBlock r hash
+      leftForGood <- NI.getLeftForGood r
+      queued <- (,) <$> queuedTag folder blockModeTag <*> queuedTag folder leftForGoodTag
+      NI.settleBlockMode (const (return ())) r mode
+      changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
+      return $
+        conjoin
+          [ taken,
+            matched,
+            same "files left for good, from the tag" (Just 3) leftForGood,
+            same "tags still queued" (Nothing, Nothing) queued,
+            same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
+            same "bodies of the transactions" bodiesRocks bodies,
+            same "bodies of the blocks" (map fst byBlocks) (map snd byBlocks),
+            same "raw blocks" (map fst raws) (map snd raws),
+            same "raw blocks found" True (all (\(a, _) -> a /= Nothing) raws)
+          ]
 
 -- | A block taken back beside the block of the main chain at its height:
 -- it is found by its hash and after the other at its height, with all its
