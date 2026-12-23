@@ -575,7 +575,7 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- marks (the follower says it only when it lowers a raised flag). The
 -- test waits for that line, not for a sample to fall inside the walk,
 -- which a busy machine can miss. The move counts itself in Redis, so that every
--- @\/health@ says @restoring@ from that moment ('memberShortfall'), and
+-- @\/health@ says @restoring@ within a second ('memberShortfall'), and
 -- the keeper says it restored once the pool holds what the node took
 -- back; @\/health@ then says @restoring@ false.
 reorganisesInView :: forall n. (KnownNetwork n) => Bed n -> IO ()

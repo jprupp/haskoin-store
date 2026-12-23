@@ -590,12 +590,13 @@ noteSynced m = writeTVar m.synced True
 -- ('Haskoin.Store.Fleet.Pool.Decide.shortByReorganisation',
 -- 'Haskoin.Store.Fleet.Pool.Decide.shortByRestart'):
 -- @restoring@ of the check @mempool@ and @rebuilding@ of the check
--- @fleet@ of @\/health@. Read from Redis when it is asked, in one round
--- trip ('fleetShortfall'), not from what the member noted at its last
--- turn: the move or the restart takes the transactions out of the shared
--- pool and counts itself in one step, so a store that answers from the
--- pool says that it is short from that moment, whether it keeps the pool
--- or not, and whatever its last turn saw.
+-- @fleet@ of @\/health@. Taken from the view of the pool in memory when
+-- that is fresh ('memberFreshView'), so at most one second old; otherwise
+-- read from Redis now, in one round trip ('fleetShortfall'). It is not
+-- what the member noted at its last turn: the move or the restart takes
+-- the transactions out of the shared pool and counts itself in one step,
+-- so every store, keeper or not, says that the pool is short within a
+-- second of it, whatever its last turn saw.
 memberShortfall :: Member n -> IO D.Shortfall
 memberShortfall m =
   freshView m.viewing >>= \case
