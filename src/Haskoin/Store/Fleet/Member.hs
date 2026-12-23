@@ -136,6 +136,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (Serial, encode, getBE, putBE, runPut)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isRight, rights)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
@@ -145,7 +146,7 @@ import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef,
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (nub, partition, sortOn)
+import Data.List (partition, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
@@ -619,7 +620,7 @@ prune m = keepViews m.views $ do
   recent <- readTVar m.recent
   reported <- readTVar m.reported
   tip <- readTVar m.tip
-  return (nub (F.keep (recent <> reported) tip))
+  return (nubOrd (F.keep (recent <> reported) tip))
 
 -- | One round of what a member does: report, take or renew the keeping of
 -- the pool, move the tip to this store's newest block if it keeps, and let
@@ -1227,7 +1228,7 @@ poolTx net td =
           coins = Nothing
         }
     touched =
-      nub $
+      nubOrd $
         mapMaybe (address . (.script)) (IntMap.elems td.prevs)
           <> mapMaybe (address . (.script)) td.tx.outputs
 
@@ -1314,7 +1315,7 @@ memberPut m tenure txs =
       -- and that the list does not have: their outputs, not what spends
       -- them ('poolRecords')
       let wanted =
-            nub [p | Right (_, _, found) <- viewed, Left p <- found, not (HashMap.member p listed)]
+            nubOrd [p | Right (_, _, found) <- viewed, Left p <- found, not (HashMap.member p listed)]
       (held, known) <- readIORef m.parents
       let (seen, unseen) = partition (`HashMap.member` known) wanted
       living <- concat <$> mapM (poolLiving m.redis m.keys pin) (chunks seen)
@@ -1371,7 +1372,7 @@ memberPut m tenure txs =
                 timestamp = time,
                 spenders = IntMap.empty
               }
-        missing -> Left (Orphaned (nub missing))
+        missing -> Left (Orphaned (nubOrd missing))
       where
         resolved = zipWith resolve tx.inputs found
         resolve i = \case
@@ -1584,7 +1585,7 @@ fleetQuery m pin r pool = do
       -- members past its cuts, whose entries the ranges do not count
       keyPast x limits w = case w.trees of
         [k] | all (\p -> isHead p.history) w.parts -> do
-          let pooled = length (nub [(q.time, q.txid) | p <- w.parts, q <- p.posted])
+          let pooled = length (nubOrd [(q.time, q.txid) | p <- w.parts, q <- p.posted])
               c = fromIntegral limits.offset - pooled
           if c <= 0 then return Nothing else rangesPast m pin r x k (fromIntegral c) limits.limit
         _ -> return Nothing
@@ -2060,22 +2061,22 @@ walletRead ::
   [Address n] ->
   IO (Wallet n)
 walletRead m pin r pool p xs loose0 = do
-  let loose1 = nub loose0
+  let loose1 = nubOrd loose0
   keyReads <- xpubTrees m pin r p True loose1 xs
   let owned = HashMap.fromList [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (a, c, i) <- k.loose]
-      pooled = nub [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (c, i, a) <- k.pooled]
+      pooled = nubOrd [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (c, i, a) <- k.pooled]
       loose = [a | a <- loose1, not (HashMap.member a owned)]
       asked = pooled <> [(a, Loose) | a <- loose]
   -- the first addresses past the cuts that the scan reaches go in read two
   -- as well: the scan goes on past them only in a rare case
   reached <- concat <$> mapM (uncurry reach) (zip xs keyReads)
-  let two = nub ([a | (a, _) <- asked] <> reached)
+  let two = nubOrd ([a | (a, _) <- asked] <> reached)
   sums <- readTwo two
   let found = HashMap.fromList (zip two sums)
   scanned <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
   let extended = map (filter (\(_, _, b) -> not (nullBalance b))) scanned
       extAddrs = [a | (a, _, _) <- concat extended]
-      missing = nub [a | a <- extAddrs, not (HashMap.member a found)]
+      missing = nubOrd [a | a <- extAddrs, not (HashMap.member a found)]
   further <- if null missing then return [] else readTwo missing
   let found' = HashMap.union found (HashMap.fromList (zip missing further))
       later = [fromMaybe (Nothing, []) (HashMap.lookup a found') | a <- extAddrs]
