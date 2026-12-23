@@ -148,6 +148,7 @@ module Haskoin.Store.Prepare
     rebuildMarker,
     markBootstrap,
     creatingDatabase,
+    databaseFolder,
     markRebuild,
     RebuildNeeded (..),
     clearMarked,
@@ -376,6 +377,10 @@ data PrepareConfig (n :: Net) = PrepareConfig
     ready :: !(IO ())
   }
 
+-- | The folder of the database, in the folder of a network.
+databaseFolder :: FilePath -> FilePath
+databaseFolder folder = folder </> "db"
+
 -- | The marker of a bootstrap that started and has not ended, in the
 -- folder of a network.
 bootstrapMarker :: FilePath -> FilePath
@@ -440,7 +445,7 @@ absentOrEmpty dir =
 -- The first argument is the folder of the network.
 creatingDatabase :: FilePath -> ((a -> IO b) -> IO b) -> (a -> IO b) -> IO b
 creatingDatabase folder open action = do
-  creating <- absentOrEmpty (folder </> "db")
+  creating <- absentOrEmpty (databaseFolder folder)
   when creating (markBootstrap folder)
   open $ \r -> do
     when creating (unmarkBootstrap folder)
@@ -460,7 +465,7 @@ instance Exception RebuildNeeded where
 -- opened or locked.
 databaseState :: FilePath -> IO DatabaseState
 databaseState folder = do
-  settled <- settledData (folder </> "db")
+  settled <- settledData (databaseFolder folder)
   pure (if settled then HasData else EmptyDatabase)
 
 -- | Delete the database to be built again, as a marker says: that of a
@@ -482,7 +487,7 @@ clearMarked logger folder = do
 clearRebuild :: Logger -> FilePath -> IO [Text]
 clearRebuild logger folder = do
   let marker = rebuildMarker folder
-      dir = folder </> "db"
+      dir = databaseFolder folder
       aside = replacedFolder folder
   there <- doesFileExist marker
   if not there
@@ -514,7 +519,7 @@ clearBootstrap logger folder = do
     else do
       logWarn logger . T.unwords $
         [why <> ":", "the store deletes its database and builds it again, by the bootstrap"]
-      removePathForcibly (folder </> "db")
+      removePathForcibly (databaseFolder folder)
       removePathForcibly (folder </> "bootstrap")
       removeFile marker
       pure [why]
@@ -534,7 +539,7 @@ replacedFolder folder = folder </> "db-replaced"
 -- deletes. Any other failure to read the folder is a t'PrepareFailed'.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
 settleVersion logger replaceOld folder = do
-  let dir = folder </> "db"
+  let dir = databaseFolder folder
       aside = replacedFolder folder
   left <- doesDirectoryExist aside
   when left $ do
@@ -688,7 +693,7 @@ prepare cfg = do
               { net = cfg.net,
                 shared,
                 rpc = cfg.node.rpc,
-                dbDir = cfg.folder </> "db",
+                dbDir = databaseFolder cfg.folder,
                 buildDir = cfg.folder </> "bootstrap",
                 processors,
                 logger = cfg.logger
@@ -696,7 +701,7 @@ prepare cfg = do
       markBootstrap cfg.folder
       -- a store that followed a few blocks and stopped before it wrote one
       -- leaves a folder with no block, which a build does not start on
-      removePathForcibly (cfg.folder </> "db")
+      removePathForcibly (databaseFolder cfg.folder)
       -- each step in the log too: a bootstrap of Bitcoin takes hours, and
       -- the report of the step is only on /health
       let step what = do

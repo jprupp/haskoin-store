@@ -93,7 +93,6 @@ import Options.Applicative
 import System.Directory (getAppUserDataDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
-import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Metrics.StatsD
   ( StatConfig
@@ -836,8 +835,7 @@ run cfg =
     run_store net logger started stats =
       withStore
         StoreConfig
-          { db = started.folder </> "db",
-            folder = started.folder,
+          { folder = started.folder,
             keep = defaultKeep,
             net,
             redis = Just started.redis,

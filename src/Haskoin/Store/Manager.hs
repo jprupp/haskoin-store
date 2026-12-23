@@ -51,6 +51,7 @@ import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, wit
 import Haskoin.Store.Manager.Node (Started (..), nodeMode, withStoreNode)
 import Haskoin.Store.Mirror.Run (Runner)
 import Haskoin.Store.NodeHealth (HealthReads (..))
+import Haskoin.Store.Prepare (databaseFolder)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
 import NQE (Publisher, withPublisher)
 
@@ -100,7 +101,7 @@ withStore cfg action = do
   -- Redis first: a store cannot run without it, and finding out after the
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis
-  explainDatabase cfg.db (connectDB cfg files) $ \db ->
+  explainDatabase (databaseFolder cfg.folder) (connectDB cfg files) $ \db ->
     withPublisher $ \pub ->
       withStoreNode cfg lc files redis db pub $ \started ->
         withStoreFleet started.member $

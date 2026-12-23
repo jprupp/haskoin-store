@@ -25,6 +25,7 @@ import Haskoin.Store.Prepare (DatabaseRefused (..))
 import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Startup (StartupError (..), evictionProblem, explainDatabase, redisConnectInfo, shownRedisUrl, stopOnTerminate)
 import Sediment (OpenFailure (..))
+import System.IO.Error (doesNotExistErrorType, mkIOError, permissionErrorType)
 import System.Posix.Signals (installHandler, raiseSignal, sigTERM)
 import Test.Hspec
 
@@ -42,6 +43,15 @@ spec = do
       $ forM_
         [FolderNotOpened "d" (LockHeld "l"), FolderNotOpened "d" (LockFailed "l" "why"), FolderNotOpened "d" (BadFiles "why")]
       $ \failure -> opening failure `shouldThrow` \(StartupError _) -> True
+    it "names the file that the system's error is about, which may not be in the database's folder" $ do
+      let missing = "/srv/store/a-file"
+          failed why = mkIOError why "openFile" Nothing (Just missing)
+      opening (failed doesNotExistErrorType)
+        `shouldThrow` (== StartupError "Cannot open the database in d: /srv/store/a-file: does not exist.")
+      opening (failed permissionErrorType) `shouldThrow` \(StartupError why) ->
+        "Cannot open the database in d: /srv/store/a-file: permission denied." `T.isPrefixOf` why
+      opening (mkIOError doesNotExistErrorType "openFile" Nothing Nothing)
+        `shouldThrow` (== StartupError "Cannot open the database in d: does not exist.")
   describe "SIGTERM" $
     -- a process of its own: the signal is the process's, and the handler
     -- that was there comes back whatever happens. Nothing is waited for:

@@ -192,7 +192,7 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
   void (generateTo node 8 miner)
   (logger, logged) <- keeping
   let cfg =
-        (storeConfig net logger (dir </> "store") chain.redisUrl node)
+        (storeConfig net logger dir chain.redisUrl node)
           { follow = Just (followReading blocks node),
             -- fewer blocks than the chain has, so that most of it goes to
             -- the files of the store
@@ -341,7 +341,7 @@ killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
   locateFiles ask atFirst `shouldReturn` Share SharedFolder {blocks = node.blocks, index = node.blocks </> "index"}
   (logger, logged) <- keeping
   let shared =
-        (storeConfig net logger (dir </> "shared") chain.redisUrl node)
+        (storeConfig net logger dir chain.redisUrl node)
           { follow = Just (followReading blocks node),
             -- more blocks than the node forgets below
             keep = 1000
@@ -673,7 +673,7 @@ settles kind = withChain "shared-settles" kind [] $ \chain dir blocks -> do
         timeout 60000000 (atomically (readTVar told >>= check . (>= n) . length . filter (== InSync)))
           `shouldReturn` Just ()
   showingLog logged $
-    connectDB (storeConfig net logger (dir </> "store") chain.redisUrl node) files $ \db -> withPublisher $ \pub -> do
+    connectDB (storeConfig net logger dir chain.redisUrl node) files $ \db -> withPublisher $ \pub -> do
       shared <- startShared net files db
       nodeLink <- newNodeLink linkConfig
       let config =
@@ -712,7 +712,7 @@ collects kind = withChain "shared-collects" kind [] $ \chain dir blocks -> do
   SomeNetwork net <- pure (nodeNetwork kind)
   void (generateTo node 3 =<< getNewAddress node)
   (logger, logged) <- keeping
-  let cfg = (storeConfig net logger (dir </> "store") chain.redisUrl node) {follow = Just (followReading blocks node)}
+  let cfg = (storeConfig net logger dir chain.redisUrl node) {follow = Just (followReading blocks node)}
   atFirst <- majors
   showingLog logged $ withStore cfg $ \store -> do
     waitBest store =<< bestOf node

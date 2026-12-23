@@ -444,7 +444,7 @@ xpubDepthBench args = do
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-depth-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet
+      let scfg = storeConfig net dir (Just (redisURL secret.password pod)) quiet
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-depth: the store has no fleet member") return store.fleet
         -- no web server says that the store is well: the member takes no turn

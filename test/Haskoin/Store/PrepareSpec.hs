@@ -35,7 +35,10 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, versionRefusal)
 import Haskoin.Store.Histories (openSettling, rocksFolder, settledFolder, stampFormat, stampTag, stampVersion)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.IntegrationSpec (baseConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Manager.Fleet (connectDB)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Notify (notifyReadyTo)
 import Haskoin.Store.Prepare
   ( Ask (..),
@@ -52,6 +55,8 @@ import Haskoin.Store.Prepare
     bootstrapMarker,
     clearMarked,
     creatingDatabase,
+    databaseFolder,
+    databaseState,
     markBootstrap,
     markRebuild,
     needsIndex,
@@ -61,6 +66,7 @@ import Haskoin.Store.Prepare
     replacedFolder,
     settleVersion,
   )
+import Haskoin.Store.Startup (explainDatabase)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), preparingHealth)
 import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), SocketType (Datagram), bind, close, connect, socket)
 import Network.Socket.ByteString (recv, sendAll)
@@ -273,6 +279,20 @@ spec = describe "Haskoin.Store.Prepare" $ do
         let open k = (doesFileExist (bootstrapMarker folder) >>= (`shouldBe` False)) >> k ()
         creatingDatabase folder open $ \() ->
           doesFileExist (bootstrapMarker folder) `shouldReturn` False
+    it "makes the database of a store while another is being made in the folder above, and each has its own marker" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        let blocks = folder </> "blocks"
+            inner = folder </> "inner"
+            cfg = baseConfig bchRegTest quiet inner "redis://127.0.0.1:1"
+            files = SharedFolder {blocks, index = blocks </> "index"}
+            -- the other store starts and opens its database between the
+            -- marker of this one and its removal
+            open k = connectDB cfg files (\_ -> pure ()) >> k ()
+        mapM_ createDirectory [blocks, inner]
+        explainDatabase (databaseFolder folder) (creatingDatabase folder open) (\() -> pure ())
+        sort <$> listDirectory folder `shouldReturn` ["blocks", "inner"]
+        databaseState inner `shouldReturn` EmptyDatabase
+        listDirectory inner `shouldReturn` ["db"]
   describe "acceptDatabase" $ do
     -- a stand-in for systemd's socket of notifications, in the folder of
     -- a test; the action that the store runs once it has accepted its

@@ -97,6 +97,7 @@ import System.Directory (createDirectoryIfMissing)
 import System.IO (IOMode (ReadMode), withFile)
 import System.IO.Error
   ( ioeGetErrorString,
+    ioeGetFileName,
     isAlreadyInUseError,
     isDoesNotExistError,
     isPermissionError,
@@ -468,14 +469,15 @@ explainDatabase dir open action = do
     explain (e :: IOException)
       | "Permission denied" `isInfixOf` why =
           failWith
-            [ "Cannot open the database in",
-              T.pack dir <> ": permission denied.",
+            [ about <> "permission denied.",
               "Run haskoin-store as the user that owns the directory, or set --dir to another one."
             ]
       | otherwise =
-          failWith ["Cannot open the database in", T.pack dir <> ":", T.pack (ioeGetErrorString e)]
+          failWith [about <> T.pack (ioeGetErrorString e) <> "."]
       where
         why = show e
+        -- the file is said too: it may not be one of the database
+        about = "Cannot open the database in " <> T.pack dir <> ": " <> maybe "" ((<> ": ") . T.pack) (ioeGetFileName e)
 
 -- | Run an action that binds the web server to this address (as the
 -- operator gave it, such as @127.0.0.1:3000@ or a socket's path), and

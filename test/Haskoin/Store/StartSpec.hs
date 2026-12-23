@@ -390,7 +390,8 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
       [st | r <- said, r.phase == PrepareBootstrap, Just st <- [r.step]] `shouldSatisfy` (not . null)
       databaseState started.folder `shouldReturn` HasData
       doesFileExist (bootstrapMarker started.folder) `shouldReturn` False
-      let genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
+      createDirectoryIfMissing False (dir </> "genesis")
+      let genesis = (baseConfig net logger (dir </> "genesis") genesisUrl) {Manager.follow = Just started.follow}
           miner = T.unpack (addressText net)
       openLayered net (started.folder </> "db") $ \db -> do
         best <- Q.getBestBlock db >>= traverse (Q.getBlock db)
@@ -663,7 +664,7 @@ startConfigIn logger dir folder redisPort =
 storeOf :: Logger -> Started -> (forall n. (KnownNetwork n) => StoreConfig n -> IO a) -> IO a
 storeOf logger started go = case started.network of
   SomeNetwork net ->
-    go (baseConfig net logger (started.folder </> "db") started.redis) {Manager.follow = Just started.follow}
+    go (baseConfig net logger started.folder started.redis) {Manager.follow = Just started.follow}
 
 -- | The store follows the node: a block mined is the store's best block.
 follows :: (KnownNetwork n) => Logger -> Network n -> Started -> IO ()

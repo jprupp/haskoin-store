@@ -498,8 +498,9 @@ Or embed the indexer in your own program with `haskoin-store`:
 
 - `withStore` starts the link to the node, the follower, the mirror of the
   mempool and the cache from a `StoreConfig`, whose `follow` (a `FollowNode`:
-  `rpc`, `zmq`, `blocks` and the rest) names the node. Give `clocks`
-  `defaultClocks`, those of the program.
+  `rpc`, `zmq`, `blocks` and the rest) names the node. Its `folder` is one that
+  you make and that no other store uses: the database goes in it, as `db`. Give
+  `clocks` `defaultClocks`, those of the program.
 - The functions of `Haskoin.Store.Database.Query` query the chain in its
   database in `IO`, such as `getBalance store.db addr`, and `chainRead` gives
   them as a `StoreRead`. Subscribe to `Store.pub` to receive `StoreEvent`s.
