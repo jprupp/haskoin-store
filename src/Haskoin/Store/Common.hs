@@ -50,6 +50,7 @@ module Haskoin.Store.Common
     getDefaultBalance,
     getTransaction,
     getTransactions,
+    fewestShared,
     blockTxPieces,
     blockBytePieces,
     sharesCoinbaseId,
@@ -689,6 +690,11 @@ getTransaction r h = fmap (toTransactionWithId h) <$> r.getTxData h
 -- read by its id, so its id is not computed again ('toTransactionWithId').
 getTransactions :: (KnownNetwork n) => StoreRead n -> [TxHash] -> IO [Maybe (Transaction n)]
 getTransactions r hs = zipWith (fmap . toTransactionWithId) hs <$> r.getManyTxData hs
+
+-- | The fewest transactions whose reading 'getTransactionsWith' shares with
+-- other cores, eight: a shorter list is not worth a thread.
+fewestShared :: Int
+fewestShared = 8
 
 -- | The transactions of a block in pieces of at most the size given, each
 -- read by key with 'getTransactions' when it is run: one multi-get of the
