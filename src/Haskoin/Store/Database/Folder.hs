@@ -90,7 +90,9 @@ module Haskoin.Store.Database.Folder
     mendPlaces,
     mendNoted,
     movedPlaces,
+    movedNow,
     mendedOver,
+    unsettledMoves,
   )
 where
 
@@ -116,6 +118,7 @@ import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM_, forever, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B8
+import Data.Functor ((<&>))
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -239,9 +242,7 @@ withFolder dir cashTokens opts action =
     left <- newTVarIO []
     due <- newEmptyTMVarIO
     ownTags <- newTVarIO (Map.singleton versionTag ours)
-    mended <-
-      either (throwIO . BrokenMended) newTVarIO $
-        maybe (Right (Mended.noneMended Mended.maxMended)) (Mended.readMended Mended.maxMended) mendedTagged
+    mended <- mendedIn mendedTagged >>= newTVarIO
     moved <- newTVarIO Map.empty
     let folder =
           Folder
@@ -261,6 +262,12 @@ withFolder dir cashTokens opts action =
     open' =
       S.open dir (tables cashTokens) Options {keep = opts.keep, foldEvery = opts.foldEvery, joinAbove = opts.joinAbove}
         >>= either (throwIO . FolderNotOpened dir) return
+
+-- | The mended places that a tag of the folder says, if it has it.
+mendedIn :: Maybe ByteString -> IO Mended
+mendedIn =
+  either (throwIO . BrokenMended) return
+    . maybe (Right (Mended.noneMended Mended.maxMended)) (Mended.readMended Mended.maxMended)
 
 -- | Fold and join what is due after each push, until nothing is.
 maintainer :: Folder -> IO ()
@@ -442,9 +449,9 @@ rollbackTo folder target dropped = mask_ $ do
 -- | Set a tag of the folder that no block makes: the first block file left
 -- for good, the mode of the places. Every step that 'pushStep' puts from
 -- now on carries its newest value, so the tag stays when a reorganisation
--- drops the step that carried it first. It is lost if the process stops
--- before a fold wrote such a step, as the step itself is; the caller sets
--- it again then.
+-- drops the step that carried it first. It is lost in a crash before a
+-- fold wrote such a step, as the step itself is; the caller sets it again
+-- then.
 setTag :: Folder -> ByteString -> ByteString -> IO ()
 setTag folder k v = atomically (modifyTVar' folder.ownTags (Map.insert k v))
 
@@ -486,7 +493,32 @@ movedPlaces :: Folder -> BlockHash -> IO (Maybe BlockFileVal)
 movedPlaces folder h =
   atomically $ (<|>) <$> (Map.lookup h <$> readTVar folder.moved) <*> (Mended.mendedPlace h <$> readTVar folder.mended)
 
+-- | 'movedPlaces' of every block, as they are now: 'Nothing' if no block
+-- has moved.
+movedNow :: Folder -> IO (Maybe (BlockHash -> Maybe BlockFileVal))
+movedNow folder = atomically $ do
+  moved <- readTVar folder.moved
+  mended <- readTVar folder.mended
+  return $
+    if Map.null moved && Mended.mendedCount mended == 0
+      then Nothing
+      else Just (\h -> Map.lookup h moved <|> Mended.mendedPlace h mended)
+
 -- | Whether a mended block found no room in the steps ('Haskoin.Store.Database.Mended.maxMended'):
 -- the files left for good must then stay as they are, until a restart.
 mendedOver :: Folder -> IO Bool
 mendedOver folder = Mended.isOver <$> readTVarIO folder.mended
+
+-- | The step of the files ('settledStep'), and the blocks that have moved
+-- whose place now the files do not hold: one that only a read found, or
+-- that was mended after that step.
+unsettledMoves :: Folder -> IO (Maybe (StepId, [BlockHash]))
+unsettledMoves folder = do
+  (step, tagged) <-
+    bracket (S.current folder.sediment) S.release $ \v ->
+      return (v.opened.manifest.step, lookup mendedTag v.opened.manifest.tags)
+  settled <- mendedIn tagged
+  (moved, mended) <- atomically $ (,) <$> readTVar folder.moved <*> readTVar folder.mended
+  let now = moved `Map.union` Mended.mendedPlaces mended
+      unsettled = [h | (h, place) <- Map.toList now, Mended.mendedPlace h settled /= Just place]
+  return (step <&> \(height, hash) -> (StepId {height, hash}, unsettled))

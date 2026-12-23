@@ -108,6 +108,7 @@ library
       Haskoin.Store.Database.Chain
       Haskoin.Store.Database.Derived
       Haskoin.Store.Database.Folder
+      Haskoin.Store.Database.Layer
       Haskoin.Store.Database.Logic
       Haskoin.Store.Database.Mended
       Haskoin.Store.Database.Metrics
@@ -153,6 +154,7 @@ library
       Haskoin.Store.Mirror
       Haskoin.Store.Mirror.Node
       Haskoin.Store.Mirror.Run
+      Haskoin.Store.Node.Checked
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Rpc
@@ -436,6 +438,7 @@ test-suite spec
       Haskoin.Store.Database.GoldenChains
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
+      Haskoin.Store.Database.LayerSpec
       Haskoin.Store.Database.MendedSpec
       Haskoin.Store.Database.PlainChain
       Haskoin.Store.Database.RefPageSpec
@@ -467,6 +470,7 @@ test-suite spec
       Haskoin.Store.Mirror.RunSpec
       Haskoin.Store.MirrorNodeSpec
       Haskoin.Store.MirrorSpec
+      Haskoin.Store.Node.CheckedSpec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.RpcSpec
       Haskoin.Store.Node.SharedSpec

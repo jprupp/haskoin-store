@@ -67,6 +67,7 @@ import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Folder (Folder, FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Layer (keepingLayer)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
@@ -78,6 +79,7 @@ import Haskoin.Store.Database.Types
 import Haskoin.Store.Histories (foldAll)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Sediment (StepId (..))
@@ -225,16 +227,22 @@ sameReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
   chain <- C.newChain net keyedHash 3 Nothing [] (viewOf net plain) >>= either fail return
   compareReads net plain chain
 
--- | Run an action with an empty sediment folder of these settings and its
--- reader, which reads the block files given.
-withStore :: FolderOptions -> Network n -> BlockReader n -> (Folder -> NR.DatabaseReader n -> IO a) -> IO a
-withStore opts net files action =
-  withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
-    withFolder (dir </> "folder") (net.name == bchRegTest.name) opts $ \folder -> do
-      r <- NR.readerOf net 20 3 Nothing folder
-      -- threads that read lists, whatever the cores of the computer
-      four <- newFan 4
-      action folder r {NR.blockFiles = Just files, NR.fan = four}
+-- | A sediment folder of these settings, which is empty before the first of
+-- its starts: each gives an action the folder, with the layer that the
+-- start before it left, and its reader, which reads the block files given.
+withStarts :: FolderOptions -> Network n -> BlockReader n -> ((forall b. (Folder -> NR.DatabaseReader n -> IO b) -> IO b) -> IO a) -> IO a
+withStarts opts net files starts =
+  withSystemTempDirectory "haskoin-store-folder-" $ \tmp ->
+    let dir = tmp </> "folder"
+     in starts $ \action ->
+          withFolder dir (net.name == bchRegTest.name) opts $ \folder ->
+            keepingLayer quiet dir folder $ do
+              r <- NR.readerOf net 20 3 Nothing folder
+              -- threads that read lists, whatever the cores of the computer
+              four <- newFan 4
+              action folder r {NR.blockFiles = Just files, NR.fan = four}
+  where
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | Import a block at its places in the node's files.
 importPlain :: (KnownNetwork n) => NR.DatabaseReader n -> PlainBlock n -> IO ()
@@ -247,81 +255,109 @@ importPlain r b = L.importBlockAt r b.block b.node b.places >>= either (fail . s
 -- back, the parent is the best block and the block is one taken back at its
 -- height; imported again, it is of the main chain. All blocks but the
 -- newest @keep@ of the settings are in the files before that, and again
--- when the reads are compared.
+-- when the reads are compared: by the process that imported the blocks, and
+-- by the next, which imports none.
 folderReads :: (KnownNetwork n) => FolderOptions -> Network n -> [[Tx n]] -> IO Property
 folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $ \files plain ->
-  withStore opts net files $ \folder r -> do
-    let mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
-        blocks = drop 1 plain.blocks
-        fold = foldAll r >> fmap (fromIntegral . (.height)) <$> settledStep folder
-        inFiles = if length blocks > opts.keep then Just (length blocks - opts.keep) else Nothing
-    -- tags set before the first step, which carries them
-    NI.settleBlockMode (const (return ())) r mode
-    NI.setLeftForGood r 3
-    L.initBest r >>= either (fail . show) return
-    L.initBest r >>= either (fail . show) return
-    mapM_ (importPlain r) blocks
-    foldedFirst <- fold
-    taken <- case reverse blocks of
-      [] -> return (property True)
-      best : _ -> do
-        let state = withHeld folder net 3 Nothing $ \held ->
-              (,) <$> C.getBestBlock held.chain <*> C.getBlocksAtHeight held.chain best.node.height
-        _ <- L.takeBack r best.hash >>= either (fail . show) return
-        (tip, atHeight) <- state
-        importPlain r best
-        (tip', atHeight') <- state
-        return $
-          conjoin
-            [ same "best block after the block is taken back" (Just best.block.header.prev) tip,
-              same "blocks at its height when taken back" [best.hash] atHeight,
-              same "best block after its import again" (Just best.hash) tip',
-              same "blocks at its height after its import again" [best.hash] atHeight'
-            ]
-    foldedLast <- fold
-    matched <- withHeld folder net 3 Nothing $ \held -> compareReads net plain held.chain
-    -- the bodies, one by one and by blocks, and the raw blocks
-    bodies <- NB.chainTxData r [(t.txid, t.place) | t <- plain.txs]
-    -- transactions by their ids, with the spenders of their outputs, and
-    -- their bytes: the record that confirms an id is the only one read
-    ((spent, inBytes), bytesReads) <- NR.withFixed r $ \fixed -> case fixed.db of
-      NR.Fixed held -> do
-        (view, reads') <- counted held.chain.view
-        let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
-        tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
-        _ <- reads'
-        raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
-        ((tds, raw),) <$> reads'
-      NR.Live _ -> fail "a live reader for one view"
-    byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
-    raws <- mapM (NI.getRawBlock r . (.hash)) blocks
-    leftForGood <- NI.getLeftForGood r
-    -- what was set is what the newest view has, though the step that
-    -- carried the tags first is far below it
-    set <- mapM (ownTag folder) [blockModeTag, leftForGoodTag]
-    carried <- withHeld folder net 3 Nothing $ \held -> return (map (S.tag held.view) [blockModeTag, leftForGoodTag])
-    NI.settleBlockMode (const (return ())) r mode
-    changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
-    return $
-      conjoin
-        [ same "height of the files" (inFiles, inFiles) (foldedFirst, foldedLast),
-          taken,
-          matched,
-          same "files left for good, from the tag" (Just 3) leftForGood,
-          same "tags set" True (all isJust set),
-          same "tags of the newest view" set carried,
-          same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
-          same "bodies of the transactions" (map txData plain.txs) bodies,
-          same "transactions with spenders" [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs] spent,
-          same "bytes of the transactions" [(t.txid, encode t.tx) | t <- plain.txs] inBytes,
-          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders) . snd) spent),
-          same
-            "reads of the records of transactions, one for each"
-            (length plain.txs)
-            (length [() | (name, _, _) <- bytesReads, name == txsName]),
-          same "bodies of the blocks" [map txData (txsOf plain b) | b <- blocks] byBlocks,
-          same "raw blocks" [Just (encode b.block) | b <- blocks] raws
-        ]
+  withStarts opts net files $ \start -> do
+    imported <- start $ \folder r -> (.&&.) <$> importedReads opts plain folder r <*> settledReads opts plain folder r
+    started <- start (settledReads opts plain)
+    return (imported .&&. counterexample "started again" started)
+
+-- | The import of a chain into an empty folder, for 'folderReads'.
+importedReads :: (KnownNetwork n) => FolderOptions -> PlainChain n -> Folder -> NR.DatabaseReader n -> IO Property
+importedReads opts plain folder r = do
+  let net = r.net
+      blocks = drop 1 plain.blocks
+  -- tags set before the first step, which carries them
+  NI.settleBlockMode (const (return ())) r nodeMode
+  NI.setLeftForGood r 3
+  L.initBest r >>= either (fail . show) return
+  L.initBest r >>= either (fail . show) return
+  mapM_ (importPlain r) blocks
+  folded <- foldedTo r
+  taken <- case reverse blocks of
+    [] -> return (property True)
+    best : _ -> do
+      let state = withHeld folder net 3 Nothing $ \held ->
+            (,) <$> C.getBestBlock held.chain <*> C.getBlocksAtHeight held.chain best.node.height
+      _ <- L.takeBack r best.hash >>= either (fail . show) return
+      (tip, atHeight) <- state
+      importPlain r best
+      (tip', atHeight') <- state
+      return $
+        conjoin
+          [ same "best block after the block is taken back" (Just best.block.header.prev) tip,
+            same "blocks at its height when taken back" [best.hash] atHeight,
+            same "best block after its import again" (Just best.hash) tip',
+            same "blocks at its height after its import again" [best.hash] atHeight'
+          ]
+  return (same "height of the files after the import" (inFiles opts plain) folded .&&. taken)
+
+-- | Every read of a folder that has the chain, for 'folderReads'.
+settledReads :: (KnownNetwork n) => FolderOptions -> PlainChain n -> Folder -> NR.DatabaseReader n -> IO Property
+settledReads opts plain folder r = do
+  let net = r.net
+      blocks = drop 1 plain.blocks
+  folded <- foldedTo r
+  matched <- withHeld folder net 3 Nothing $ \held -> compareReads net plain held.chain
+  -- the bodies, one by one and by blocks, and the raw blocks
+  bodies <- NB.chainTxData r [(t.txid, t.place) | t <- plain.txs]
+  -- transactions by their ids, with the spenders of their outputs, and
+  -- their bytes: the record that confirms an id is the only one read
+  ((spent, inBytes), bytesReads) <- NR.withFixed r $ \fixed -> case fixed.db of
+    NR.Fixed held -> do
+      (view, reads') <- counted held.chain.view
+      let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
+      tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
+      _ <- reads'
+      raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
+      ((tds, raw),) <$> reads'
+    NR.Live _ -> fail "a live reader for one view"
+  byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
+  raws <- mapM (NI.getRawBlock r . (.hash)) blocks
+  leftForGood <- NI.getLeftForGood r
+  -- what was set is what the newest view has, though the step that
+  -- carried the tags first is far below it
+  set <- mapM (ownTag folder) [blockModeTag, leftForGoodTag]
+  carried <- withHeld folder net 3 Nothing $ \held -> return (map (S.tag held.view) [blockModeTag, leftForGoodTag])
+  NI.settleBlockMode (const (return ())) r nodeMode
+  changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
+  return $
+    conjoin
+      [ same "height of the files" (inFiles opts plain) folded,
+        matched,
+        same "files left for good, from the tag" (Just 3) leftForGood,
+        same "tags set" True (all isJust set),
+        same "tags of the newest view" set carried,
+        same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
+        same "bodies of the transactions" (map txData plain.txs) bodies,
+        same "transactions with spenders" [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs] spent,
+        same "bytes of the transactions" [(t.txid, encode t.tx) | t <- plain.txs] inBytes,
+        same "a transaction with a spender" True (any (not . IntMap.null . (.spenders) . snd) spent),
+        same
+          "reads of the records of transactions, one for each"
+          (length plain.txs)
+          (length [() | (name, _, _) <- bytesReads, name == txsName]),
+        same "bodies of the blocks" [map txData (txsOf plain b) | b <- blocks] byBlocks,
+        same "raw blocks" [Just (encode b.block) | b <- blocks] raws
+      ]
+
+-- | The mode of the places of 'folderReads'.
+nodeMode :: BlockMode
+nodeMode = SharedFilesMode "/node/blocks" "/node/blocks/index"
+
+-- | Fold what is due: the height of the step of the files.
+foldedTo :: NR.DatabaseReader n -> IO (Maybe Int)
+foldedTo r = foldAll r >> fmap (fromIntegral . (.height)) <$> settledStep (L.writerFolder r)
+
+-- | The height of the step that the files have of a chain, once folded.
+inFiles :: FolderOptions -> PlainChain n -> Maybe Int
+inFiles opts plain
+  | above > opts.keep = Just (above - opts.keep)
+  | otherwise = Nothing
+  where
+    above = length plain.blocks - 1
 
 -- | A chain imported into a folder, then so many blocks taken back and a
 -- branch of one block more imported, of coinbases alone and with its blocks
@@ -329,7 +365,7 @@ folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) 
 -- subsidy, before and after.
 subsidyReads :: (KnownNetwork n) => Network n -> [[Tx n]] -> Int -> IO Property
 subsidyReads net txss back =
-  withPlainChain net trunk $ \files plain -> withStore storeOptions net files $ \folder r -> do
+  withPlainChain net trunk $ \files plain -> withStarts storeOptions net files $ \start -> start $ \folder r -> do
     let heads chain = withHeld folder net 3 Nothing $ \held ->
           same "heads of the blocks" [Just b.head | b <- chain.blocks] <$> mapM (C.getBlockHead held.chain . (.hash)) chain.blocks
     L.initBest r >>= either (fail . show) return

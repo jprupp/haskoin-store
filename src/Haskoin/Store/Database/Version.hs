@@ -217,7 +217,8 @@ holdsUnknown dir =
 
 -- | Whether the folder of a database has data on the drive: its manifest
 -- names a settled step. A folder that no fold has written a block to yet has
--- none: what its layer held went with the process.
+-- none: what its layer held was in memory, or is in a file that the store
+-- puts back only on a folder that it opens ("Haskoin.Store.Database.Layer").
 settledData :: FilePath -> IO Bool
 settledData dir =
   storedManifest dir >>= \case

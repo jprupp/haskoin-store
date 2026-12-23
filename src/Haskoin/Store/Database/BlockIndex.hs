@@ -40,6 +40,10 @@ module Haskoin.Store.Database.BlockIndex
   ( -- * Places
     getBlockFileVal,
     placesOf,
+    MainPlaces (..),
+    mainPlaces,
+    firstToCheck,
+    settledPlaces,
     getRawBlock,
     holdsBlock,
     noteMoved,
@@ -58,6 +62,7 @@ module Haskoin.Store.Database.BlockIndex
 
     -- * The folder of a reader
     readerFolder,
+    databaseName,
   )
 where
 
@@ -69,29 +74,36 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (decode, encode)
 import Data.Char (isHexDigit)
+import Data.Functor ((<&>))
 import Data.IORef (readIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, headerHash)
+import Haskoin (BlockHash, BlockHeight, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock)
 import Haskoin.Store.Database.Folder
-  ( Folder,
+  ( Folder (..),
     Held (..),
     mendNoted,
     mendPlaces,
     mendedOver,
     movePlaces,
+    movedNow,
     movedPlaces,
     ownTag,
     setTag,
+    unsettledMoves,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
+import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Util (encodeHex)
 import Numeric (readHex)
+import Sediment (StepId (..))
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 
@@ -100,6 +112,11 @@ readerFolder :: DatabaseReader n -> Folder
 readerFolder r = case r.db of
   Live folder -> folder
   Fixed held -> held.folder
+
+-- | A name of the folder of a reader, which no other has: made of its seed,
+-- which it does not tell.
+databaseName :: DatabaseReader n -> Text
+databaseName r = encodeHex ((readerFolder r).keyed "the name of the database")
 
 -- | Where the node's files hold a block of the main chain, or one that
 -- this process took back: where it was found last if it moved
@@ -116,6 +133,65 @@ getBlockFileVal r h =
 -- such block any more.
 placesOf :: DatabaseReader n -> Blocks.BodyBlock -> IO BlockFileVal
 placesOf r b = fromMaybe b.places <$> movedPlaces (readerFolder r) b.hash
+
+-- | The places of the blocks of the main chain, as one view has them. They
+-- are in memory: a look at one costs no view and no read of the folder.
+data MainPlaces = MainPlaces
+  { -- | the newest block, and its height
+    newest :: !BlockHash,
+    height :: !BlockHeight,
+    -- | the block at a height and its places ('getBlockFileVal')
+    placesAt :: BlockHeight -> Maybe (BlockHash, BlockFileVal),
+    -- | the number of the node's file that holds the block at a height, at
+    -- less cost than its places
+    fileAt :: BlockHeight -> Maybe Int
+  }
+
+-- | The places of the blocks of the main chain now, or 'Nothing' for a
+-- folder with no block.
+mainPlaces :: DatabaseReader n -> IO (Maybe MainPlaces)
+mainPlaces r = do
+  blocks <- withChain r (return . (.blocks))
+  moved <- movedNow (readerFolder r)
+  let placesAt h = Blocks.bodyAt blocks h <&> \b -> (b.hash, fromMaybe b.places (moved >>= ($ b.hash)))
+  return $
+    Blocks.newest blocks <&> \b ->
+      MainPlaces
+        { newest = b.hash,
+          height = fromIntegral (Blocks.size blocks - 1),
+          placesAt,
+          fileAt = case moved of
+            Nothing -> Blocks.fileAt blocks
+            Just _ -> fmap (\(_, places) -> places.block.file) . placesAt
+        }
+
+-- | The lowest height whose places the check of the chain looks at, given
+-- the first file that is not left for good: down from the tip, until the
+-- places of a whole download window of blocks are below that file. A node
+-- writes the blocks of its window in the order they come, not of their
+-- heights (@BLOCK_DOWNLOAD_WINDOW@, 1024 in both nodes), so a block lower
+-- than one in a file left for good may still be in a later file, but not a
+-- window lower. It looks at one number of each block, in memory.
+firstToCheck :: MainPlaces -> Int -> BlockHeight
+firstToCheck chain low = go 0 chain.height
+  where
+    go :: Int -> BlockHeight -> BlockHeight
+    go below height
+      | below >= 1024 || height == 0 = height
+      | maybe False (< low) (chain.fileAt height) = go (below + 1) (height - 1)
+      | otherwise = go 0 (height - 1)
+
+-- | The newest block that the files of the folder hold, with its height,
+-- if they also hold the place now of every block that moved: 'Nothing'
+-- while one waits for a fold, or if they hold no block. A block that is
+-- still in memory counts too: its step has the old place in its record, and
+-- a fold may write that step before one that carries the new place.
+settledPlaces :: DatabaseReader n -> IO (Maybe (BlockHeight, BlockHash))
+settledPlaces r =
+  unsettledMoves (readerFolder r) >>= \case
+    Just (step, []) ->
+      either (throwIO . userError . ("The hash of the step of the files does not decode: " <>)) (return . Just . (step.height,)) (decode step.hash)
+    _ -> return Nothing
 
 -- | The places that the folder recorded for a block, kept with one taken
 -- back.

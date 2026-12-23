@@ -129,8 +129,9 @@ for them.
 Each block is checked before it is imported: its bytes must hash to the block asked for, it must have the
 transactions of its Merkle root, and it must build on the tip. A block that does not build on the tip means the
 node moved: the store asks again. The store records the places of the block and its undo record when it imports the block and copies nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store
-updates its watch of the node's files before each walk, and checks the places of its chain at its first walk,
-after each new session of the link and after the node restarted ([shared-files.md](shared-files.md)).
+updates its watch of the node's files before each walk, and checks the places of its chain after the node
+restarted, and at its first walk unless it did so before in the same run of the node
+([shared-files.md](shared-files.md)).
 
 A read that gives wrong bytes, or that the node's files cannot give, ends the walk at once with that problem.
 A read of a block that the node forgot since it named it gives nothing, and the walk asks again.
@@ -193,11 +194,12 @@ its node yet: it is checking where the node's files hold the blocks of its
 chain, at block 500 of 2100.`, `checkingText` of haskoin-client), and not in
 the words of a stop, which are kept for a follower that has stopped.
 
-A check is due from the start of the store, and from the moment the link loses a session of the node, until
-a walk after the next session has checked. Meanwhile `checking` says so, at block 0, and the store does not
-claim to follow its node. A restarted node may hold blocks at other places, and a store that said `following`
-before its check began would look healthy and then fail the client's next request (`followerChecking` of
-`Haskoin.Store.Follower`).
+A check is due from the start of the store, unless the node has not started again since the last one
+([shared-files.md](shared-files.md), "What a restart remembers"), and from the moment the link loses a session of
+the node, until a walk after the next session has checked. Meanwhile `checking` says so, at block 0, and the store
+does not claim to follow its node. A restarted node may hold blocks at other places, and a store that said
+`following` before its check began would look healthy and then fail the client's next request (`followerChecking`
+of `Haskoin.Store.Follower`).
 
 A gap in the ZeroMQ messages leaves `zmq` true: the mirror reads the node's mempool again and the follower asks
 for its best block again. While the repair lasts, `dirty` of the check `mempool` shows it for the pool (it

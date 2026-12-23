@@ -22,6 +22,7 @@ module Haskoin.Store.Database.Mended
     noneMended,
     mendedPlace,
     mendedCount,
+    mendedPlaces,
     mend,
     forget,
     isOver,
@@ -69,6 +70,10 @@ mendedPlace h m = Map.lookup h m.places
 -- | How many blocks have a mended place.
 mendedCount :: Mended -> Int
 mendedCount m = Map.size m.places
+
+-- | The mended places, by block.
+mendedPlaces :: Mended -> Map BlockHash BlockFileVal
+mendedPlaces m = m.places
 
 -- | Set the mended place of a block. A new block for which there is no
 -- room is left out, and 'isOver' holds from then on.

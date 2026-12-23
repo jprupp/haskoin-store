@@ -29,10 +29,7 @@ module Haskoin.Store.Web.Addresses
 where
 
 import Control.Exception (throwIO)
-import Data.ByteString.Builder qualified as BB
-import Data.ByteString.Builder.Extra qualified as BB
-import Data.ByteString.Lazy qualified as BL
-import Haskoin (Address, KnownNetwork, addrJson)
+import Haskoin (KnownNetwork)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -83,30 +80,15 @@ refStream = \case
     encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
 -- | The stream of unspent outputs read in pages, in hand if the first page
--- holds them all. Each page is written with the JSON of an
--- address made once for the outputs of it in a row ('unspentJsonWith'),
--- and not once for each: a long list is mostly of one address, and its
--- JSON is a fifth of the work of an output.
+-- holds them all. Outputs of one address in a row share its JSON
+-- ('unspentJsonList'): a long list is mostly of one address, and its JSON is
+-- a fifth of the work of an output.
 unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
 unspentStream = \case
-  Pages xs [] -> streamOfEncoded (encoded Nothing xs)
-  Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap (encoded Nothing))) (return (Just xs) : more))
+  Pages xs [] -> streamOfEncoded (encoded xs)
+  Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap encoded)) (return (Just xs) : more))
   where
-    encoded _ [] = []
-    encoded seen (u : us) = Encoded {bytes = unspentJsonWith json u, value = u} : encoded seen' us
-      where
-        (json, seen') = case (u.address, seen) of
-          (Just a, Just (b, j)) | a == b -> (j, seen)
-          -- the first of a row is written as usual, and the bytes for
-          -- the rest are made only if the next output has its address
-          (Just a, _) -> (addrJson a, Just (a, addressJson a))
-          (Nothing, _) -> (BB.byteString "null", seen)
-    addressJson :: (KnownNetwork n) => Address n -> BB.Builder
-    addressJson =
-      BB.byteString
-        . BL.toStrict
-        . BB.toLazyByteStringWith (BB.untrimmedStrategy 128 BB.smallChunkSize) BL.empty
-        . addrJson
+    encoded us = zipWith (\bytes value -> Encoded {bytes, value}) (unspentJsonList us) us
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
 -- transactions of an address, in pieces. Which transactions they are is

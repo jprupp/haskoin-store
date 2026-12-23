@@ -217,7 +217,7 @@ withStoreNode cfg lc files redis db pub action = do
   let bounds = Mirror.defaultConfig chain
   lk <- newNodeLink lc
   -- the node's files, watched from the start
-  shared <- startShared cfg.net files db
+  shared <- startShared cfg.net cfg.folder files db
   -- the node's best block as the follower last heard it: the member
   -- votes with it, and asks the node nothing on a clock
   lastBest <- newTVarIO Nothing
