@@ -295,7 +295,7 @@ poolViewTest bed = do
         (bals,) <$> q.xPubTxs x [] defaultLimits
       answer view tip = do
         let ask = \pin r pool _ -> fleetQuery bed.a pin r pool >>= listed
-        (,) <$> answeringFrom bed.a (Just view) tip ask <*> answeringWith bed.a tip ask
+        (,) <$> answeringFrom bed.a (Just view) tip (\_ -> ask) <*> answeringWith bed.a tip ask
   payKey bed x [0] True
   payKey bed x [1] False
   withAsync (memberListen bed.a) $ \listener -> do
@@ -364,7 +364,7 @@ viewCallsTest bed = do
           bed.a
           view
           tip
-          ( \pin r pool _ -> do
+          ( \_ pin r pool _ -> do
               q <- fleetQuery bed.a pin r pool
               (,,) <$> counted (listsOf q as) <*> counted (q.getBalances as) <*> counted (mapM q.getBalance as)
           )
@@ -404,7 +404,7 @@ viewMovesTest bed = do
     v <- viewNow bed
     let with :: PoolView -> (StoreRead 'BtcRegTest -> IO a) -> IO a
         with seen act =
-          answeringFrom bed.a (Just seen) seen.tip (\pin r pool _ -> fleetQuery bed.a pin r pool >>= act)
+          answeringFrom bed.a (Just seen) seen.tip (\_ pin r pool _ -> fleetQuery bed.a pin r pool >>= act)
             >>= maybe (fail "No view of the fleet tip") return
         everything q = (,,) <$> listsOf q [quiet] <*> listsOf q [quiet, busy] <*> q.getBalances [quiet, busy]
         count ((refs, _), _, _) = length refs
@@ -442,7 +442,7 @@ viewPassedTest bed = do
   withAsync (memberListen bed.a) $ \listener -> do
     link listener
     v <- viewNow bed
-    done <- answeringFrom bed.a (Just v) v.tip $ \pin r pool _ -> do
+    done <- answeringFrom bed.a (Just v) v.tip $ \_ pin r pool _ -> do
       let count (m, as) = map (.txs) . (.totals) <$> walletRead m pin r pool (Newest 5 Nothing) [x] as
           reads' = [(m, as) | m <- [bed.a, off], as <- [[quiet], []]]
           found = forM_ reads' $ \c -> count c `shouldReturn` [2]

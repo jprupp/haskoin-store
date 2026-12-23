@@ -1530,25 +1530,30 @@ answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r po
 answeringWith ::
   (KnownNetwork n) =>
   Member n -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
-answeringWith m = answeringFrom m Nothing
+answeringWith m tip action = answeringFrom m Nothing tip (\_ -> action)
 
 -- | 'answeringWith', or, given a view of the pool in memory
 -- ("Haskoin.Store.Fleet.PoolView"), at its tip and version: the request
 -- asks Redis nothing to confirm them, and reads of the pool that the
 -- view's sets say find nothing are answered without Redis ('viewedPool').
--- The tip must be the view's.
+-- The tip must be the view's. The action is also given the block of the
+-- tip.
 --
 -- Without a view, each read of Redis that takes a state raises the mark
 -- of the store, so that no later request answers from an older view.
 answeringFrom ::
   (KnownNetwork n) =>
-  Member n -> Maybe PoolView -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
+  Member n ->
+  Maybe PoolView ->
+  ByteString ->
+  (BlockHash -> Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) ->
+  IO (Maybe a)
 answeringFrom m given tip action = case decodeSmall tip of
   Left _ -> return Nothing
   Right block -> withViewAt m.views block $ \r -> case given of
     Just v -> do
       pin <- pinAt tip (v.word, v.version)
-      action pin r (viewedPool v (redisPool m.db.net m.redis m.keys pin (return ()))) (return ())
+      action block pin r (viewedPool v (redisPool m.db.net m.redis m.keys pin (return ()))) (return ())
     Nothing -> do
       -- whether a read of Redis since the request began found the tip
       -- there
@@ -1567,7 +1572,7 @@ answeringFrom m given tip action = case decodeSmall tip of
                         raiseMark m.viewing (word, version)
                         writeIORef checked True
                       _ -> throwIO TipMoved
-      action pin r (redisPool m.db.net m.redis m.keys pin (writeIORef checked True)) confirm
+      action block pin r (redisPool m.db.net m.redis m.keys pin (writeIORef checked True)) confirm
 
 -------------------------------------------------------------------------------
 -- Extended public keys
