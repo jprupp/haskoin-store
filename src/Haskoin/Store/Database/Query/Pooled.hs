@@ -391,14 +391,14 @@ getManyTxData r pool hs = do
   found <- known r pool (\_ td -> return td) hs
   return [Map.lookup h found | h <- hs]
 
--- | Transactions, in the order of the hashes, each with what a function
--- makes of it in the thread that read it.
-getTransactionsWith :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (Transaction n -> BS.ByteString) -> [TxHash] -> IO [(Transaction n, BS.ByteString)]
+-- | What a function makes of transactions, in the order of the hashes, each
+-- in the thread that read the transaction, which is not kept.
+getTransactionsWith :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (Transaction n -> BS.ByteString) -> [TxHash] -> IO [BS.ByteString]
 getTransactionsWith r pool make hs = do
   found <- known r pool made hs
   return (mapMaybe (`Map.lookup` found) hs)
   where
-    made h td = let t = toTransactionWithId h td in (t,) <$> evaluate (make t)
+    made h td = evaluate (make (toTransactionWithId h td))
 
 -- | The transactions of a block, in pieces of at most the size given, as
 -- 'getBlockTransactions' gives them: from the block files when they hold

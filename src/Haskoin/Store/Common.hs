@@ -301,12 +301,13 @@ data StoreRead (n :: Net) = StoreRead
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
-    -- | those of some transactions that 'getTransactions' would give, in
-    -- the order of their hashes, each with what a function makes of it, by
-    -- the thread that read it: a long list is shared with the cores that
-    -- are free ("Haskoin.Store.Cores"), and so is the encoding of its
-    -- answer when the function does that
-    getTransactionsWith :: (Transaction n -> ByteString) -> [TxHash] -> IO [(Transaction n, ByteString)],
+    -- | what a function makes of those of some transactions that
+    -- 'getTransactions' would give, in the order of their hashes. The
+    -- thread that read a transaction makes it: a long list is shared with
+    -- the cores that are free ("Haskoin.Store.Cores"), and so is the
+    -- encoding of its answer when the function does that. The transactions
+    -- themselves are not kept: each may be collected once its bytes are made
+    getTransactionsWith :: (Transaction n -> ByteString) -> [TxHash] -> IO [ByteString],
     -- | those of some transactions that 'getManyTxBytes' would give, each
     -- with what a function makes of it, as 'getTransactionsWith' does
     getTxBytesWith :: (ByteString -> ByteString) -> [TxHash] -> IO [(ByteString, ByteString)],
