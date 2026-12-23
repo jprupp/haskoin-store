@@ -108,6 +108,7 @@ import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common
   ( Limits (..),
+    Pages (..),
     Start (..),
     StoreRead (..),
     defaultLimits,
@@ -131,6 +132,9 @@ import Haskoin.Store.Data
     XPubUnspent (..),
     confirmed,
   )
+import Haskoin.Store.Database.Chain (ChainView (..))
+import Haskoin.Store.Database.Chain qualified as C
+import Haskoin.Store.Database.Folder (Held (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( From (..),
@@ -143,7 +147,9 @@ import Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     withJoin,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withFixed)
+import Haskoin.Store.Database.Reader qualified as NR
+import Haskoin.Store.Database.Schema (addressesName)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Lease (releaseLease)
@@ -247,6 +253,8 @@ spec = do
       (`withBed` joinStartTest)
     it "passes over as many transactions as an offset says, for a wallet and for one address" $
       (`withBed` joinSkipTest)
+    it "reads the history of one address and not its balance" $
+      (`withBed` joinAloneTest)
     it "answers the native queries of addresses and keys as the scan does" $
       (`withBed` joinQueryTest)
     it
@@ -2005,20 +2013,20 @@ scanned bed xs loose = atTip bed $ \q -> do
     <*> pure [(xPubSummary b, xPubTxCount b) | b <- bals]
 
 -- | The join gives what the scan gives, for keys alone, addresses alone and
--- both, with read one giving every page or one; the coins of the pages with
--- coins are those of the scan, and every page gives the balances of the
--- scan.
+-- both, with read one giving every page or one; the coins of a read of the
+-- funded addresses are those of the scan, and every page gives the balances
+-- of the scan.
 joinTest :: Bed 'BtcRegTest -> IO ()
 joinTest bed = do
   (xs, loose) <- joinWallet bed
   forM_ [(xs, loose), (xs, []), ([], loose), (take 1 xs, drop 1 loose)] $ \(ks, as) -> do
     want <- scanned bed ks as
     want.refs `shouldSatisfy` (\t -> null ks && null as || not (null t))
-    withWallet bed (Newest 100000 Nothing) ks as (return ()) joined `shouldReturn` want
-    -- one page at first: the rest of the pages come as the join reaches
-    -- them, and the coins need every page
-    got <- withWallet bed (Newest 1 Nothing) ks as (return ()) joined
-    (got.refs, got.sums) `shouldBe` (want.refs, want.sums)
+    -- every page, or one page at first, whose rest come as the join
+    -- reaches them; the coins are read when they are what is wanted
+    forM_ [100000, 1] $ \n -> do
+      got <- withWallet bed (Newest n Nothing) ks as (return ()) joined
+      (got.refs, got.sums) `shouldBe` (want.refs, want.sums)
     funded <- withWallet bed Funded ks as (return ()) joined
     funded.outs `shouldBe` want.outs
     bals <- atTip bed (\q -> mapM q.xPubBals ks)
@@ -2060,6 +2068,35 @@ joinSkipTest bed = do
       whole <- groupsOf r FromTop 0 w >>= groupRefs r
       forM_ [0 .. length whole + 1] $ \k ->
         (groupsOf r FromTop k w >>= groupRefs r) `shouldReturn` drop k whole
+
+-- | The transactions of one address are read from its history alone: with a
+-- view that has no single record of @addresses@ to give, the answer is that
+-- of the scan, in one list and in pages.
+joinAloneTest :: Bed 'BtcRegTest -> IO ()
+joinAloneTest bed = do
+  (_, loose) <- joinWallet bed
+  tip <- fleetTipOf bed
+  answeringWith
+    bed.a
+    tip
+    ( \pin r pool _ -> withFixed r $ \fixed -> case fixed.db of
+        NR.Live _ -> expectationFailure "A live reader for one view"
+        NR.Fixed held -> do
+          let view = held.chain.view
+              find name key
+                | name == addressesName = fail "A balance was read"
+                | otherwise = view.find name key
+              alone = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view {find}}}}
+          q <- fleetQuery bed.a pin alone pool
+          forM_ loose $ \a -> do
+            want <- (pooledRead r pool).getAddressTxs a defaultLimits
+            want `shouldSatisfy` (not . null)
+            q.getAddressTxs a defaultLimits `shouldReturn` want
+            Pages first more <- q.addressesTxPages [a] defaultLimits
+            rest <- mapM (fmap concat) more
+            first <> concat rest `shouldBe` want
+    )
+    >>= maybe (fail "No view of the fleet tip") return
 
 -- | The native queries of addresses and keys that the join answers
 -- ('fleetQuery') give what the scan gives ('pooledRead'), with offsets,

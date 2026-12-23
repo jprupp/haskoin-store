@@ -198,7 +198,7 @@ goldens :: [(String, ByteString, [Text])]
 goldens =
   [ ("a block record", encodeBlockRecord block0, blockHex <> ["000000000000000000000000"]),
     ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["0000006400000028", "01", "000000"]),
-    ("a tx record", encodeTxRecord (TxRecord 1 0x0203 0x04050607), ["00000001", "00000203", "04050607"]),
+    ("a tx record", encodeTxRecord (TxRecord category 1 0x0203 0x04050607), [countHex, "00000001", "00000203", "04050607"]),
     ("a txid", encodeTxId category, [countHex]),
     ("a tx number", encodeTxNumber 0x01020304, ["01020304"]),
     ("a spender (stamp, then input; both big-endian)", encodeSpender (Spender 0x01020304 5), ["01020304", "00000005"]),
@@ -355,7 +355,7 @@ genAddressKey :: Gen AddressKey
 genAddressKey = either error id . addressKeyFrom . BS.pack <$> vectorOf 12 arbitrary
 
 genTxRecord :: Gen TxRecord
-genTxRecord = TxRecord <$> arbitrary <*> arbitrary <*> arbitrary
+genTxRecord = TxRecord <$> arbitraryTxHash <*> arbitrary <*> arbitrary <*> arbitrary
 
 genBlockRecord :: Gen BlockRecord
 genBlockRecord = do

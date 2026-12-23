@@ -13,7 +13,7 @@
 -- those of the blocks.
 --
 -- The outputs that a block spends are found in the model as the store
--- will find them: the txid in the index, confirmed in @ids@, the place of
+-- will find them: the txid in the index, confirmed in @txs@, the place of
 -- the output from @txs@ and @blocks@, and an empty slot in @spenders@.
 module Haskoin.Store.Database.StepSpec
   ( spec,
@@ -222,9 +222,8 @@ locate :: Model -> OutPoint -> Maybe Source
 locate m o = do
   payloads <- M.lookup (R.txidKey o.hash) m.index
   n <- either (const Nothing) Just . R.decodeTxNumber =<< lastOf payloads
-  ident <- record m idsName 32 (fromIntegral n)
-  unless' (ident == R.encodeTxId o.hash)
   r <- either (const Nothing) Just . R.decodeTxRecord =<< record m txsName R.txRecordSize (fromIntegral n)
+  unless' (r.txid == o.hash)
   b <- find (\b -> b.first <= fromIntegral n && fromIntegral n < b.first + fromIntegral b.count) (blockRecords m)
   let position = fromIntegral n - b.first
       end
@@ -386,7 +385,7 @@ fromRocks net db blocks = do
     forM (zip [0 .. length b.txs - 1] firsts) $ \(i, fo) ->
       case (recordPlace bytes i, recordId bytes i) of
         (Just (offset, coins'), Just h) ->
-          return (R.encodeTxRecord R.TxRecord {offset, coins = coins', firstOutput = fromIntegral fo}, R.encodeTxId h)
+          return (R.encodeTxRecord R.TxRecord {txid = h, offset, coins = coins', firstOutput = fromIntegral fo})
         _ -> fail "no record of a transaction"
   let firstOutputs = scanl (+) 0 [sum (map (length . (.outputs)) b.txs) | b <- blocks]
       blockRecord ((h, b, bh, places), fo) =
@@ -414,8 +413,7 @@ fromRocks net db blocks = do
       { arrays =
           M.fromList
             [ (blocksName, B.concat (map blockRecord (zip heads firstOutputs))),
-              (txsName, B.concat (map fst allTxs)),
-              (idsName, B.concat (map snd allTxs))
+              (txsName, B.concat allTxs)
             ],
         slots,
         grown = fromIntegral (last firstOutputs),

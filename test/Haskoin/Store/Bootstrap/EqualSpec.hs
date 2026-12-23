@@ -70,7 +70,7 @@ import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest, revertBlock)
 import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Rocks.Writer (getBestBlock, runWriterReport)
-import Haskoin.Store.Database.Schema (addressesName, coinsName, idsName, spendersName, tokensName, txidsName, txsName)
+import Haskoin.Store.Database.Schema (addressesName, coinsName, spendersName, tokensName, txidsName, txsName)
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (StepInput (..), blockStep)
 import Haskoin.Store.Database.StepSpec (Model (..), apply, emptyModel, locate, records, sameTables)
@@ -266,11 +266,10 @@ folderModel path schema = do
     bound <- case [e.bound | e <- v.opened.manifest.slots, e.name == spendersName] of
       [b] -> pure b
       _ -> fail "no bound of the spenders"
-    ids <- table S.arrayTable idsName
+    txs <- table S.arrayTable txsName
     txids <- table S.indexTable txidsName
-    idBytes <- S.element v ids 0 (fromIntegral (S.count v ids))
-    keys <- forM [B.take 32 (B.drop at idBytes) | at <- [0, 32 .. B.length idBytes - 32]] $ \bytes ->
-      either fail (pure . R.txidKey) (R.decodeTxId bytes)
+    keys <- forM [0 .. S.count v txs - 1] $ \n ->
+      S.element v txs n 1 >>= either fail (pure . R.txidKey . (.txid)) . R.decodeTxRecord
     -- the candidates of a key that are its own, as the store confirms
     -- them: the index is a hash index, and gives others too
     let own k payload = case R.decodeTxNumber payload of

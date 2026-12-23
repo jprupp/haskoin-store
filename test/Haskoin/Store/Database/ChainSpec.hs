@@ -61,6 +61,7 @@ import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex qualified as NI
+import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
@@ -76,6 +77,7 @@ import Haskoin.Store.Database.Records
     balanceKey,
     catTxMarker,
     coinKey,
+    decodeTxId,
     encodeBalance,
     encodeBlockRecord,
     encodeCoin,
@@ -87,6 +89,7 @@ import Haskoin.Store.Database.Records
     encodeTxRecord,
     rowKey,
     tokensKey,
+    txRecordSize,
     txidKey,
   )
 import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
@@ -111,7 +114,6 @@ import Haskoin.Store.Database.Schema
     blockModeTag,
     blocksName,
     coinsName,
-    idsName,
     leftForGoodTag,
     spendersName,
     tokensName,
@@ -161,6 +163,22 @@ spec = describe "The reads of a view of the sediment folder" $ do
     sameReads bchRegTest holdersChain >>= quickCheck'
   it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
     sameReads btcRegTest wideChain >>= quickCheck'
+  it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
+    let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+    (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
+    let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view Blocks.noBlocks
+        gives numbers asked = do
+          C.getTxIdsIn chain [(n, MemRef 0) | n <- numbers] `shouldReturn` map idOf numbers
+          reads' `shouldReturn` [(txsName, from, n) | (from, n) <- asked]
+    gives [] []
+    gives [7] [(7, 1)]
+    gives [10, 3000, 12, 3001, 10, 4999, 11] [(10, 3), (3000, 2), (4999, 1)]
+    -- a number more than 100 past the one before starts a read, and so does
+    -- one 1,024 past the first
+    gives [0, 201, 100] [(0, 101), (201, 1)]
+    gives [1100, 1000 .. 0] [(0, 1001), (1100, 1)]
+    C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
   where
     folding = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
     quickCheck' p =
@@ -319,6 +337,18 @@ folderReads opts net txss = withViewOf net txss $ \db _ made ->
       -- the bodies, one by one and by blocks, and the raw blocks
       bodiesRocks <- chainTxData db made.refs
       bodies <- NB.chainTxData r made.refs
+      -- transactions by their ids, with the spenders of their outputs, and
+      -- their bytes: the record that confirms an id is the only one read
+      spentRocks <- Q.withChainSpenders db (zip (map fst made.refs) bodiesRocks)
+      ((spent, inBytes), bytesReads) <- NR.withFixed r $ \fixed -> case fixed.db of
+        NR.Fixed held -> do
+          (view, reads') <- counted held.chain.view
+          let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
+          tds <- NB.chainTxDataSpent at (unknownHash : map fst made.refs)
+          _ <- reads'
+          raw <- NB.chainTxBytes at (unknownHash : map fst made.refs)
+          ((tds, raw),) <$> reads'
+        NR.Live _ -> fail "a live reader for one view"
       byBlocks <- forM blocks $ \(b, _, _) -> do
         let hash = headerHash b.header
         bd <- Q.getBlock db hash >>= maybe (fail "no block") return
@@ -343,6 +373,13 @@ folderReads opts net txss = withViewOf net txss $ \db _ made ->
             same "tags of the newest view" set carried,
             same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
             same "bodies of the transactions" bodiesRocks bodies,
+            same "transactions with spenders" (Map.fromList (zip (map fst made.refs) spentRocks)) spent,
+            same "bytes of the transactions" (Map.fromList (zip (map fst made.refs) (map (encode . (.tx)) bodiesRocks))) inBytes,
+            same "a transaction with a spender" True (any (not . IntMap.null . (.spenders)) spent),
+            same
+              "reads of the records of transactions, one for each"
+              (length made.refs)
+              (length [() | (name, _, _) <- bytesReads, name == txsName]),
             same "bodies of the blocks" (map fst byBlocks) (map snd byBlocks),
             same "raw blocks" (map fst raws) (map snd raws),
             same "raw blocks found" True (all (\(a, _) -> a /= Nothing) raws)
@@ -430,11 +467,10 @@ viewOf db blockTxs = do
         | ((hash, b, _), fo, oc) <- zip3 heads firstOuts blockOuts
         ]
       txRecords =
-        [ encodeTxRecord TxRecord {offset = 0, coins = 0, firstOutput = fromIntegral k}
+        [ encodeTxRecord TxRecord {txid = txHash tx, offset = 0, coins = 0, firstOutput = fromIntegral k}
         | (_, _, txs) <- heads,
-          k <- init (scanl (+) 0 (outsOf txs))
+          (tx, k) <- zip txs (scanl (+) 0 (outsOf txs))
         ]
-      ids = [encodeTxId (txHash tx) | (_, _, txs) <- heads, tx <- txs]
       firstsV = Map.fromList (zip [0 :: Word32 ..] firsts)
       blockFirstOut = Map.fromList (zip [0 :: Word32 ..] firstOuts)
       txFirstOut = Map.fromList [((h, p), fromIntegral k) | (h, (_, _, txs)) <- zip [0 :: Word32 ..] heads, (p, k) <- zip [0 ..] (init (scanl (+) 0 (outsOf txs)))]
@@ -472,7 +508,7 @@ viewOf db blockTxs = do
     other -> fail ("a key of cat-out: " <> show other)
   let number32 ref = fromIntegral (numberOf ref) :: Word32
       -- each txid has the number of another transaction too, older than
-      -- its own: a candidate that @ids@ does not confirm
+      -- its own: a candidate that @txs@ does not confirm
       index =
         Map.fromListWith
           (<>)
@@ -482,8 +518,7 @@ viewOf db blockTxs = do
       arrays =
         Map.fromList
           [ (blocksName, (224, B.concat records)),
-            (txsName, (12, B.concat txRecords)),
-            (idsName, (32, B.concat ids))
+            (txsName, (txRecordSize, B.concat txRecords))
           ]
       runs =
         Map.fromList
@@ -553,12 +588,25 @@ mapView arrays (slots, spenders) index runs step =
       | name == spendersName = slots
       | otherwise = maybe 0 (\(size, bytes) -> fromIntegral (B.length bytes `div` size)) (Map.lookup name arrays)
 
+-- | A view that keeps what is read of its arrays, and what was read since
+-- it was asked last: the array, the first record and how many.
+counted :: ChainView -> IO (ChainView, IO [(Name, Word64, Int)])
+counted view = do
+  seen <- newIORef []
+  let element name from n = do
+        atomicModifyIORef' seen (\rs -> ((name, from, n) : rs, ()))
+        view.element name from n
+  return (view {element}, reverse <$> atomicModifyIORef' seen ([],))
+
+-- | The id of a transaction that no block has.
+unknownHash :: TxHash
+unknownHash = txHash (Tx 9 [] [] [] (LockTime 0))
+
 -- | Every read of the database and of the view, on the blocks, the
 -- transactions, the addresses and the categories of the chain.
 compareReads :: forall n. (KnownNetwork n) => DatabaseReader n -> C.Chain n -> Made n -> IO Property
 compareReads db chain made = do
   let best = fromIntegral (length made.hashes) - 1 :: Word32
-      unknownHash = txHash (Tx 9 [] [] [] (LockTime 0))
       unknownBlock = case genesisBlock @n of
         Block g _ -> headerHash (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
       positions = [BlockRef h p | h <- nub [0, 1, best `div` 2, best, best + 1], p <- [0, 1, maxBound]]
@@ -594,7 +642,7 @@ compareReads db chain made = do
       [ same "tx refs" <$> mapM (Q.getTxRef db) ths <*> mapM (C.getTxRef chain) ths,
         same "ids of numeric identifiers" [[th] | (th, _) <- made.refs] <$> mapM (C.getTxIdsNumbered chain . numericOf . fst) made.refs,
         same "id of an unknown numeric identifier" [] <$> C.getTxIdsNumbered chain (numericOf unknownHash),
-        same "lists of tx refs" <$> Q.getTxRefs db ths <*> C.getTxRefs chain ths,
+        same "lists of transactions" [(th, ref) | (th, ref) <- made.refs] . map (fmap (.ref)) <$> C.findTxs chain ths,
         same "txids at places" <$> Q.getTxIdsAt db (reverse (map snd made.refs)) <*> C.getTxIdsAt chain (reverse (map snd made.refs)),
         return (same "places of numbers" (map fst oldPlaces) (map fst newPlaces)),
         return (same "slots of numbers" numbers (map snd newPlaces)),
@@ -602,9 +650,6 @@ compareReads db chain made = do
         same "spenders" <$> mapM (Q.getChainSpender db) outpoints <*> mapM (C.getChainSpender chain) outpoints,
         same "spenders of transactions" <$> Q.chainSpendersOf db oldTds <*> C.chainSpendersOf chain newTds,
         same "spenders of transactions, the last first" <$> Q.chainSpendersOf db (reverse oldTds) <*> C.chainSpendersOf chain (reverse newTds),
-        same "transactions with spenders"
-          <$> (map (IntMap.toList . (.spenders)) <$> Q.withChainSpenders db [(txHash td.tx, td) | td <- oldTds])
-          <*> (map (IntMap.toList . (.spenders)) <$> C.withChainSpenders chain [(txHash td.tx, td) | td <- newTds]),
         same "unspent outputs" <$> mapM (Q.getUnspent db) outpoints <*> mapM (C.getUnspent chain body) outpoints
       ]
   -- addresses

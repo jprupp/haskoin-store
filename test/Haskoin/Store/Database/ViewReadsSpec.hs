@@ -112,7 +112,7 @@ spec = describe "The reads of the chain" $ do
       refused "withPlaces" (Q.withPlaces db (\places -> void (Q.placeAt places 0)))
   it "of many balances and places are made on several threads, in the order asked" $
     withDb $ \db -> do
-      _ <- mine db []
+      replicateM_ 2 (mine db [])
       addr <- payee
       cores <- getNumCapabilities
       others <- mapM (either fail return . scriptToAddressBS . unusedScript) [1 .. 300]
@@ -120,7 +120,7 @@ spec = describe "The reads of the chain" $ do
           pieces = min 5 cores
           addrs = take 150 others <> [addr] <> drop 150 others
           ids = map (txHash . paying) [1 .. 300]
-          asked = take 150 ids <> [txHash (coinbase 1)] <> drop 150 ids
+          asked = take 150 ids <> [txHash (coinbase 2)] <> drop 150 ids <> [txHash (coinbase 1)]
       threads <- newIORef []
       let note = myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))
           used = length . nub <$> readIORef threads <* writeIORef threads []
@@ -131,8 +131,8 @@ spec = describe "The reads of the chain" $ do
         map (.address) balances `shouldBe` addrs
         [b | b <- balances, b /= zeroBalance b.address] `shouldSatisfy` ((== [addr]) . map (.address))
         used `shouldReturn` pieces
-        C.getTxRefs c' asked
-          `shouldReturn` [if h == txHash (coinbase 1) then Just (BlockRef 1 0) else Nothing | h <- asked]
+        found <- C.findTxs c' asked
+        map (fmap (.ref)) found `shouldBe` [(txHash (coinbase 2), BlockRef 2 0), (txHash (coinbase 1), BlockRef 1 0)]
         used `shouldReturn` pieces
         -- a few stay on the thread that asks
         _ <- C.getBalances c' (take 10 addrs)

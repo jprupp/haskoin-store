@@ -41,7 +41,6 @@ module Haskoin.Store.Database.Query
 
     -- * Transactions
     getTxRef,
-    getTxRefs,
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
@@ -49,7 +48,6 @@ module Haskoin.Store.Database.Query
     getChainSpender,
     outputPlaces,
     chainSpendersOf,
-    withChainSpenders,
 
     -- * Addresses
     getBalance,
@@ -195,10 +193,6 @@ chainRefsC r = C.chainRefsC (fixedChain "chainRefsC" r)
 getTxRef :: DatabaseReader n -> TxHash -> IO (Maybe BlockRef)
 getTxRef r h = withChain r (`C.getTxRef` h)
 
--- | 'getTxRef' of each of some transactions, in their order.
-getTxRefs :: DatabaseReader n -> [TxHash] -> IO [Maybe BlockRef]
-getTxRefs r hs = withChain r (`C.getTxRefs` hs)
-
 -- | The ids of the main chain with a numeric identifier of the
 -- Blockchain.info API.
 getTxIdsNumbered :: DatabaseReader n -> Word64 -> IO [TxHash]
@@ -223,10 +217,6 @@ getChainSpender r p = withChain r (`C.getChainSpender` p)
 -- | The inputs of blocks that spend the outputs of transactions.
 chainSpendersOf :: DatabaseReader n -> [TxData n] -> IO [IntMap.IntMap Spender]
 chainSpendersOf r tds = withChain r (`C.chainSpendersOf` tds)
-
--- | Records of transactions with the spenders of their outputs added.
-withChainSpenders :: DatabaseReader n -> [(TxHash, TxData n)] -> IO [TxData n]
-withChainSpenders r tds = withChain r (`C.withChainSpenders` tds)
 
 -------------------------------------------------------------------------------
 -- Addresses

@@ -58,6 +58,7 @@ module Haskoin.Store.Common
     blockAtOrAfter,
     blockAtOrBefore,
     blockAtOrAfterMTP,
+    coinbaseOnly,
     mainBlockTime,
     nextSubsidy,
     xPubSummary,
@@ -114,7 +115,7 @@ import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Word (Word32, Word64)
 import Haskoin
-import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..), headerChainView)
 import Haskoin.Store.Data
   ( Balance (..),
@@ -763,6 +764,15 @@ blockAtOrAfterMTP r q =
     Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
     Right Nothing -> return Nothing
     Right (Just h) -> r.getBlock h
+
+-- | A reader whose blocks list no transaction but their coinbase, if the
+-- flag is 'True' (the parameter @notx@ of the API): it reads the row of a
+-- block and one id, however many transactions the block has.
+coinbaseOnly :: Bool -> StoreRead n -> StoreRead n
+coinbaseOnly False r = r
+coinbaseOnly True r = r {getBlock = \h -> r.getBlockHead h >>= mapM short}
+  where
+    short b = withTxIds b . concat <$> sequence (take 1 (r.getBlockTxIds 1 b))
 
 -- | The time of the block of the main chain at a height, given how to read
 -- the blocks at a height and a block: those of a t'StoreRead', or of an

@@ -1,5 +1,3 @@
-{-# LANGUAGE RecordWildCards #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.Blocks
 -- Copyright   : (c) Haskoin Developers
@@ -60,11 +58,7 @@ handleBlock ::
   GetBlock ->
   IO (BlockData n)
 handleBlock st p (GetBlock h (NoTx noTx)) = withMetrics st (.block) $ do
-  p.query.getBlock h >>= \case
-    Nothing ->
-      throwIO ThingNotFound
-    Just b -> do
-      return $ pruneTx noTx b
+  (coinbaseOnly noTx p.query).getBlock h >>= maybe (throwIO ThingNotFound) return
 
 -- | Blocks by hash, without duplicates, leaving out unknown ones.
 getBlocks ::
@@ -73,7 +67,7 @@ getBlocks ::
   Bool ->
   IO [BlockData n]
 getBlocks p hs notx =
-  (pruneTx notx <$>) . catMaybes <$> mapM (p.query.getBlock) (nub hs)
+  catMaybes <$> mapM (coinbaseOnly notx p.query).getBlock (nub hs)
 
 -- | Handler for @GET \/blocks?blocks=…@: several blocks by hash.
 handleBlocks ::
@@ -85,11 +79,6 @@ handleBlocks st p (GetBlocks hs (NoTx notx)) =
   withMetrics st (.block) $ do
     checkNamed st "blocks" (length hs)
     getBlocks p hs notx
-
--- | Keep only the coinbase in the list of transactions of a block, if the flag is 'True'.
-pruneTx :: Bool -> BlockData n -> BlockData n
-pruneTx False b = b
-pruneTx True BlockData {..} = BlockData {txs = take 1 txs, ..}
 
 -- | Handler for @GET \/block\/:block\/raw@: a block by hash, serialized in the node's wire format.
 handleBlockRaw :: WebState n -> Pinned n -> GetBlockRaw -> IO (Stream ByteString)
@@ -109,7 +98,7 @@ handleBlockBest ::
   IO (BlockData n)
 handleBlockBest st p (GetBlockBest (NoTx notx)) =
   withMetrics st (.block) $
-    (bestBlock p.query) >>= maybe (throwIO ThingNotFound) (return . pruneTx notx)
+    bestBlock (coinbaseOnly notx p.query) >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/block\/best\/raw@: the best block, serialized.
 handleBlockBestRaw :: WebState n -> Pinned n -> GetBlockBestRaw -> IO (Stream ByteString)
@@ -126,13 +115,14 @@ handleBlockLatest ::
   IO [BlockData n]
 handleBlockLatest st p (GetBlockLatest (NoTx noTx)) =
   withMetrics st (.block) $
-    p.query.getBestBlock >>= maybe (throwIO ThingNotFound) (go [] <=< p.query.getBlock)
+    p.query.getBestBlock >>= maybe (throwIO ThingNotFound) (go [] <=< blockOf)
   where
+    blockOf = (coinbaseOnly noTx p.query).getBlock
     go acc Nothing = return $ reverse acc
     go acc (Just b)
       | b.height <= 0 = return $ reverse acc
-      | length acc == 99 = return . reverse $ pruneTx noTx b : acc
-      | otherwise = go (pruneTx noTx b : acc) =<< p.query.getBlock b.header.prev
+      | length acc == 99 = return . reverse $ b : acc
+      | otherwise = go (b : acc) =<< blockOf b.header.prev
 
 -- | Handler for @GET \/block\/height\/:height@: the blocks at a height.
 handleBlockHeight ::
@@ -175,10 +165,8 @@ handleBlockTime ::
   GetBlockTime ->
   IO (BlockData n)
 handleBlockTime st p (GetBlockTime (TimeParam t) (NoTx notx)) =
-  withMetrics st (.block) $ do
-    C.blockAtOrBefore p.query t >>= \case
-      Nothing -> throwIO ThingNotFound
-      Just b -> return $ pruneTx notx b
+  withMetrics st (.block) $
+    C.blockAtOrBefore (coinbaseOnly notx p.query) t >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/block\/mtp\/:time@: the first block with a median time past at or after a time.
 handleBlockMTP ::
@@ -187,10 +175,8 @@ handleBlockMTP ::
   GetBlockMTP ->
   IO (BlockData n)
 handleBlockMTP st p (GetBlockMTP (TimeParam t) (NoTx notx)) =
-  withMetrics st (.block) $ do
-    C.blockAtOrAfterMTP p.query t >>= \case
-      Nothing -> throwIO ThingNotFound
-      Just b -> return $ pruneTx notx b
+  withMetrics st (.block) $
+    C.blockAtOrAfterMTP (coinbaseOnly notx p.query) t >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/block\/time\/:time\/raw@: the last block with a timestamp at or before a time, serialized.
 handleBlockTimeRaw :: WebState n -> Pinned n -> GetBlockTimeRaw -> IO (Stream ByteString)

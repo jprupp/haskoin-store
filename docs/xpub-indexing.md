@@ -146,8 +146,8 @@ first, as a stream of groups. A group is one transaction with the members it tou
 Every endpoint that lists the transactions of addresses or keys uses it.
 
 - A member from a page brings its head. The join reads its history only when the page asked for goes below it.
-- A loose member brings its balance record: no transaction means no read, and otherwise one range read at its newest
-  row.
+- A loose member brings nothing. In a join of several members, its balance record is read: no transaction means no
+  more reads, and otherwise one range read at its newest row. The join of one address reads that range alone.
 - A member that the pool touches starts with its postings.
 - Above the bound of a key the join knows everything. When it reaches the bound, it asks for the next pages of
   that key. This is a rule on data that cannot change.
