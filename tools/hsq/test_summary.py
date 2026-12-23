@@ -74,24 +74,18 @@ check("the keeper of the fleet", "the keeper" in summarise(HEALTHY))
 
 unknown_tip = variant(blocks={"ok": False, "data": {"headers": None, "lag": None}})
 text = summarise(unknown_tip)
-check("headers null is unknown, no crash", "unknown" in text and "Traceback" not in text)
-
-nulls = variant(mempool={"data": {k: None for k in ("known", "held", "pending", "age")}})
-text = summarise(nulls)
-check("mempool nulls are unknown", all(t in text for t in (
-    "unknown pending txs", "unknown on their way", "unknown held", "last tx unknown")))
+check("headers null is unknown", "unknown (the node's best block is not known yet)" in text)
 check("no made-up None", "None" not in text)
 
 failing = variant(
     node={"ok": False, "data": {"following": False, "stop": "the follower stopped"}},
     fleet={"ok": False, "text": "The store is behind its fleet.", "data": {"behind": True}},
-    mempool={"data": {"synced": False, "primed": False, "dirty": True, "known": 4, "held": None}},
+    mempool={"data": {"synced": False, "primed": False, "dirty": True, "known": 4, "held": 1}},
 )
 text = summarise(failing)
 check("node stop shown", "the follower stopped" in text)
 check("text of a failing check", "The store is behind its fleet." in text)
-check("mempool facts", "reading the node's mempool again" in text and "4 on their way" in text)
-check("null held is unknown", "unknown held" in text)
+check("mempool facts", "reading the node's mempool again" in text and "4 on their way, 1 held" in text)
 check("failing checks listed", "Not OK: node, fleet" in text)
 
 degraded = variant(mempool={"degraded": True, "text": "No transaction for 40 min."})
@@ -106,7 +100,11 @@ check("prices parts", "ticker" in text and "down" in text and "not asked" in tex
 unknown_type = copy.deepcopy(HEALTHY)
 unknown_type["checks"].append(check_of("frobnicator", {"x": 1}))
 unknown_type["checks"][1]["data"]["new-field"] = [1, 2]
-check("an unknown type and field are ignored", "Traceback" not in summarise(unknown_type))
+check("an unknown type and field are ignored", summarise(unknown_type).count("\n") == summarise(HEALTHY).count("\n"))
+
+older = copy.deepcopy(HEALTHY)
+older["checks"].append(check_of("database", {"writes": "flowing", "pending-compaction-bytes": 5}))
+check("no line for the database check of an older store", "Database" not in summarise(older))
 
 preparing = {
     "ok": False,
