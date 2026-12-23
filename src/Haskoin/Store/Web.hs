@@ -126,13 +126,10 @@ module Haskoin.Store.Web
 
     -- * The Date header
     Dated,
-    newDated,
     newDatedAt,
-    dateNow,
     dateNowAt,
 
     -- * Reports
-    onChange,
     onChangeWith,
 
     -- * Health

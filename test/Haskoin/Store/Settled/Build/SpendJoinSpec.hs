@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The join of spend records with the transactions of a range, on a
 -- range that is made up here. Each case is asked of the rules in
 -- Haskell and of the kernel in C, which must answer the same.

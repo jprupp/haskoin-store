@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Which scripts have an address, and the compact address of each, for
 -- whichever function answers: the cases take the function as an argument
 -- (the kernel in C runs them in "Haskoin.Store.Settled.Kernel.ScanRecordsSpec").

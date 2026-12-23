@@ -26,7 +26,6 @@ module Haskoin.Store.Fleet.PoolView
     mayHoldAddress,
     mayHoldTx,
     maySpendFrom,
-    viewSize,
 
     -- * The store's view
     Viewing (..),

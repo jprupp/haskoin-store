@@ -1,6 +1,3 @@
-{-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The table of block records and the groups of its rows
 -- ("Haskoin.Store.NodeFiles.BlockTable"), on the block files of the
 -- regtest node and on a few made-up records.

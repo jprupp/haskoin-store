@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The controller of the limit on long requests, alone, and the probes of
 -- the scheduler's delay that it follows.
 module Haskoin.Store.Web.CongestionSpec (spec) where

@@ -36,11 +36,8 @@ module Haskoin.Store.Bootstrap.Rows
 
     -- * Into a sediment folder
     addressBucketsFor,
-    addressBucketBytes,
-    addressTaskBytes,
     bytesPerFunding,
     addressRecordsOf,
-    expandAddress,
   )
 where
 

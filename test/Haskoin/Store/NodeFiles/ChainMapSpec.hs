@@ -1,9 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The map of the chain ("Haskoin.Store.NodeFiles.ChainMap") on the
 -- files of a regtest node of Bitcoin Core 32.1 (@test\/data\/regtest@, see its
 -- README), against the chain that the node gives in @chain.json@, the

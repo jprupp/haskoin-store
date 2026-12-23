@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The transactions that a spend record can mean, by the whole ids of
 -- the inputs of its spender, on block 127 of the regtest chain
 -- (@chain.json@). Its four transactions:

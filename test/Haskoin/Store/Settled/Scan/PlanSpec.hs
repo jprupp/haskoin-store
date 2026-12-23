@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The plan of the scan of a chain: the blocks of each file of the
 -- regtest node, and the bytes to read and the memory of each file.
 module Haskoin.Store.Settled.Scan.PlanSpec (spec) where

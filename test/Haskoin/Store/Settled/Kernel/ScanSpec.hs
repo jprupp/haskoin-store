@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The mask of the files, taken off by the kernel in C, against the plain
 -- Haskell function.
 module Haskoin.Store.Settled.Kernel.ScanSpec (spec) where

@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The row of a block without its ids, held to the block that it comes
 -- from: what is written reads back, and the head with the ids of its
 -- transactions is the block.

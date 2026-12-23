@@ -1,9 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The tool @haskoin-node-files@ ("NodeFilesTool", in
 -- @tools\/node-files\/lib@) on the files of the regtest node of
 -- @test\/data\/regtest@: its map against the node's own description of
