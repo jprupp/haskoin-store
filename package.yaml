@@ -214,11 +214,17 @@ executables:
     # collection each time the store has been idle for 0.3 s, which copies the
     # whole live heap; the store wakes many times a second (timers, the
     # fleet's turn, calls), so that would run about once a second all day.
-    # With -I0 a collection runs only when new objects fill the -A area.
+    # With -I0 a collection runs only when new objects fill the -A area, and
+    # when the store asks for one, once it is in sync with its node after its
+    # start (Haskoin.Store.Heap).
+    # -Fd1: after a peak GHC keeps memory for the heap to grow in, and gives a
+    # part of it back at each major collection that a full heap did not force:
+    # half with 1, where the default, 4, takes four collections to halve it.
+    # The three collections after the start rest on it.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -A64m -kc4k -I0 --disable-delayed-os-memory-return"'
+      - '"-with-rtsopts=-N -T -A64m -kc4k -I0 -Fd1 --disable-delayed-os-memory-return"'
     dependencies:
       - async ^>= 2.2.6
       - directory ^>= 1.3.10.1

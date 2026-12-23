@@ -453,6 +453,12 @@ The resident memory of the store is its GHC heap, the newest blocks of the datab
   heap about once a second. The executable is built with `-I0`, which turns it off: a collection runs when new
   objects fill the allocation area. To bring it back, set `GHCRTS=-I0.3` in the environment of the store. If you
   build the store some other way, pass `+RTS -I0 -RTS` yourself.
+- **The store collects three times after its start**, once it has first caught up with its node: that frees what
+  the start read and checked, and gives the memory back. Each of the three stops every thread for as long as a
+  major collection takes, and `rts.major_gcs` counts them. While the store waits for its node, or takes in the
+  blocks that it missed, they have not come yet, and it may hold more memory. The executable is built with
+  `-Fd1`, so that GHC gives back half of the room that it keeps at each; if you build the store some other way,
+  pass `+RTS -Fd1 -RTS` yourself.
 - **A Redis that is gone ends what waits in it.** A Redis that dies closes the connections of the readers of the
   fleet's events and announcements; one whose machine or network vanished is found by TCP keepalive at the
   system's timing (on Linux `net.ipv4.tcp_keepalive_time`, `tcp_keepalive_intvl` and `tcp_keepalive_probes`). The

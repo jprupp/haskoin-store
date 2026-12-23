@@ -76,6 +76,7 @@ import Haskoin.Store.Follower
     followerWalkedFrom,
     withFollower,
   )
+import Haskoin.Store.Heap (settleHeap)
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (startShared)
@@ -265,6 +266,7 @@ withStoreNode cfg lc files redis db pub action = do
           batch = 100,
           keep = cfg.keep,
           folder = cfg.folder,
+          afterStart = settleHeap,
           onSynced = mapM_ noteSynced member,
           logger = withSource "Follower" cfg.logger,
           nodeBest = lastBest

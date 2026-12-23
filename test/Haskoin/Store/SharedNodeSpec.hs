@@ -24,13 +24,16 @@
 --   folder found from it;
 -- * the program decides where it reads its blocks from its command line:
 --   it reads the folder given, refuses with no folder and says what to
---   do, and refuses another folder on its database.
+--   do, and refuses another folder on its database;
+-- * the follower of a new database does what was put off to after the start
+--   once: not while its node refuses its calls, and at the end of its first
+--   walk, before the store is said to be in sync.
 module Haskoin.Store.SharedNodeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
-import Control.Concurrent.STM (atomically, check)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVarIO)
 import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
@@ -65,16 +68,22 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store (Store (..), StoreConfig (..), withStore)
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
+import Haskoin.Store (Store (..), StoreClocks (..), StoreConfig (..), defaultClocks, withStore)
+import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Data (NodeHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Follower (FollowerConfig (..), followerWakeSTM, withFollower)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Manager.Files (startShared)
+import Haskoin.Store.Manager.Fleet (connectDB)
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -110,6 +119,7 @@ import Haskoin.Store.Services
     withValkey,
   )
 import Haskoin.Store.Web (runWebSocket)
+import NQE (withPublisher)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -150,6 +160,9 @@ spec = do
   describe "Where the program reads its blocks, on Bitcoin Core" $
     it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
       commandLine BitcoinCore
+  describe "What the follower puts off to after the start, on Bitcoin Core" $
+    it "is done once, after the first walk that the node lets end, and before the store is in sync" $
+      settles BitcoinCore
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -611,6 +624,71 @@ runUntil program args done = do
       _ -> terminateProcess process >> void (waitForProcess process) >> return Nothing
     wait a >> wait b
     (code,) . reverse <$> readIORef seen
+
+-------------------------------------------------------------------------------
+-- After the start
+-------------------------------------------------------------------------------
+
+-- | What a follower tells of its walks.
+data Told = AfterStart | InSync
+  deriving (Eq, Show)
+
+settles :: NodeKind -> IO ()
+settles kind = withChain "shared-settles" kind [] $ \chain dir blocks -> do
+  let node = chain.node
+  ensureWallet node
+  SomeNetwork net <- pure (nodeNetwork kind)
+  void (generateTo node 3 =<< getNewAddress node)
+  (logger, logged) <- keeping
+  told <- newTVarIO []
+  nodeBest <- newTVarIO Nothing
+  let files = SharedFolder {blocks, index = blocks </> "index"}
+      -- the node refuses the calls of the follower until this file is there
+      cookie = dir </> "cookie"
+      linkConfig =
+        LinkConfig
+          { net,
+            rpc = node.rpcConfig {credentials = CookieFile cookie},
+            zmq = zmqOf node,
+            rpcWait = defaultClocks.rpcWait,
+            rpcServerTimeout = defaultClocks.rpcServerTimeout,
+            logger
+          }
+      tell t = modifyTVar' told (t :)
+      heard = reverse <$> readTVarIO told
+      -- the walk that a wake asks for ends in sync
+      walked follower n = do
+        atomically (followerWakeSTM follower)
+        holdsWithin 60 (((>= n) . length . filter (== InSync)) <$> heard) `shouldReturn` True
+  showingLog logged $
+    connectDB (storeConfig net logger (dir </> "store") chain.redisUrl node) files $ \db -> withPublisher $ \pub -> do
+      shared <- startShared net files db
+      nodeLink <- newNodeLink linkConfig
+      let config =
+            FollowerConfig
+              { importer = ImporterConfig {pub, db, net, onBest = \_ -> return (), stats = Nothing, logger},
+                link = nodeLink,
+                shared,
+                batch = 100,
+                keep = 100,
+                folder = dir,
+                afterStart = atomically (tell AfterStart),
+                onSynced = tell InSync,
+                logger,
+                nodeBest
+              }
+      withFollower config $ \follower -> do
+        atomically (followerWakeSTM follower)
+        holdsWithin 60 (any ("Could not follow the node" `C.isInfixOf`) <$> logged) `shouldReturn` True
+        heard `shouldReturn` []
+        writeFile cookie ("test:" <> node.rpcSecret)
+        walked follower (1 :: Int)
+        heard `shouldReturn` [AfterStart, InSync]
+        void (generateTo node 1 =<< getNewAddress node)
+        walked follower 2
+        heard `shouldReturn` [AfterStart, InSync, InSync]
+        best <- bestOf node
+        Q.getBestBlock db `shouldReturn` Just best
 
 -------------------------------------------------------------------------------
 -- Helpers
