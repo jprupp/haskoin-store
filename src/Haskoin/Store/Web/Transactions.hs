@@ -83,12 +83,21 @@ handleTxs st p (GetTxs txids) = do
   checkNamed st "txids" (length txids)
   if length ids < fewestShared
     then streamOf . catMaybes <$> C.getTransactions p.query ids
-    else encodedList valueOf <$> p.query.getTransactionsWith (strictBytes . fromEncoding . transactionJson.encode) ids
+    else encodedList valueOf <$> p.query.getTransactionsWith jsonOf ids
   where
     ids = nubOrd txids
+    jsonOf t = sizedBytes (jsonRoom t) (fromEncoding (transactionJson.encode t))
     valueOf json =
       either (error . ("The JSON of a transaction does not decode: " <>) . T.unpack) id $
         decodeJson transactionJson (L.fromStrict json)
+
+-- | About the most bytes that the JSON of a transaction takes: its own
+-- bytes in hexadecimal, and the names, numbers, ids and addresses of the
+-- transaction, of each input and of each output. All 12,575 transactions of
+-- the blocks that this was fitted to take less; a long script that an input
+-- spends, or the data of a token, can take more ('sizedBytes').
+jsonRoom :: Transaction n -> Int
+jsonRoom t = 2 * fromIntegral t.size + 300 + 330 * length t.inputs + 200 * length t.outputs
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::

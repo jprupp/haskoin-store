@@ -43,6 +43,7 @@ module Haskoin.Store.Web.State
     quotedHex,
     encodedList,
     strictBytes,
+    sizedBytes,
     transactionPieces,
     priceOutcome,
     priceAges,
@@ -76,6 +77,7 @@ import Data.Bits (toIntegralSized)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
+import Data.ByteString.Builder.Extra (smallChunkSize, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (Serial (..), runPut)
@@ -660,6 +662,13 @@ rawHex = hexBuilder . L.fromStrict
 -- thread than the one that sends it.
 strictBytes :: Builder -> ByteString
 strictBytes = L.toStrict . Builder.toLazyByteString
+
+-- | 'strictBytes' of a builder that writes at most about so many bytes. A
+-- guess that holds makes one buffer of that size, whose unused end stays
+-- with the bytes; what goes past it is written to more buffers, and all of
+-- it copied into one piece.
+sizedBytes :: Int -> Builder -> ByteString
+sizedBytes size = L.toStrict . toLazyByteStringWith (untrimmedStrategy size smallChunkSize) L.empty
 
 -- | A value of its bytes as stored, such as a transaction that the
 -- database holds: bytes that do not decode are a fault, raised with what

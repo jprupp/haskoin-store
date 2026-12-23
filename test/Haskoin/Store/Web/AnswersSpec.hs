@@ -34,7 +34,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytewise (putBE, runPut)
+import Data.Bytewise (Serial (put), putBE, runPut)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sort, (\\))
@@ -62,7 +62,9 @@ import Haskoin
     addrToText,
     addressToScriptBS,
     blockHashToHex,
+    btcRegTest,
     buildMerkleRoot,
+    encodeHex,
     headerHash,
     nullOutPoint,
     txHash,
@@ -73,6 +75,7 @@ import Haskoin.Store (HealthReads (..), Store (..), WebConfig, runWebSocket, ser
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Common (sortTxs)
+import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data
   ( BlockData (..),
     DeriveType (..),
@@ -81,8 +84,8 @@ import Haskoin.Store.Data
     XPubSpec (..),
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (Derived (..), derivedAddrs)
-import Haskoin.Store.Fleet.CacheSpec (Bed (..), coins, settle, withBed, xpub)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
+import Haskoin.Store.Fleet.CacheSpec (Bed (..), coins, settle, withBed, withBedOf, xpub)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
@@ -96,7 +99,7 @@ import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
-import Network.Wai (Request (..), defaultRequest, responseToStream)
+import Network.Wai (Application, Request (..), defaultRequest, responseToStream)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing,
@@ -124,6 +127,11 @@ spec =
     it "are, byte for byte, the stored answers" (`withBed` answersTest)
     it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
+    it "are whole for transactions larger than the room made for them" (`withBed` largeTest)
+    it "take no more memory than they should, for a hundred transactions" $ \r -> do
+      -- all of an answer is made in the thread that asks for it, which counts
+      one <- newFan 1
+      withBedOf btcRegTest (\db -> db {fan = one}) r leanTest
 
 --------------------------------------------------------------------------------
 -- The world
@@ -1103,34 +1111,92 @@ compressionTest bed = do
   tx <- mkTx w ["bank"] [(L i, 10000) | i <- [0 .. 3]]
   mineAt w (stamp 1 3600) [tx]
   withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
-    let txids = T.encodeUtf8 (txHashToHex (txHash tx))
-        allocated coding = do
-          start <- getAllocationCounter
-          forM_ [1 .. answers] $ \_ -> app (asking coding) (drained coding)
-          end <- getAllocationCounter
-          return (fromIntegral (start - end) `div` answers)
-        asking coding =
-          defaultRequest
-            { rawPathInfo = "/transactions",
-              pathInfo = ["transactions"],
-              rawQueryString = "?txids=" <> txids,
-              queryString = [("txids", Just txids)],
-              requestHeaders = [("Accept-Encoding", coding)]
-            }
+    let allocated coding = allocatedBy app coding ["transactions"] [tx]
     -- the first answers fill what the store keeps
     forM_ ["", "gzip", "zstd"] allocated
     plain <- allocated ""
     forM_ ["gzip", "zstd"] $ \coding -> do
       compressed <- allocated coding
       (coding, compressed - plain) `shouldSatisfy` ((< 65536) . snd)
+
+-- | The bytes that the web server allocates in the thread that asks for the
+-- answer with a coding to a path about some transactions, the mean of a few
+-- answers.
+allocatedBy :: Application -> ByteString -> [Text] -> [Tx 'BtcRegTest] -> IO Int
+allocatedBy app coding path txs = do
+  start <- getAllocationCounter
+  forM_ [1 .. answers] $ \_ -> app request drained
+  end <- getAllocationCounter
+  return (fromIntegral (start - end) `div` answers)
   where
-    answers = 20 :: Int
-    drained coding response = do
+    answers = 20
+    txids = T.encodeUtf8 (T.intercalate "," (map (txHashToHex . txHash) txs))
+    request =
+      defaultRequest
+        { rawPathInfo = T.encodeUtf8 (T.concat (map ("/" <>) path)),
+          pathInfo = path,
+          rawQueryString = if null txs then "" else "?txids=" <> txids,
+          queryString = [("txids", Just txids) | not (null txs)],
+          requestHeaders = [("Accept-Encoding", coding)]
+        }
+    drained response = do
       let (status, headers, withBody) = responseToStream response
       status `shouldBe` HTTP.status200
       fromMaybe "" (lookup "Content-Encoding" headers) `shouldBe` coding
       withBody $ \body -> body (void . evaluate . BL.length . toLazyByteString) (return ())
       return ResponseReceived
+
+-- | A block of a hundred transactions, and the bytes allocated for the
+-- answers that hold them, each under a bound: a tenth more than it took
+-- when the bound was set. They are counts of the test suite as it is
+-- compiled, not times. A new compiler may move them.
+leanTest :: Bed 'BtcRegTest -> IO ()
+leanTest bed = do
+  w <- newWorld bed
+  txs <- forM [1 .. 99] $ \i -> mkTx w ["bank"] [(L (j `mod` 4), 1000 * fromIntegral j) | j <- [i .. i + i `mod` 5]]
+  mineAt w (stamp 1 3600) txs
+  Just h <- Q.getBestBlock bed.db
+  let block = ["transactions", "block", blockHashToHex h]
+      bounds =
+        [ (["transactions"], txs, 0),
+          (["transactions", "raw"], txs, 0),
+          (block, [], 0),
+          (block <> ["raw"], [], 0)
+        ]
+  withBedConfig bed $ \config -> serveWeb config $ \_ app -> do
+    counts <- forM bounds $ \(path, asked, bound) -> do
+      -- the first answers fill what the store keeps
+      _ <- allocatedBy app "" path asked
+      (path,bound,) <$> allocatedBy app "" path asked
+    [c | c@(_, bound, count) <- counts, count > bound] `shouldBe` []
+
+-- | A list with a transaction whose JSON is far longer than its size tells,
+-- since it spends an output with a long script, and one whose bytes are
+-- longer than a buffer of the server: the list of the answers for each.
+largeTest :: Bed 'BtcRegTest -> IO ()
+largeTest bed = do
+  w <- newWorld bed
+  coin <- takeCoin w "bank"
+  others <- forM [0 .. 7] $ \i -> mkTx w ["bank"] [(L i, 10000)]
+  let spending point outs = Tx 1 [TxIn point "" (Sequence maxBound)] outs [] (LockTime 0)
+      pays = spending coin.point [TxOut (Satoshi 3000) (B.replicate 10000 0x51), TxOut (Satoshi 0) (B.replicate 40000 0x51)]
+      spends = spending (OutPoint (txHash pays) 0) [TxOut (Satoshi 2000) script]
+      txs = pays : spends : others
+      ids = map (txHashToHex . txHash) txs
+      listOf items = "[" <> BL.intercalate "," items <> "]"
+  mineAt w (stamp 1 3600) txs
+  withBedWeb bed $ \server -> do
+    let bodyOf path = do
+          (status, _, body) <- ask server path
+          status `shouldBe` 200
+          return body
+        listed path = bodyOf (path <> "?txids=" <> T.intercalate "," ids)
+        same new old = unless (new == old) (expectationFailure (T.unpack (describeDiff old new)))
+    each <- mapM (bodyOf . ("/transaction/" <>)) ids
+    full <- listed "/transactions"
+    same full (listOf each)
+    raw <- listed "/transactions/raw"
+    same raw (listOf ["\"" <> BL.fromStrict (T.encodeUtf8 (encodeHex (runPut (put tx)))) <> "\"" | tx <- txs])
 
 -- | Where two bodies differ, and what they have there.
 describeDiff :: BL.ByteString -> BL.ByteString -> Text
