@@ -111,6 +111,8 @@ module Haskoin.Store.Web
     readBlockLimit,
     Cost (..),
     protectAsked,
+    asksLittle,
+    heldItems,
     AfterMove (..),
     afterMove,
     answeredAgain,
@@ -285,6 +287,7 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
+    hContentType,
     methodGet,
     methodHead,
     status429,
@@ -585,8 +588,10 @@ withWebApplication config serve = do
       -- or told that the server is full. One that finds its list huge
       -- ('unlessHuge') gives its slot and its view back, and is answered
       -- from the start in a turn ('orTurned'). The slot is asked for by the
-      -- thread of the connection, and the answer is made and sent by a
-      -- thread apart ('apart').
+      -- thread of the connection, which also makes and sends the answer if
+      -- the request asks for little (@little@ of t'Meta'). Any other long
+      -- answer, and each one in a turn, is made and sent by a thread apart
+      -- ('apart').
       aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
@@ -596,7 +601,10 @@ withWebApplication config serve = do
             next (Ctx st Nothing (return ()) handled False req)
           Short -> scopedW False
           Long -> orTurned admission $ \turn ->
-            within (if turn then turned admission else admitted admission) (apart (scopedW turn))
+            let stays = not turn && maybe False (`asksLittle` req) meta.little
+             in within
+                  (if turn then turned admission else admitted admission)
+                  (if stays then scopedW turn else apart (scopedW turn))
         where
           -- a long request, let in by a slot or by a turn
           within ::
@@ -698,7 +706,7 @@ withWebApplication config serve = do
                 W.maxFormBytes = maxFormBytes config.limits,
                 -- and read a body as a form when its type said so, in any
                 -- method
-                W.readsForm = \_ ct -> ct == Just "application/x-www-form-urlencoded",
+                W.readsForm = const isForm,
                 -- a capture that does not parse is the route's parameter,
                 -- after its unknown parameters, and answered 404
                 W.badCapture = W.RefusedByRoute,
@@ -1277,6 +1285,9 @@ fmtStatus s = T.pack (show (statusCode s)) <> " " <> T.decodeUtf8Lenient (status
 -- of a transaction is 'Short', and long with @protect=true@, which reads
 -- as many transactions and balances as the transaction has inputs and
 -- addresses.
+--
+-- The cost says how a request is admitted. Which thread then answers a
+-- long one does depend on the request ('asksLittle').
 data Cost
   = -- | answered from memory alone, like a health check
     Light
@@ -1455,7 +1466,11 @@ data Meta = Meta
     -- | when a request to a route that is not 'Long' is long all the
     -- same, told from its raw query string before its parameters are read
     -- (@POST \/transactions?protect=true@): see 'Cost'
-    longWhen :: !(Maybe (Request -> Bool))
+    longWhen :: !(Maybe (Request -> Bool)),
+    -- | the parameters that list what a request to a 'Long' route names, if
+    -- the thread of the connection answers one that asks for little
+    -- ('asksLittle'); 'Nothing' if a thread apart answers them all
+    little :: !(Maybe [C.ByteString])
   }
 
 -- | The cost of a request to a route: that of the route, or 'Long' when
@@ -1470,6 +1485,39 @@ costOf meta req = case meta.longWhen of
 -- and the balances of the addresses of its transaction.
 protectAsked :: Request -> Bool
 protectAsked req = ("protect", Just "true") `elem` queryString req
+
+-- | Whether a long request asks for so little that the thread of its
+-- connection, which is held on a core, may answer it: it has each of these
+-- parameters once, with no more than 'heldItems' items, and it skips
+-- nothing (@offset@), since what is skipped is read too.
+--
+-- The answer may still be long: a few addresses can have a huge list. Its
+-- first pages are then read here, and the rest in a turn, on a thread
+-- apart ('unlessHuge').
+--
+-- It is told from the query alone. So a request that brings a form is not
+-- little, whatever its query says: the body can name anything, and is yet
+-- to be read.
+asksLittle :: [C.ByteString] -> Request -> Bool
+asksLittle lists req =
+  not (isForm (lookup hContentType (requestHeaders req)))
+    && isNothing (lookup "offset" query)
+    && all few lists
+  where
+    query = queryString req
+    few name = case [value | (key, value) <- query, key == name] of
+      [Just items] -> C.count ',' items < heldItems
+      _ -> False
+
+-- | The most items that a request may name and be answered on the thread of
+-- its connection ('asksLittle'): those of one piece of an answer.
+heldItems :: Int
+heldItems = pieceSize
+
+-- | Whether a request with this content type brings a form, whose fields are
+-- parameters like those of its query.
+isForm :: Maybe C.ByteString -> Bool
+isForm = (== Just "application/x-www-form-urlencoded")
 
 -- | What 'W.around' gives the handler of a route of warpy: the settings of
 -- the server, the state that it answers from (for a route that is not
@@ -1611,6 +1659,11 @@ withAction a r = r {W.action = a}
 -- gets the request parsed, and answers from the state that 'W.around'
 -- gives it; answers in pages are read up to so many pages ahead.
 --
+-- A long route is answered on a thread apart, unless it is one of those
+-- marked @asking@, with the parameters that list what a request names: the
+-- thread of the connection answers a request to them that asks for little
+-- ('asksLittle').
+--
 -- A route is of one of three kinds, chosen here:
 --
 -- * __a read__ (@short@, @long@, @streamed@, @inTurns@, @listed@): it
@@ -1634,9 +1687,9 @@ webRoutes config feeds healthKept st n =
     short Api.getTx handleTx,
     short Api.getTxRaw handleTxRaw,
     write protectAsked Api.postTx publishTx,
-    inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
+    asking [] $ inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
     short Api.getAddrBalance handleAddrBalance,
-    inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
+    asking [] $ inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
     longList Api.getAddrTokens handleAddrTokens,
     longList Api.getTokenHolders handleTokenHolders,
     longList (Api.getTokenUnspent lims) handleTokenUnspent,
@@ -1653,16 +1706,16 @@ webRoutes config feeds healthKept st n =
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    streamed Long (.tx) Api.getTxs handleTxs,
-    streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    asking ["txids"] $ streamed Long (.tx) Api.getTxs handleTxs,
+    asking ["txids"] $ streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
     listed (.txBlock) Api.getTxsBlock handleTxsBlock,
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
+    asking ["addresses"] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
-    longList Api.getAddrsBalance handleAddrsBalance,
-    inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
+    asking ["addresses"] $ longList Api.getAddrsBalance handleAddrsBalance,
+    asking ["addresses"] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light dbStatsEndpoint (dbStats config.store.db),
@@ -1711,13 +1764,17 @@ webRoutes config feeds healthKept st n =
     -- a report of the store's own state, answered at once, with no pinned
     -- state ('handleHealth', 'dbStats', given what they read of the store)
     light :: Warpy.Endpoint i o -> (WebState n -> i -> IO o) -> W.Route (Ctx n) Meta
-    light e h = W.withMeta (Meta Light Nothing False Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    light e h = W.withMeta (Meta Light Nothing False Nothing Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    -- a long route of which the thread of the connection answers a request
+    -- that asks for little, by the parameters that list what it names
+    asking :: [C.ByteString] -> W.Route c Meta -> W.Route c Meta
+    asking lists r = r {W.meta = r.meta {little = Just lists}}
     -- routes of a whole answer from the pinned state, by their cost
     short, long :: Warpy.Endpoint i o -> (WebState n -> Pinned n -> i -> IO o) -> W.Route (Ctx n) Meta
     short = whole Short Nothing
     long = whole Long Nothing
     whole c l e h =
-      W.withMeta (Meta c Nothing False l) $
+      W.withMeta (Meta c Nothing False l Nothing) $
         W.serveWith e (\ctx i -> guardW ctx (pinnedOf ctx >>= \p -> h ctx.state p i))
     -- a route that writes: its handler does its effect through the t'Once'
     -- of its t'Pinned', and a request answered again does it no more; it
@@ -1737,7 +1794,7 @@ webRoutes config feeds healthKept st n =
       (WebState n -> Pinned n -> i -> IO (Stream o)) ->
       W.Route (Ctx n) Meta
     streamed c df e h =
-      W.withMeta (Meta c (Just df) False Nothing) $
+      W.withMeta (Meta c (Just df) False Nothing Nothing) $
         W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
     -- routes of a stream that may be a huge list, then answered in a turn
     inTurns ::
@@ -1746,7 +1803,7 @@ webRoutes config feeds healthKept st n =
       (WebState n -> Pinned n -> i -> IO (Stream o)) ->
       W.Route (Ctx n) Meta
     inTurns df e h =
-      W.withMeta (Meta Long (Just df) False Nothing) $
+      W.withMeta (Meta Long (Just df) False Nothing Nothing) $
         W.serveWith e $ \ctx i ->
           guardStream ctx $
             pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
@@ -1768,7 +1825,7 @@ webRoutes config feeds healthKept st n =
     -- transactions), or in hexadecimal, as the request chooses; warpy sets
     -- the content type of each
     binfoBlockRoute =
-      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing) $
+      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing Nothing) $
         W.serveWith
           Api.getBinfoBlock
           ( \ctx i ->
@@ -1780,12 +1837,12 @@ webRoutes config feeds healthKept st n =
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
       let e = Api.getEvents
-       in W.withMeta (Meta Light Nothing True Nothing) (W.serveWith e (eventLines config feeds))
+       in W.withMeta (Meta Light Nothing True Nothing Nothing) (W.serveWith e (eventLines config feeds))
     -- the events over a WebSocket, refused before it opens
     -- ('serveEventsSocket')
     eventsSocketRoute =
       let e = Api.eventsSocket
-       in W.withMeta (Meta Light Nothing True Nothing) $
+       in W.withMeta (Meta Light Nothing True Nothing Nothing) $
             withAction
               ( W.Socket $ \ctx inc ->
                   (\r -> return (serveEventsSocket config feeds ctx.state ctx.request (eventsOpenWith config feeds r)))
