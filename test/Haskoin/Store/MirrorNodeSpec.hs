@@ -31,7 +31,7 @@ import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, wri
 import Control.Exception (bracket, finally, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.Bytewise.Json (Value (..), toJSON)
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -494,7 +494,7 @@ heldNow :: Server -> IO Integer
 heldNow server = do
   (_, health) <- getJSON server "/health"
   case checkData "mempool" "held" health of
-    Just (Number n) -> return (round n)
+    Just (Number n) -> return (whole n)
     other -> fail ("No held in the health of the mempool: " <> show other)
 
 -- | The ids of the pool, as the store answers @\/mempool@.

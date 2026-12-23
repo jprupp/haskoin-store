@@ -182,7 +182,7 @@ poolBlockBench args = do
                   found <- getMonotonicTimeNSec
                   mined <- forM hashes $ \h -> rpc node "getblock" [String h, Number 1]
                   let count = sum [n | Just (Number n) <- map (field "nTx") mined]
-                  report lines' b found before (round count :: Int)
+                  report lines' b found before (whole count :: Int)
                   when (load > 0) $ do
                     (n, ts) <- readIORef served
                     let sorted = sort ts
@@ -308,7 +308,7 @@ mempoolSize :: Node -> IO Int
 mempoolSize node = do
   info <- rpc node "getmempoolinfo" []
   case field "size" info of
-    Just (Number n) -> return (round n)
+    Just (Number n) -> return (whole n)
     _ -> fail "No size in getmempoolinfo"
 
 -- | What the store's log says of a block: wait for the keeper's line that
@@ -425,7 +425,7 @@ fund node miner count = do
             Just (Number k) <- [field "n" o]
           ]
     index <- case mine of
-      [k] -> return (round k)
+      [k] -> return (whole k)
       _ -> fail "The wallet did not pay the script once"
     hash <- maybe (fail "Not a transaction id") return (hexToTxHash txid)
     let split = spend (OutPoint hash index) (replicate n (TxOut (Satoshi each) lock)) :: Tx n

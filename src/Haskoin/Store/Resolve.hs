@@ -123,7 +123,7 @@ module Haskoin.Store.Resolve
 where
 
 import Data.Bytewise.Json (Value (..))
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.List (find, nubBy)
 import Data.Text (Text)

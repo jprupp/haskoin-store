@@ -66,7 +66,7 @@ import Control.Exception (handle, throwIO)
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
 import Data.Bytewise.Json (Value (..), eitherDecode, object, toJSON, (.=))
 import Data.Bytewise.Json qualified as Aeson
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
@@ -946,7 +946,7 @@ record env x ref txid = do
           }
   where
     -- integer JSON numbers
-    sats' (Number n) = round n :: Integer
+    sats' (Number n) = whole n :: Integer
     sats' v = error ("Not a number: " <> show v)
 
 -- | Unspent output at a path.
@@ -1133,7 +1133,7 @@ arr (Array a) = toList a
 arr v = error ("Not an array: " <> take 500 (show v))
 
 numV :: Value -> Integer
-numV (Number n) = round n
+numV (Number n) = whole n
 numV v = error ("Not a number: " <> show v)
 
 num :: Text -> Value -> Word64
@@ -1829,7 +1829,7 @@ blockFilesTest env = do
   waitSynced env
   count <-
     rpc env.node "getblockcount" [] >>= \case
-      Number n -> return (round n :: Int)
+      Number n -> return (whole n :: Int)
       v -> fail ("Unexpected block count: " <> show v)
   hashes <- forM [0 .. count] $ \i ->
     rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case
@@ -3697,7 +3697,7 @@ samplesOf env = do
         _ -> Nothing
       number :: (Integral i) => Maybe Value -> Maybe i
       number = \case
-        Just (Number x) -> Just (truncate x)
+        Just (Number x) -> Just (truncate (Aeson.toRealFloat x :: Double))
         _ -> Nothing
       hashes = \case
         Just (Array a) -> [t | String t <- toList a]

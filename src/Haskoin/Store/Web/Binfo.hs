@@ -79,6 +79,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise qualified as P
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
+import Data.Map.Strict qualified as Map
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -172,7 +173,7 @@ addQuery params req = req {HTTP.queryString = query <> (if B.length query > 1 th
 
 -- | The prices now, by currency, from the body of the price service.
 readTicker :: BL.ByteString -> Either String (HashMap Text BinfoTicker)
-readTicker = eitherDecode
+readTicker = fmap (HashMap.fromList . Map.toList) . eitherDecode
 
 -- | The prices of the past from the body of the price service.
 readRates :: BL.ByteString -> Either String [BinfoRate]

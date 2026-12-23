@@ -33,7 +33,7 @@ import Control.Concurrent.Async (link, withAsync)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Monad (forM, forM_, forever, unless, void)
 import Data.Bytewise.Json (Value (..))
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
 import Data.Foldable (toList)
@@ -68,7 +68,7 @@ import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, storedVe
 import Haskoin.Store.Histories (openLayered, stampVersion, startChain)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)
-import Haskoin.Store.Integration.Node (quietNetwork)
+import Haskoin.Store.Integration.Node (quietNetwork, whole)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
@@ -377,7 +377,7 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
     tip <- mineMany rpc net 130
     top <-
       call rpc (rawMethod "getblockcount" []) >>= \case
-        Right (Number n) -> return (round n :: Int)
+        Right (Number n) -> return (whole n :: Int)
         other -> fail ("getblockcount answered " <> show other)
     let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
     filesBefore <- filesOfBut nodeMade nodeFolder

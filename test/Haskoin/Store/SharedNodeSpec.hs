@@ -40,6 +40,7 @@ import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTV
 import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Bytewise.Json (Value (..), object, toJSON, (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (decode)
@@ -313,7 +314,7 @@ spentByNode node txid = do
   forM (arrayOf "vin" tx) $ \input -> do
     prev <- maybe (fail "an input names no transaction") pure (textField "txid" input)
     n <- case field "vout" input of
-      Just (Number x) -> pure (round x)
+      Just (Number x) -> pure (whole x)
       _ -> fail "an input names no output"
     spent <- getRawTx node prev
     case drop n (arrayOf "vout" spent) of
@@ -329,7 +330,7 @@ spentByNode node txid = do
 spentInAnswer :: Value -> Maybe [(Word64, Text)]
 spentInAnswer answer = forM (arrayOf "inputs" answer) $ \input ->
   case (field "value" input, textField "pkscript" input) of
-    (Just (Number x), Just script) -> Just (round x, script)
+    (Just (Number x), Just script) -> Just (whole x, script)
     _ -> Nothing
 
 -------------------------------------------------------------------------------
@@ -851,7 +852,7 @@ neverOther _ server blocks = do
     strings = \case
       String t -> [t]
       Array xs -> concatMap strings (toList xs)
-      Object o -> concatMap strings (toList o)
+      Object o -> concatMap strings (KeyMap.elems o)
       _ -> []
 
 -- | Waits until the store has a block as its best.
@@ -869,7 +870,7 @@ hashOf t = maybe (fail ("Not a block hash: " <> T.unpack t)) return (hexToBlockH
 heightOf :: Node -> BlockHash -> IO BlockHeight
 heightOf node h =
   rpc node "getblockheader" [String (blockHashToHex h)] >>= \v -> case field "height" v of
-    Just (Number n) -> return (round n)
+    Just (Number n) -> return (whole n)
     _ -> fail "no height"
 
 -- | The ids of the transactions of a block, from the node.

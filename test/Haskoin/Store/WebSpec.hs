@@ -10,7 +10,7 @@ import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException
 import Control.Monad (forM_, void, when)
 import Data.Bytewise.Json (Value (..), toJSON)
 import Data.Bytewise.Json qualified as A
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C

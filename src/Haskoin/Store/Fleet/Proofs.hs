@@ -72,7 +72,7 @@ where
 
 import Control.Exception (Exception, throwIO)
 import Data.Bytewise.Json qualified as A
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Maybe (fromMaybe)
@@ -127,7 +127,7 @@ proofEntry = \case
           hash <- field "txid" p >>= hashOf
           index <-
             field "vout" p >>= \case
-              A.Number n | Just i <- toBounded n -> Right i
+              A.Number n | Just i <- A.toBoundedInteger n -> Right i
               v -> Left ("vout is not an index: " <> brief v)
           Right OutPoint {hash, index}
         v -> Left ("outpoint is not an object: " <> brief v)
@@ -143,9 +143,6 @@ proofEntry = \case
     hashOf = \case
       A.String t | Just h <- hexToTxHash t -> Right h
       v -> Left ("not a hash: " <> brief v)
-    toBounded n = case properFraction n of
-      (i, 0) | i >= 0, i <= toInteger (maxBound :: Word32) -> Just (fromInteger i)
-      _ -> Nothing
     brief v = take 200 (show v)
 
 -- | The hash of the proofs of the pool in Redis: the id of each proof to

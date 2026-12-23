@@ -54,6 +54,7 @@ module Haskoin.Store.Integration.Node
     checkData,
     btc,
     sats,
+    whole,
     getNewAddress,
     generateTo,
     sendTo,
@@ -66,8 +67,8 @@ where
 
 import Control.Exception (Exception, throwIO)
 import Control.Monad (void)
-import Data.Bytewise.Json (Value (..), object, (.=))
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json (Number, Value (..), floatingOrInteger, object, (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (listToMaybe)
@@ -506,8 +507,12 @@ btc s = Number (fromIntegral s / 100000000)
 
 -- | JSON number of coins in satoshi.
 sats :: Value -> Word64
-sats (Number n) = round (n * 100000000)
+sats (Number n) = whole (n * 100000000)
 sats v = error ("Not an amount: " <> show v)
+
+-- | The whole number of a JSON number of the node, or the nearest.
+whole :: (Integral a) => Number -> a
+whole n = either (round @Double) fromInteger (floatingOrInteger n)
 
 asText :: Value -> IO Text
 asText (String t) = return t

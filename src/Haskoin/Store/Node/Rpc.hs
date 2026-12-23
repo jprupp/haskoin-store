@@ -82,7 +82,7 @@ import Control.Exception (Exception)
 import Control.Monad (unless)
 import Data.Bytewise.Json (Value (..))
 import Data.Bytewise.Json qualified as A
-import Data.Map.Strict qualified as KeyMap
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Char (chr, digitToInt, isHexDigit)
 import Data.Foldable (toList)
 import Data.IORef (newIORef, readIORef, writeIORef)
