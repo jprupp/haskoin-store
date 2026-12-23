@@ -65,9 +65,7 @@ The store answers 200 when no check fails. Redis is not checked: a store that lo
 | --- | --- | --- | --- |
 | `service` | What the store is: its version, its network, the time of the answer | never | never |
 | `node` | How the store stands with its node | its RPC does not answer, its ZeroMQ messages do not arrive, it is in its initial block download, or the store stopped following it | never |
-| `blocks` | Whether the database has the node's blocks, and whether the node's best block is recent | more than 3
-blocks behind, the node's best block not known yet, or older than the limit of the chain (4 hours on Bitcoin, 8 on
-Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) or than `--block-timeout` | never |
+| `blocks` | Whether the database has the node's blocks, and whether the node's best block is recent | more than 3 blocks behind, the node's best block not known yet, or older than the limit of the chain (4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) or than `--block-timeout` | never |
 | `mempool` | How the shared mempool stands with the node's | never | no transaction and no block for `--tx-timeout`, or more than 10,000 asked of the node and not taken in |
 | `fleet` | How the store stands with its fleet | its node is on another chain than the block that the keeper holds next, or two blocks or more behind it | never |
 | `prices` | The price service of the Blockchain.info endpoints | never | its last request to the ticker or the history failed |

@@ -23,11 +23,6 @@ HEALTHY = {
         check_of("node", {"rpc": True, "zmq": True, "synced": True, "following": True, "stop": None,
                           "checking": None, "reorganising": False}),
         check_of("blocks", {"headers": 900, "blocks": 900, "lag": 0, "max-lag": 3, "age": 60, "max-age": 14400}),
-        check_of("database", {
-            "writes": "flowing", "pending-compaction-bytes": 5, "delayed-write-rate": 0,
-            "running-compactions": 1, "running-flushes": 0, "immutable-memtables": 0,
-            "size-bytes": 9, "live-data-bytes": 8, "background-errors": 0,
-        }),
         check_of("mempool", {"synced": True, "primed": True, "dirty": False, "known": 0, "held": 0,
                              "pending": 3, "max-pending": 10000, "age": 5, "max-age": 1800}),
         check_of("fleet", {"rebuilding": False, "keeper": True, "conflict": False, "behind": False}),
@@ -79,26 +74,19 @@ check("the keeper of the fleet", "the keeper" in summarise(HEALTHY))
 
 unknown_tip = variant(blocks={"ok": False, "data": {"headers": None, "lag": None}})
 text = summarise(unknown_tip)
-check("headers null is unknown, no crash", "unknown" in text and "Traceback" not in text)
-
-nulls = variant(database={"ok": False, "text": "RocksDB did not say.",
-                          "data": {k: None for k in HEALTHY["checks"][3]["data"]}})
-text = summarise(nulls)
-check("database nulls are unknown", "writes unknown, compaction backlog unknown" in text)
-check("database text shown", "RocksDB did not say." in text)
-check("no made-up 0 or None", "None" not in text and "0 MB" not in text)
+check("headers null is unknown", "unknown (the node's best block is not known yet)" in text)
+check("no made-up None", "None" not in text)
 
 failing = variant(
     node={"ok": False, "data": {"following": False, "stop": "the follower stopped"}},
-    database={"ok": False, "text": "Writes are stopped.", "data": {"writes": "stopped"}},
-    mempool={"data": {"synced": False, "primed": False, "dirty": True, "known": 4, "held": None}},
+    fleet={"ok": False, "text": "The store is behind its fleet.", "data": {"behind": True}},
+    mempool={"data": {"synced": False, "primed": False, "dirty": True, "known": 4, "held": 1}},
 )
 text = summarise(failing)
 check("node stop shown", "the follower stopped" in text)
-check("database text of a failing part", "Writes are stopped." in text)
-check("mempool facts", "reading the node's mempool again" in text and "4 on their way" in text)
-check("null held is unknown", "unknown held" in text)
-check("failing checks listed", "Not OK: " in text and "database" in text)
+check("text of a failing check", "The store is behind its fleet." in text)
+check("mempool facts", "reading the node's mempool again" in text and "4 on their way, 1 held" in text)
+check("failing checks listed", "Not OK: node, fleet" in text)
 
 degraded = variant(mempool={"degraded": True, "text": "No transaction for 40 min."})
 degraded["checks"].append(check_of(
@@ -112,7 +100,11 @@ check("prices parts", "ticker" in text and "down" in text and "not asked" in tex
 unknown_type = copy.deepcopy(HEALTHY)
 unknown_type["checks"].append(check_of("frobnicator", {"x": 1}))
 unknown_type["checks"][1]["data"]["new-field"] = [1, 2]
-check("an unknown type and field are ignored", "Traceback" not in summarise(unknown_type))
+check("an unknown type and field are ignored", summarise(unknown_type).count("\n") == summarise(HEALTHY).count("\n"))
+
+older = copy.deepcopy(HEALTHY)
+older["checks"].append(check_of("database", {"writes": "flowing", "pending-compaction-bytes": 5}))
+check("no line for the database check of an older store", "Database" not in summarise(older))
 
 preparing = {
     "ok": False,

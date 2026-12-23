@@ -145,9 +145,18 @@ things hold. If one does not, the listener goes back to Start:
 So readers never see a version without every set entry that came before it, and an empty reply renews `heard` only
 when the count confirms that nothing was missed.
 
-The shortfall is read in each loop, at most 250 ms apart, so its age has the same bound as the pool's. The steps that
-change it (`keeperRestored`, run by the mirror) append no news: they do not run under the keeper's lock of writes,
-and a news count changed outside that lock would abort a batch that watches it.
+The shortfall is read in each loop, by the `MGET`, sent at *s* with the `XREAD`. A request that takes it from the
+view finds it less than *W* old, as it does the pool: it takes the view only while `now - heard < W`, and `heard` is
+*s* (after a Start, a time before the read). That one second is the only bound. The 250 ms of `BLOCK` are not one:
+
+- They bound only how long Redis holds an `XREAD` with no news. The round trips and the work of the listener come on
+  top.
+- The view of one loop is in use until the next loop's reply is applied. So with no news a shortfall is about
+  250 ms old when its view is written, and about 500 ms old when the next replaces it.
+
+The steps that begin a shortfall (a reorganisation, an emptied pool) append their `m` entry in the same step. The
+step that ends one (`keeperRestored`, run by the mirror) appends no news: it does not run under the keeper's lock of
+writes, and a news count changed outside that lock would abort a batch that watches it.
 
 If the connection fails, or there is a gap, the view is no longer `synced`. The listener logs a warning, waits one
 second and goes back to Start.

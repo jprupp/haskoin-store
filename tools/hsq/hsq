@@ -197,9 +197,6 @@ def ago(sec):
     if sec < 86400: return f"{sec // 3600} h {sec % 3600 // 60} min"
     return f"{sec // 86400} d {sec % 86400 // 3600} h"
 
-def gb(b):
-    return f"{b / 1e9:.1f} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
-
 def bar(frac, width=32):
     frac = max(0.0, min(1.0, frac))
     full = int(frac * width)
@@ -236,7 +233,7 @@ def unknown():
     return yellow("unknown")
 
 def count(v):
-    """A number of the server, or "unknown" for the null that means RocksDB or the node did not say."""
+    """A number of the server, or "unknown" for the null that means the server does not know it."""
     return unknown() if v is None else cyan(f"{v:,}")
 
 def say(check):
@@ -366,22 +363,6 @@ def summary(net, srv, unit):
         print(f"  {bold('Mempool')}   {state(mc)} " + ", ".join(parts))
         say(mc)
 
-    dc = checks.get("database")
-    if dc:
-        d = data("database")
-        w = d.get("writes")
-        wc = green if w == "flowing" else (yellow if w == "delayed" else red)
-        pend = d.get("pending-compaction-bytes")
-        pc = unknown if pend is None else (green if pend < 16e9 else (yellow if pend < 64e9 else red))
-        s = (f"  {bold('Database')}  {state(dc)} writes "
-             + (wc(w) if w is not None else unknown())
-             + ", compaction backlog " + (pc() if pend is None else pc(gb(pend))))
-        rate = d.get("delayed-write-rate")
-        if rate:
-            s += red(f", throttled to {rate / 1e6:.0f} MB/s")
-        print(s)
-        say(dc)
-
     fc = checks.get("fleet")
     if fc:
         f = data("fleet")
@@ -420,7 +401,7 @@ HELP = [
     ("p", "hsq: query a haskoin-store server, with readable, coloured output."),
     ("p", "Part of haskoin-store (tools/hsq); docs/hsq.md explains it."),
     ("dl", [
-        ("hsq [-n NET]", "status summary (sync, node, mempool, database)", []),
+        ("hsq [-n NET]", "status summary (sync, node, mempool, fleet, prices)", []),
         ("hsq [-n NET] -w [SECONDS]", "keep refreshing the summary (default every 5\u00a0s; Ctrl-C stops)", []),
         ("hsq [-n NET] PATH", "GET any API path and pretty-print the JSON, e.g.",
          ["hsq /block/best", "hsq -n bch /transaction/<txid>", "hsq -n bchtest4 '/address/<addr>/balance'"]),

@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   network once, from `--net`, and runs the store for that type. Nothing
   changes for a user of the store: the command line, the API and Redis are as
   they were; the database changes in the entry on sediment above.
+- **`StoreConfig` has `folder` and no `db`**, for a program that runs
+  `withStore`. `folder` is the folder of the network, which must be there
+  and which no other store may use. The database is always in its folder
+  `db`, and the store's markers are beside it.
 - **`Haskoin.Store.Data`, `Haskoin.Store.Api` and the client come from
   [haskoin-client](https://github.com/jprupp/haskoin-client)**, the package
   that holds them now that haskoin-core has only the Bitcoin types. The
