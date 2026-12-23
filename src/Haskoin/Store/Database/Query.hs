@@ -44,6 +44,7 @@ module Haskoin.Store.Database.Query
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
+    refPage,
     checkSlots,
     getChainSpender,
     outputPlaces,
@@ -82,7 +83,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin (Address, BlockHash, BlockHeight, KnownNetwork, OutPoint, Tx, TxHash)
 import Haskoin.Store.BlockHead (BlockHead)
-import Haskoin.Store.Common (Limits, Pages, applyLimitsC, mergeDescGroups)
+import Haskoin.Store.Common (Limits, Pages, PagesOf, applyLimitsC, mergeDescGroups)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,
@@ -99,6 +100,7 @@ import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Metrics (DataMetrics)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), fixedChain, withChain)
 import Haskoin.Store.Database.Records (Entry, TokBalVal)
+import Haskoin.Store.Database.RefPage (RefPage)
 
 -------------------------------------------------------------------------------
 -- Blocks
@@ -177,8 +179,8 @@ historyPages ::
   Int ->
   Int ->
   Int ->
-  (VU.Vector Word64 -> IO [b]) ->
-  IO (Pages b)
+  (VU.Vector Word64 -> IO p) ->
+  IO (PagesOf p)
 historyPages r = C.historyPages (fixedChain "historyPages" r)
 
 -- | The places of the history of an address, newest first.
@@ -205,6 +207,10 @@ getTxIdsAt r refs = withChain r (`C.getTxIdsAt` refs)
 -- | The ids of the transactions of numbers.
 getTxIdsIn :: DatabaseReader n -> [(Word64, BlockRef)] -> IO [TxHash]
 getTxIdsIn r = C.getTxIdsIn (fixedChain "getTxIdsIn" r)
+
+-- | The transactions of numbers, newest first, in arrays.
+refPage :: DatabaseReader n -> VU.Vector Word64 -> IO RefPage
+refPage r = C.refPage (fixedChain "refPage" r)
 
 -- | Whether the records of the transactions are those of the blocks.
 checkSlots :: DatabaseReader n -> IO (Either String ())

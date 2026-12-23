@@ -69,9 +69,14 @@ spec = describe "the histories of addresses" $ do
     forAll (choose (3, 16)) $ \bits ->
       forAll (entriesOf bits) $ \(sp, es) ->
         rowNumbers bits sp (encodeEntries bits es) === Right (VU.fromList (map (.number) es))
-  it "refuse the numbers of a row out of order" $
-    rowNumbers 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry 2 1 0 0])
-      `shouldSatisfy` either (const True) (const False)
+  it "refuse the numbers of a row out of order, or twice the same" $
+    forM_ [2, 1] $ \n ->
+      rowNumbers 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry n 1 0 0])
+        `shouldBe` Left "entries of a history out of order"
+  it "refuse the numbers of a row outside its span, whether or not they are in order" $
+    forM_ [[9, 1], [1, 9], [9, 12]] $ \ns ->
+      rowNumbers 3 0 (B.concat [encodeEntries 4 [Entry n 1 0 0] | n <- ns])
+        `shouldBe` Left "entry of a history: low bits outside a span of 3 bits"
   it "read back amounts and fees of every length, none to eight bytes" $
     forM_ [0 .. 8 :: Int] $ \len -> do
       let n = if len == 0 then 0 else 1 `shiftL` (8 * len - 1) + 0x0102030405060708 `mod` (1 `shiftL` (8 * len - 1))

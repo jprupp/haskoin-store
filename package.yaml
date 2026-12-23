@@ -76,6 +76,8 @@ library:
   source-dirs: src
   # the bell of the probes of the scheduler's delay
   # (Haskoin.Store.Web.Congestion);
+  # the JSON of the transactions of a history
+  # (Haskoin.Store.Database.RefPage);
   # and the kernels of the bootstrap build, taken from haskoin-indexer
   # (docs/bootstrap.md): they do almost all the processor work of a
   # bootstrap. -O2 so that the C is always optimised, also when the Haskell
@@ -86,6 +88,7 @@ library:
     - cbits/haskoin_store_coins.c
     - cbits/haskoin_store_map.c
     - cbits/haskoin_store_memory.c
+    - cbits/haskoin_store_refs.c
     - cbits/haskoin_store_route.c
     - cbits/haskoin_store_scan.c
     - cbits/haskoin_store_sort.c

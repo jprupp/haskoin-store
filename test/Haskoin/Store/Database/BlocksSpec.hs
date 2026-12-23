@@ -1,8 +1,9 @@
-module Haskoin.Store.Database.BlocksSpec (spec) where
+module Haskoin.Store.Database.BlocksSpec (moreOf, spec) where
 
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeader (..), genesisBlock, headerHash)
 import Haskoin qualified
@@ -39,6 +40,21 @@ spec = describe "The records of the blocks in memory" $ do
           -- the numbers of the blocks forgotten are of no block
           map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
           findsNumbers (moreOf others left) (take kept ks <> others)
+  it "give the places of numbers in any order, close together and far apart" $
+    property . withMaxSuccess 10 . forAll (counts 700) $ \ks ->
+      -- one number in so many, from all of them to a few in the whole chain
+      forAll (choose (1, 20000)) $ \apart -> do
+        let blocks = moreOf ks Blocks.noBlocks
+            end = last (firsts ks)
+            newestFirst = [end - 1 - k | k <- [0, apart .. end - 1]]
+        shuffled <- generate (shuffle (take 1000 newestFirst))
+        forM_ [[], newestFirst, reverse newestFirst, shuffled] $ \numbers ->
+          VU.toList <$> Blocks.placesOf blocks (VU.fromList numbers) `shouldBe` maybe (Left 0) Right (mapM (placeIn blocks) numbers)
+  it "give the first of some numbers that no block holds" $ do
+    let blocks = moreOf [2, 1, 3] Blocks.noBlocks
+    Blocks.placesOf blocks (VU.fromList [5, 0, 7, 6]) `shouldBe` Left 7
+    Blocks.placesOf blocks (VU.fromList [5, 3, 2, 1, 0]) `shouldBe` Right (VU.fromList [(2, 2), (2, 0), (1, 0), (0, 1), (0, 0)])
+    Blocks.placesOf Blocks.noBlocks (VU.fromList [0]) `shouldBe` Left 0
   it "refuse bytes that are not whole records" $
     either (const Nothing) (Just . Blocks.size) (Blocks.append (BS.drop 1 (record 0 0)) Blocks.noBlocks) `shouldBe` Nothing
   it "of an empty folder give nothing" $ do
@@ -79,6 +95,10 @@ findsNumbers blocks ks = do
     -- the first block that is not found as it should be
     take 1 [(want, got) | want <- numbers, let { got = Blocks.blockOfNumber blocks (numberOf want) }, got /= Just want] `shouldBe` []
   Blocks.blockOfNumber blocks (last (firsts ks)) `shouldBe` Nothing
+
+-- | The height and the position of a tx number, by a search for its block.
+placeIn :: Blocks.Blocks -> Word64 -> Maybe (Word32, Word32)
+placeIn blocks n = (\b -> (b.height, fromIntegral (n - b.first))) <$> Blocks.blockOfNumber blocks n
 
 -- | The first tx number of each block of these numbers of transactions,
 -- and the number after the last.

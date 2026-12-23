@@ -108,7 +108,8 @@ import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common
   ( Limits (..),
-    Pages (..),
+    PagesOf (..),
+    RefPages (..),
     Start (..),
     StoreRead (..),
     defaultLimits,
@@ -149,6 +150,7 @@ import Haskoin.Store.Database.Query.Pooled
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withFixed)
 import Haskoin.Store.Database.Reader qualified as NR
+import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Database.Schema (addressesName)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
@@ -2092,9 +2094,11 @@ joinAloneTest bed = do
             want <- (pooledRead r pool).getAddressTxs a defaultLimits
             want `shouldSatisfy` (not . null)
             q.getAddressTxs a defaultLimits `shouldReturn` want
-            Pages first more <- q.addressesTxPages [a] defaultLimits
-            rest <- mapM (fmap concat) more
-            first <> concat rest `shouldBe` want
+            q.addressesTxPages [a] defaultLimits >>= \case
+              RefArrays (Pages first more) -> do
+                rest <- mapM (fmap (maybe [] refPageList)) more
+                refPageList first <> concat rest `shouldBe` want
+              RefLists _ -> expectationFailure "The history of one address came in lists"
     )
     >>= maybe (fail "No view of the fleet tip") return
 

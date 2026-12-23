@@ -51,7 +51,6 @@ module Haskoin.Store.Database.Query.Pooled
     withJoin,
     joinFrom,
     groupRefs,
-    numberRefs,
     CoinPart (..),
     withCoinJoin,
     coinsPast,
@@ -99,7 +98,6 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
-import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64)
 import Haskoin
   ( Address,
@@ -124,6 +122,7 @@ import Haskoin.Store.Common
     Limits (..),
     Origin (..),
     Pages,
+    RefPages (..),
     Start (..),
     StoreRead (..),
     Touch (..),
@@ -256,7 +255,7 @@ pooledRead r pool =
       getBalances = getBalances r pool,
       getAddressTxs = \a -> getAddressesTxs r pool [a],
       getAddressUnspents = \a -> getAddressesUnspents r pool [a],
-      addressesTxPages = \as l -> onePage <$> getAddressesTxs r pool as l,
+      addressesTxPages = \as l -> RefLists . onePage <$> getAddressesTxs r pool as l,
       addressesUnspentPages = \as l -> onePage <$> getAddressesUnspents r pool as l,
       xPubBals = \xpub -> do
         Derived ext chg <- derivedAddrs r xpub
@@ -338,7 +337,7 @@ chainRead r =
       getBalances = \as -> one (\q -> q.getBalances as),
       getAddressTxs = \a l -> one (\q -> q.getAddressTxs a l),
       getAddressUnspents = \a l -> one (\q -> q.getAddressUnspents a l),
-      addressesTxPages = \as l -> onePage <$> one (\q -> q.getAddressesTxs as l),
+      addressesTxPages = \as l -> RefLists . onePage <$> one (\q -> q.getAddressesTxs as l),
       addressesUnspentPages = \as l -> onePage <$> one (\q -> q.getAddressesUnspents as l),
       xPubBals = \x -> one (\q -> q.xPubBals x),
       xPubTotals = \x -> one (\q -> q.xPubTotals x),
@@ -1075,16 +1074,6 @@ groupRefs r gs = do
     row places g = case g.at of
       PoolAt t h -> return (Pooled TxRef {block = MemRef t, txid = h})
       ChainAt n -> uncurry Chained <$> Q.placeAt places n
-
--- | The transactions of numbers of the chain, in their order, as
--- 'groupRefs' gives them for groups of one number each: the places in one
--- strict loop, and the ids read from the rows of their blocks, all at once.
-numberRefs :: DatabaseReader n -> VU.Vector Word64 -> IO [TxRef]
-numberRefs r numbers = do
-  places <- Q.withPlaces r $ \p -> VU.foldM' (\acc n -> (\(!b, !slot) -> (slot, b) : acc) <$> Q.placeAt p n) [] numbers
-  let refs = reverse places
-  ids <- Q.getTxIdsIn r refs
-  return (zipWith (\(_, b) h -> TxRef {block = b, txid = h}) refs ids)
 
 -- | A member of the join of unspent outputs: an address, where it comes
 -- from, the outputs that the pool pays to it and does not spend, newest

@@ -24,6 +24,7 @@ module Haskoin.Store.Web.Addresses
     handleTokenHolders,
     handleTokenUnspent,
     handleTokenTxs,
+    refStream,
   )
 where
 
@@ -43,19 +44,20 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
+import Haskoin.Store.Database.RefPage (refAt, refCount, refJson, refPageList)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy.Stream (Encoded (..), Stream (..), defaultReadAhead, streamOf, streamUntil)
 
 -- | Handler for @GET \/address\/:address\/transactions@: transactions of
--- an address, a long list in pages read as they are sent (@pagesStream@).
+-- an address, a long list in pages read as they are sent ('refStream').
 handleAddrTxs ::
   WebState n ->
   Pinned n ->
   GetAddrTxs n ->
   IO (Stream TxRef)
 handleAddrTxs st p (GetAddrTxs addr pLimits) =
-  pagesStream <$> (p.query.addressesTxPages [addr] =<< paramToLimits st p False pLimits)
+  refStream <$> (p.query.addressesTxPages [addr] =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/transactions?addresses=…@: transactions of several addresses.
 handleAddrsTxs ::
@@ -65,19 +67,26 @@ handleAddrsTxs ::
   IO (Stream TxRef)
 handleAddrsTxs st p (GetAddrsTxs addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
-  pagesStream <$> (p.query.addressesTxPages addrs =<< paramToLimits st p False pLimits)
+  refStream <$> (p.query.addressesTxPages addrs =<< paramToLimits st p False pLimits)
 
--- | The stream of a list read in pages: in hand if its first page holds
--- it whole, and else its pages, the first one read already.
-pagesStream :: Pages a -> Stream a
-pagesStream = \case
-  Pages xs [] -> streamOf xs
-  Pages xs more -> streamUntil (return (Just xs) : more)
+-- | The stream of transactions read in pages: in hand if the first page
+-- holds them all, and else the pages, the first one read already. The JSON
+-- of a page in arrays is written from them, with no value made for a
+-- transaction ('refJson').
+refStream :: RefPages -> Stream TxRef
+refStream = \case
+  RefLists (Pages xs []) -> streamOf xs
+  RefLists (Pages xs more) -> streamUntil (return (Just xs) : more)
+  RefArrays (Pages p []) -> streamOf (refPageList p)
+  RefArrays (Pages p more) -> PagedEncoded defaultReadAhead (map (fmap (fmap encoded)) (return (Just p) : more))
+  where
+    encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
--- | 'pagesStream' of unspent outputs, whose pages are written with the JSON
--- of an address made once for the outputs of it in a row
--- ('unspentJsonWith'), and not once for each: a long list is mostly of one
--- address, and its JSON is a fifth of the work of an output.
+-- | The stream of unspent outputs read in pages, in hand if the first page
+-- holds them all. The pages after it are written with the JSON of an
+-- address made once for the outputs of it in a row ('unspentJsonWith'),
+-- and not once for each: a long list is mostly of one address, and its
+-- JSON is a fifth of the work of an output.
 unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
 unspentStream = \case
   Pages xs [] -> streamOf xs

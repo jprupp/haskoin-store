@@ -45,10 +45,11 @@ others = ["Admission", "Certificates", "Config", "Congestion", "Health", "Listen
 -- to read the store ("Haskoin.Store.Common" has the queries as a record
 -- of functions, t'Haskoin.Store.Common.StoreRead', and makes none of a
 -- database; "Haskoin.Store.ChainView" is such a record too, and the only
--- one made is of a reader of a request). Any other module of the store is
--- refused, a new one included: those that read the database, Redis, the
--- fleet or the node, and the server and its configuration, which hold
--- the store.
+-- one made is of a reader of a request; "Haskoin.Store.Database.RefPage"
+-- has the type of a page read already and writes its JSON). Any other
+-- module of the store is refused, a new one included: those that read the
+-- database, Redis, the fleet or the node, and the server and its
+-- configuration, which hold the store.
 allowed :: [String]
 allowed =
   [ "Haskoin.Store.BlockHead",
@@ -56,6 +57,7 @@ allowed =
     "Haskoin.Store.Codec",
     "Haskoin.Store.Common",
     "Haskoin.Store.Data",
+    "Haskoin.Store.Database.RefPage",
     "Haskoin.Store.Exception",
     "Haskoin.Store.Log",
     "Haskoin.Store.NodeHealth",

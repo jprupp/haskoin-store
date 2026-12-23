@@ -57,10 +57,11 @@ import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
-import Haskoin.Store.Common (Pages (..))
+import Haskoin.Store.Common (Pages, PagesOf (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
+import Haskoin.Store.Database.BlocksSpec (moreOf)
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
@@ -69,6 +70,7 @@ import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
 import Haskoin.Store.Database.Records (TxRecord (..), blockRecordSize, decodeTxId, encodeTxId, encodeTxNumber, encodeTxRecord, txRecordSize, txidKey)
+import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Database.Schema (Name, blockModeTag, blocksName, leftForGoodTag, spendersName, txidsName, txsName)
 import Haskoin.Store.Database.StepSpec (Model (..), plainModel)
 import Haskoin.Store.Database.Types
@@ -134,6 +136,28 @@ spec = describe "The reads of a view of the sediment folder" $ do
     gives [0, 201, 100] [(0, 101), (201, 1)]
     gives [1100, 1000 .. 0] [(0, 1001), (1100, 1)]
     C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
+  it "read a page of numbers in one read for each run of them that goes down" $ do
+    let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+    (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
+    -- ten transactions a block, and a block more than @txs@ holds
+    let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view (moreOf (replicate 501 10) Blocks.noBlocks)
+        refOf n = TxRef {block = BlockRef (fromIntegral (n `div` 10)) (fromIntegral (n `mod` 10)), txid = idOf n}
+        gives numbers asked = do
+          refPageList <$> C.refPage chain (VU.fromList numbers) `shouldReturn` map refOf numbers
+          reads' `shouldReturn` [(txsName, from, n) | (from, n) <- asked]
+    gives [] []
+    gives [7] [(7, 1)]
+    gives [4999, 4998 .. 2952] [(3976, 1024), (2952, 1024)]
+    gives [4999, 3001, 3000, 12, 11, 10] [(4999, 1), (3000, 2), (10, 3)]
+    -- a number more than 100 below the one before starts a read, and so
+    -- does one 1,024 below the first
+    gives [201, 100, 0] [(201, 1), (0, 101)]
+    gives [1100, 1000 .. 0] [(100, 1001), (0, 1)]
+    -- any other order costs reads, and gives the same
+    gives [10, 12, 12, 11, 3000, 10] [(10, 1), (11, 2), (3000, 1), (10, 1)]
+    C.refPage chain (VU.fromList [5000, 4999]) `shouldThrow` (== C.TxIdsMissing 5000 1)
+    C.refPage chain (VU.fromList [5010, 4999]) `shouldThrow` (== C.NumberUnknown 5010)
   where
     folding = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
     quickCheck' p =
@@ -490,6 +514,7 @@ compareReads net plain chain = do
         MemRef {} -> Nothing
       upTo start n = maybe True (n <=) start
       places = Map.fromList [(t.number, t.place) | t <- plain.txs]
+      ids = Map.fromList [(t.number, t.txid) | t <- plain.txs]
   -- blocks
   blocks <-
     sequence
@@ -563,6 +588,11 @@ compareReads net plain chain = do
              most <- [0, 5],
              size <- [1, 3]
            ]
+        <> [ same ("transactions in pages of " <> show size) (chunks size [TxRef {block = places Map.! e.number, txid = ids Map.! e.number} | e <- entries])
+               . map refPageList
+               <$> (C.historyPages chain a Nothing 0 0 size (C.refPage chain) >>= allPages)
+           | size <- [1, 3, 1000]
+           ]
         <> [ same ("unspent from " <> show from <> " past " <> show skip) (unspentFrom from skip) <$> C.unspentsPast chain from a skip 0
            | from <- froms,
              skip <- [0, 1, 3]
@@ -619,15 +649,15 @@ compareReads net plain chain = do
     inOrder :: (Serial k) => [(k, v)] -> [(k, v)]
     inOrder = sortOn (encode . fst)
 
--- | The items of all the pages.
-allPages :: Pages a -> IO [[a]]
+-- | All the pages.
+allPages :: PagesOf p -> IO [p]
 allPages (Pages first more) = (first :) <$> go more
   where
     go [] = return []
     go (next : rest) =
       next >>= \case
         Nothing -> return []
-        Just items -> (items :) <$> go rest
+        Just page -> (page :) <$> go rest
 
 -- | The items of all the pages that have any.
 allPages' :: Pages a -> IO [[a]]

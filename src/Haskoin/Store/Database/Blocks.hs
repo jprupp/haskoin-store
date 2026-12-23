@@ -42,9 +42,11 @@ module Haskoin.Store.Database.Blocks
     Numbers (..),
     blockOfNumber,
     numbersAt,
+    placesOf,
   )
 where
 
+import Control.Monad.ST (runST)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -55,7 +57,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sort)
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word64)
+import Data.Vector.Unboxed.Mutable qualified as VUM
+import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeight)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, decodeBlockRecord, word64At)
@@ -234,6 +237,33 @@ blockOfNumber b n
           where
             mid = (lo + hi + 1) `div` 2
     {-# INLINE highest #-}
+
+-- | The height and the position in its block of each of some tx numbers, in
+-- their order, or the first of them that no block holds.
+--
+-- It is made for the numbers of a history, newest first: most are in the
+-- block of the number before them or in one of the few below it, which one
+-- loop finds with no search. Any other number is searched for
+-- ('blockOfNumber').
+placesOf :: Blocks -> VU.Vector Word64 -> Either Word64 (VU.Vector (BlockHeight, Word32))
+placesOf b numbers = runST $ do
+  places <- VUM.unsafeNew count
+  let go !i !block
+        | i == count = Right <$> VU.unsafeFreeze places
+        | n >= block.first && n < block.end = do
+            VUM.unsafeWrite places i (block.height, fromIntegral (n - block.first))
+            go (i + 1) block
+        | otherwise = maybe (return (Left n)) (go i) (from (4 :: Int) block n)
+        where
+          n = VU.unsafeIndex numbers i
+  go 0 Numbers {height = 0, first = 0, end = 0}
+  where
+    count = VU.length numbers
+    -- the block of a number, down from another block or searched for
+    from steps block n
+      | n >= block.first && n < block.end = Just block
+      | steps > 0 && n < block.first = numbersAt b (block.height - 1) >>= \below -> from (steps - 1) below n
+      | otherwise = blockOfNumber b n
 
 -- | The bytes of the record at a height below 'Haskoin.Store.Database.Blocks.size'.
 recordIn :: Blocks -> Int -> ByteString
