@@ -523,6 +523,7 @@ test-suite spec
       Haskoin.Store.StartSpec
       Haskoin.Store.StartupSpec
       Haskoin.Store.TestBlocks
+      Haskoin.Store.Web.AddressesSpec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.AnswersSpec
       Haskoin.Store.Web.CertificatesSpec

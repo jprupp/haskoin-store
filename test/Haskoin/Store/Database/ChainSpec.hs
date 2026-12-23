@@ -57,7 +57,7 @@ import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
-import Haskoin.Store.Common (Pages (..))
+import Haskoin.Store.Common (Pages, PagesOf (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
@@ -588,9 +588,10 @@ compareReads net plain chain = do
              most <- [0, 5],
              size <- [1, 3]
            ]
-        <> [ same "a page of the history" [TxRef {block = places Map.! e.number, txid = ids Map.! e.number} | e <- entries]
-               . refPageList
-               <$> C.refPage chain (VU.fromList (map (.number) entries))
+        <> [ same ("transactions in pages of " <> show size) (chunks size [TxRef {block = places Map.! e.number, txid = ids Map.! e.number} | e <- entries])
+               . map refPageList
+               <$> (C.historyPages chain a Nothing 0 0 size (C.refPage chain) >>= allPages)
+           | size <- [1, 3, 1000]
            ]
         <> [ same ("unspent from " <> show from <> " past " <> show skip) (unspentFrom from skip) <$> C.unspentsPast chain from a skip 0
            | from <- froms,
@@ -648,15 +649,15 @@ compareReads net plain chain = do
     inOrder :: (Serial k) => [(k, v)] -> [(k, v)]
     inOrder = sortOn (encode . fst)
 
--- | The items of all the pages.
-allPages :: Pages a -> IO [[a]]
+-- | All the pages.
+allPages :: PagesOf p -> IO [p]
 allPages (Pages first more) = (first :) <$> go more
   where
     go [] = return []
     go (next : rest) =
       next >>= \case
         Nothing -> return []
-        Just items -> (items :) <$> go rest
+        Just page -> (page :) <$> go rest
 
 -- | The items of all the pages that have any.
 allPages' :: Pages a -> IO [[a]]

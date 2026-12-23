@@ -150,7 +150,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
-import Haskoin.Store.Common (Pages (..), orderedPages)
+import Haskoin.Store.Common (Pages, PagesOf (..), orderedPages)
 import Haskoin.Store.Cores (onAllCores)
 import Haskoin.Store.Data
   ( Balance,
@@ -628,12 +628,12 @@ historySkipC c a start skip = historyRowsC c a start .| go skip
 
 -- | The numbers of the history of an address as 'historySkipC' gives
 -- them, at most so many (none for no limit), in pages of so many, each
--- made into items by an action: the first page now, each later one when
+-- made into a page of any type by an action: the first page now, each later one when
 -- its action runs, in order ('orderedPages'), from where the one before it
 -- stopped. One strict loop over the rows for each page, with the numbers
 -- of a row in one array ('rowNumbers').
 historyPages ::
-  forall n b.
+  forall n p.
   (KnownNetwork n) =>
   Chain n ->
   Address n ->
@@ -641,8 +641,8 @@ historyPages ::
   Int ->
   Int ->
   Int ->
-  (VU.Vector Word64 -> IO [b]) ->
-  IO (Pages b)
+  (VU.Vector Word64 -> IO p) ->
+  IO (PagesOf p)
 historyPages c a start skip most size make = do
   pull <- c.view.range addressesName from
   ended <- newIORef False
@@ -684,10 +684,10 @@ historyPages c a start skip most size make = do
             | VU.null numbers -> return Nothing
             | otherwise -> return (Just (make numbers, next))
   (first, next) <- page (Left skip) VU.empty (if most <= 0 then maxBound else most)
-  firstItems <- make first
+  made <- make first
   case next of
-    Nothing -> return (Pages firstItems [])
-    Just s -> Pages firstItems <$> orderedPages s step
+    Nothing -> return (Pages made [])
+    Just s -> Pages made <$> orderedPages s step
   where
     (prefix, from) = historyFrom c a start
     -- the numbers of a row, newest first, after the offset if it is not

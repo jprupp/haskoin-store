@@ -83,7 +83,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin (Address, BlockHash, BlockHeight, KnownNetwork, OutPoint, Tx, TxHash)
 import Haskoin.Store.BlockHead (BlockHead)
-import Haskoin.Store.Common (Limits, Pages, applyLimitsC, mergeDescGroups)
+import Haskoin.Store.Common (Limits, Pages, PagesOf, applyLimitsC, mergeDescGroups)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,
@@ -179,8 +179,8 @@ historyPages ::
   Int ->
   Int ->
   Int ->
-  (VU.Vector Word64 -> IO [b]) ->
-  IO (Pages b)
+  (VU.Vector Word64 -> IO p) ->
+  IO (PagesOf p)
 historyPages r = C.historyPages (fixedChain "historyPages" r)
 
 -- | The places of the history of an address, newest first.

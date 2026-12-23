@@ -186,6 +186,7 @@ import Haskoin.Store.Common
     Group (..),
     KeyTotals (..),
     Limits (..),
+    RefPages (..),
     Skipped (..),
     StoreRead (..),
     WalletJoin (..),
@@ -232,7 +233,6 @@ import Haskoin.Store.Database.Query.Pooled
     groupRefs,
     joinFrom,
     joinSource,
-    numberRefs,
     pooledRead,
     withCoinJoin,
     withJoin,
@@ -1602,10 +1602,10 @@ fleetQuery m pin r pool = do
       -- for, from the view that the request holds until it is answered; each
       -- page reads its places and its ids by itself
       txPages xs as limits
-        | null xs && null as = return (onePage [])
+        | null xs && null as = return (RefLists (onePage []))
         | otherwise =
             joinFrom r pool limits.start >>= \case
-              Nothing -> return (onePage [])
+              Nothing -> return (RefLists (onePage []))
               Just (_, start) -> do
                 w <- wallet (T.Newest (most limits) (above start)) xs as
                 case (w.parts, w.more) of
@@ -1615,17 +1615,18 @@ fleetQuery m pin r pool = do
                     let from = case start of
                           FromNumber n -> Just n
                           _ -> Nothing
-                    Q.historyPages
-                      r
-                      p.address
-                      from
-                      (fromIntegral limits.offset)
-                      (fromIntegral limits.limit)
-                      pageItems
-                      (numberRefs r)
+                    RefArrays
+                      <$> Q.historyPages
+                        r
+                        p.address
+                        from
+                        (fromIntegral limits.offset)
+                        (fromIntegral limits.limit)
+                        pageItems
+                        (Q.refPage r)
                   _ -> do
                     source <- joinSource r start (fromIntegral limits.offset) w.parts w.more
-                    conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
+                    RefLists <$> conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
         | null xs && null as = return (onePage [])

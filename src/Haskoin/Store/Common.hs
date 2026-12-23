@@ -34,7 +34,9 @@ module Haskoin.Store.Common
     DeriveAddr,
     Start (..),
     StoreRead (..),
-    Pages (..),
+    PagesOf (..),
+    Pages,
+    RefPages (..),
     onePage,
     orderedPages,
     conduitPages,
@@ -139,6 +141,7 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
+import Haskoin.Store.Database.RefPage (RefPage)
 import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | The address of one kind of an extended public key: of its own public
@@ -186,12 +189,21 @@ data Limits = Limits
 defaultLimits :: Limits
 defaultLimits = Limits {limit = 0, offset = 0, start = Nothing}
 
--- | A list read in pages, in its order: the first page, read already, and
--- the actions that read the pages after it, 'Nothing' where the list
--- ends. No action for a list that the first page holds whole. The actions
--- may run at once, in threads of their own (the read ahead of warpy's
--- server): each gives the page of its place in the list.
-data Pages a = Pages ![a] [IO (Maybe [a])]
+-- | A list read in pages of some type, in its order: the first page, read
+-- already, and the actions that read the pages after it, 'Nothing' where
+-- the list ends. No action for a list that the first page holds whole. The
+-- actions may run at once, in threads of their own (the read ahead of
+-- warpy's server): each gives the page of its place in the list.
+data PagesOf p = Pages !p [IO (Maybe p)]
+
+-- | Pages that are lists.
+type Pages a = PagesOf [a]
+
+-- | The transactions of addresses in pages: in lists, or in arrays where
+-- they are the history of one address in the chain alone.
+data RefPages
+  = RefLists !(Pages TxRef)
+  | RefArrays !(PagesOf RefPage)
 
 -- | A list in one page.
 onePage :: [a] -> Pages a
@@ -204,7 +216,7 @@ onePage xs = Pages xs []
 -- to do for it once the state is passed on (the reads that are its own),
 -- and the state of the next, 'Nothing' at the end of the list. A step
 -- that fails ends the list for the pages after it.
-orderedPages :: s -> (s -> IO (Maybe (IO [a], Maybe s))) -> IO [IO (Maybe [a])]
+orderedPages :: s -> (s -> IO (Maybe (IO p, Maybe s))) -> IO [IO (Maybe p)]
 orderedPages s0 step = do
   turn <- newTVarIO (0 :: Int, Just s0)
   let pass k s = atomically (writeTVar turn (k + 1, s))
@@ -329,9 +341,9 @@ data StoreRead (n :: Net) = StoreRead
     getAddressTxs :: Address n -> Limits -> IO [TxRef],
     -- | unspent outputs of an address, newest first
     getAddressUnspents :: Address n -> Limits -> IO [Unspent n],
-    -- | 'getAddressesTxs' in pages (type t'Haskoin.Store.Common.Pages'): a long list is read as it is
+    -- | 'getAddressesTxs' in pages (type t'RefPages'): a long list is read as it is
     -- sent, and held a few pages at a time
-    addressesTxPages :: [Address n] -> Limits -> IO (Pages TxRef),
+    addressesTxPages :: [Address n] -> Limits -> IO RefPages,
     -- | 'getAddressesUnspents' in pages
     addressesUnspentPages :: [Address n] -> Limits -> IO (Pages (Unspent n)),
     -- | balances of the used addresses of an extended public key, with
