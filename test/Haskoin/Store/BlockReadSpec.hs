@@ -28,6 +28,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import Haskoin
   ( BlockHash,
+    BlockHeader (..),
     LockTime (..),
     Net (..),
     OutPoint (..),
@@ -44,7 +45,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead (..), headOf, withTxIds)
-import Haskoin.Store.Common (StoreRead (..), coinbaseOnly, getTransactions)
+import Haskoin.Store.Common (StoreRead (..), blockAtOrAfter, blockAtOrBefore, coinbaseOnly, getTransactions)
 import Haskoin.Store.Data
   ( BlockData (..),
     Spender (..),
@@ -78,7 +79,8 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (pageSpans, pieced)
-import Haskoin.Store.Web.State (rawBlock)
+import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce)
+import Haskoin.Store.Web.State (keptBest, newBestBlock, rawBlock)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -154,6 +156,32 @@ spec = sequential $ aroundAll withWorld $ do
           found <- short.getBlock (headerHash b.header)
           found `shouldBe` Just (withTxIds (headIn w b) (take 1 b.txs))
           (coinbaseOnly False q).getBlock (headerHash b.header) `shouldReturn` Just b
+    it "are read by a search by time for the block that it finds alone" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        read' <- newIORef []
+        let q = pooledRead fixed w.pool
+            noted = q {getBlock = \h -> atomicModifyIORef' read' (\hs -> (h : hs, ())) >> q.getBlock h}
+            searched b = do
+              let time = fromIntegral b.header.timestamp
+              found <- (,) <$> blockAtOrAfter noted time <*> blockAtOrBefore noted time
+              (found,) <$> atomicModifyIORef' read' ([],)
+        forM_ w.blocks $ \b -> searched b `shouldReturn` ((Just b, Just b), replicate 2 (headerHash b.header))
+  describe "the best block of the requests" $
+    it "is read once while the tip is the same, with the ids of its transactions and without them" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        best <- newBestBlock
+        let q = pooledRead fixed w.pool
+            shut = q {getBlock = \_ -> fail "read again", getBlockHead = \_ -> fail "read again"}
+            asks query b notx = do
+              effect <- newOnce
+              let proofs = ProofReads (return []) (\_ -> return Nothing)
+              keptBest best Pinned {block = headerHash b.header, query, proofs, effect} notx
+            answer b notx = if notx then withTxIds (headIn w b) (take 1 b.txs) else b
+        -- each tip in turn, and back to the first one
+        forM_ (w.blocks <> take 1 w.blocks) $ \b -> do
+          forM [True, False] (asks q b) `shouldReturn` map (answer b) [True, False]
+          forM [True, False] (asks shut b) `shouldReturn` map (answer b) [True, False]
+        asks shut (w.blocks !! 1) True `shouldThrow` anyIOException
   describe "a raw block" $ do
     it "is read in slices that make the whole record" $ \w ->
       forM_ w.blocks $ \b -> do

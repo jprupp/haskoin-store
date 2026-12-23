@@ -97,7 +97,7 @@ handleBlockBest ::
   GetBlockBest ->
   IO (BlockData n)
 handleBlockBest st p (GetBlockBest (NoTx notx)) =
-  withMetrics st (.block) $ keptBest st p notx
+  withMetrics st (.block) $ keptBest st.best p notx
 
 -- | Handler for @GET \/block\/best\/raw@: the best block, serialized.
 handleBlockBestRaw :: WebState n -> Pinned n -> GetBlockBestRaw -> IO (Stream ByteString)
