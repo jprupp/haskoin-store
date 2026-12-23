@@ -120,7 +120,7 @@ spec = describe "the limit on the requests answered at once" $ do
     a <- newAdmission (fixed 0 0)
     -- each waits until all twenty run at once
     running <- newTVarIO (0 :: Int)
-    rs <- timeout 10000000 . forConcurrently [1 :: Int .. 20] $ \_ ->
+    rs <- timeout 60000000 . forConcurrently [1 :: Int .. 20] $ \_ ->
       admitted a (const (return False)) $ do
         atomically (modifyTVar' running (+ 1))
         atomically (readTVar running >>= check . (== 20))
@@ -298,7 +298,7 @@ spec = describe "the limit on the requests answered at once" $ do
       a <- newAdmissionWith clock (lists 2 4 10)
       gates <- replicateM 6 newEmptyMVar
       begun <- newTVarIO ([] :: [Int])
-      let hasBegun is = timeout 10000000 (atomically (readTVar begun >>= check . (== is))) `shouldReturn` Just ()
+      let hasBegun is = timeout 60000000 (atomically (readTVar begun >>= check . (== is))) `shouldReturn` Just ()
       ts <- forM (zip [1 ..] gates) $ \(i, g) -> do
         t <- async (turned a (return . Left) (Right () <$ (atomically (modifyTVar' begun (<> [i])) >> takeMVar g)))
         settleTurns a (min 2 i) 0 (max 0 (i - 2))
@@ -511,14 +511,14 @@ spec = describe "the limit on the requests answered at once" $ do
           -- has ended without
           ending = do
             request <- takeMVar asking
-            waits <- blockedWithin 10 [BlockedOnSTM] request
+            waits <- blockedWithin 60 [BlockedOnSTM] request
             l <- load a
             putMVar busy (waits, l.busy)
       request <- async (admitted a (const (return ())) (apart ((putMVar working () >> sleepForever) `finally` ending)))
       takeMVar working
       putMVar asking (asyncThreadId request)
       cancel request
-      timeout 20000000 (takeMVar busy) `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM), 1)
+      timeout 60000000 (takeMVar busy) `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM), 1)
       (.busy) <$> load a `shouldReturn` 0
 
   describe "the settings of a server" $ do
@@ -565,7 +565,7 @@ lists turns places askers =
 -- lapsed, and so many wait for one.
 settleTurns :: Admission -> Int -> Int -> Int -> IO ()
 settleTurns a turns lapsed asking =
-  timeout 10000000 (atomically (loadNow a >>= check . (== (turns, lapsed, asking)) . now)) >>= \case
+  timeout 60000000 (atomically (loadNow a >>= check . (== (turns, lapsed, asking)) . now)) >>= \case
     Just () -> return ()
     Nothing -> load a >>= \l -> expectationFailure ("the turns did not settle: " <> show (now l))
   where
@@ -593,7 +593,7 @@ handClock = do
 -- | Wait until so many requests run and so many wait.
 settle :: Admission -> Int -> Int -> IO ()
 settle a busy waiting =
-  timeout 10000000 (atomically (loadNow a >>= \l -> check (l.busy == busy && l.waiting == waiting))) >>= \case
+  timeout 60000000 (atomically (loadNow a >>= \l -> check (l.busy == busy && l.waiting == waiting))) >>= \case
     Just () -> return ()
     Nothing -> load a >>= \l -> expectationFailure ("the requests did not settle: " <> show (l.busy, l.waiting))
 

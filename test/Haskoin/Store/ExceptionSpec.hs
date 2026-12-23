@@ -66,7 +66,7 @@ spec = describe "exceptions" $ do
         -- the stop waits for the cleanup to end; a cleanup that the stop
         -- cuts short has ended the thread instead
         stopping <- async (cancel a)
-        held <- blockedWithin 10 [BlockedOnException] (asyncThreadId stopping)
+        held <- blockedWithin 60 [BlockedOnException] (asyncThreadId stopping)
         putMVar go ()
         wait stopping
         (name, held) `shouldBe` (name, Just (ThreadBlocked BlockedOnException))

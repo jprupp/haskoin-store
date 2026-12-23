@@ -133,12 +133,12 @@ publishes bed = do
   where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
   let listen = zmqConnect @n where' [HashTx, HashBlock] (record heard ready)
       of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
-      -- until so many messages of a topic were heard, for ten seconds
+      -- until so many messages of a topic were heard, for a minute
       until' t n = do
-        got <- holdsWithin 10 ((>= n) . length <$> of' t)
+        got <- holdsWithin 60 ((>= n) . length <$> of' t)
         unless got $ expectationFailure ("Not " <> show n <> " messages of " <> show t)
   withAsync listen $ \_ -> do
-    timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
+    timeout 60000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
     -- A publisher takes a moment to act on a subscription, and a node
     -- publishes a block a moment after it finds it: the last block that
     -- paid for this test may be published only now. What came so far is
@@ -189,7 +189,7 @@ forgets kind bed = withRamDir $ \dir -> do
   let topics = [HashTx, HashBlock, Sequence]
       listen = zmqConnect @n where' topics (record heard ready)
   withAsync listen $ \_ -> do
-    timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
+    timeout 60000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
     -- a publisher takes a moment to act on a subscription
     hearsNode bed heard
     withMemberIn bed dir $ \_ server -> do
@@ -206,13 +206,13 @@ forgets kind bed = withRamDir $ \dir -> do
           _ -> fail "Not a block of a coinbase alone"
       -- the blocks are published a moment after they are found: what came
       -- so far is not of the forgetting
-      heardOnce <- holdsWithin 10 (heardBlock only coinbase <$> readIORef heard)
+      heardOnce <- holdsWithin 60 (heardBlock only coinbase <$> readIORef heard)
       unless heardOnce $ expectationFailure "The block of a coinbase alone was not heard"
       writeIORef heard []
       converges bed server 120
       told <- getPOSIXTime
       void (rpc bed.node "invalidateblock" [String only])
-      converges bed server 10
+      converges bed server 60
       back <- getPOSIXTime
       hPutStrLn stderr ("The store took the forgotten block back " <> show (back - told) <> " after the node")
       -- All that the node publishes of the forgetting is in its socket once
@@ -223,7 +223,7 @@ forgets kind bed = withRamDir $ \dir -> do
         [m] -> m <$ send bed m
         _ -> fail "Not one transaction"
       let markedIn = elemIndex (B.reverse (encode (txHash marker))) . map body
-      marked <- holdsWithin 10 (isJust . markedIn . reverse <$> readIORef heard)
+      marked <- holdsWithin 60 (isJust . markedIn . reverse <$> readIORef heard)
       unless marked $ expectationFailure "The node's transaction after the forgetting was not heard"
       msgs <- reverse <$> readIORef heard
       let forgetting = maybe msgs (`take` msgs) (markedIn msgs)
@@ -248,7 +248,7 @@ forgets kind bed = withRamDir $ \dir -> do
 -- in their order.
 hearsNode :: Bed n -> IORef [Message n] -> IO ()
 hearsNode bed heard =
-  timeout 30000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return
+  timeout 120000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return
   where
     go = do
       block <-

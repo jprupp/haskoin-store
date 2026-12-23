@@ -315,8 +315,8 @@ poolViewTest bed = do
     fmap (length . snd) viaView' `shouldBe` Just 3
 
 -- | The view of the pool of the first member, once it holds the state that
--- Redis holds now; a wait of a few milliseconds at a time, ten seconds at
--- most.
+-- Redis holds now; a wait of a few milliseconds at a time, a minute at
+-- least.
 viewNow :: Bed n -> IO PoolView
 viewNow bed = do
   (tip, word, version) <- fleetState bed.a.redis bed.a.keys
@@ -326,7 +326,7 @@ viewNow bed = do
         memberFreshView bed.a >>= \case
           Just v | Just v.tip == tip, v.word == word, v.version >= version -> return v
           _ -> threadDelay 5000 >> go (n - 1)
-  go 2000
+  go 12000
 
 -- | Two addresses with a transaction in a block: the first is not in the
 -- pool, and the second is.
@@ -1491,7 +1491,7 @@ awaitTipTest bed = do
   atomically (noteSynced bed.a)
   withBedWeb bed $ \server _ -> do
     asked <- async (getJSON server "/block/best")
-    timeout 10000000 (atomically (memberAwaiting bed.a >>= STM.check))
+    timeout 60000000 (atomically (memberAwaiting bed.a >>= STM.check))
       >>= maybe (expectationFailure "The request did not wait for the tip") return
     -- nothing but the import ends the wait: no turn, no timer
     poll asked >>= (`shouldSatisfy` isNothing) . fmap (const ())

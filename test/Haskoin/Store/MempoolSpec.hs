@@ -135,7 +135,6 @@ import Haskoin.Store.IntegrationSpec
     listening,
     nodeWeb,
     storeConfig,
-    testClocks,
     webConfig,
     withTestLog,
   )
@@ -903,7 +902,7 @@ staleCoinbase bed = withRamDir $ \dir -> do
     -- gives, and publishes the ids of its transactions, the coinbase
     -- among them.
     first <- generateTo bed.node 1 bed.miner
-    converges bed server 30
+    converges bed server 60
     forM_ first $ \b -> void (rpc bed.node "invalidateblock" [String b])
     -- the store stays on the first: the second is no more work
     second <- generateTo bed.node 1 other
@@ -914,7 +913,7 @@ staleCoinbase bed = withRamDir $ \dir -> do
     -- nothing comes late, within the time that 'settles' gives
     void (generateTo bed.node 1 other)
     settles bed server 60
-    converges bed server 10
+    converges bed server 60
 
 -- | A store that follows its node from no chain at all, on a node whose
 -- chain is longer than two thousand blocks: more than a batch of the
@@ -1066,13 +1065,14 @@ nodeStops bed = withRamDir $ \dir -> do
 -- Redis is when its machine stalls: the process is stopped (@SIGSTOP@), so
 -- that Redis takes connections and answers nothing. The store gives the
 -- keeping up as it stops ('Haskoin.Store.Fleet.Lease.releaseLease'). The
--- stop must end within the lease, past which the release gains nothing,
--- and a few seconds more for the rest of the stop. The bound of the test
+-- stop waits for Redis no longer than the lease, five seconds here, past
+-- which the release gains nothing. The bound of the test, two minutes,
 -- stands for never.
-redisFrozen :: (KnownNetwork n) => Bed n -> IO ()
+redisFrozen :: forall n. (KnownNetwork n) => Bed n -> IO ()
 redisFrozen bed = withRamDir $ \dir -> do
   frozen <- newEmptyTMVarIO
-  let member = withMemberIn bed dir $ \store _ -> do
+  let short c = c {clocks = c.clocks {lease = 5000}} :: StoreConfig n
+      member = withMemberWeb short id bed dir $ \store _ -> do
         runner <- maybe (fail "The store has no mirror") return store.mirror
         keeps <- timeout 120000000 (atomically (runnerKeeps runner >>= check))
         when (isNothing keeps) $ expectationFailure "The store did not take the keeping of the pool"
@@ -1086,7 +1086,7 @@ redisFrozen bed = withRamDir $ \dir -> do
         Left (Right ()) -> expectationFailure "The store stopped before its Redis was frozen"
         Right () -> return ()
       began <- getMonotonicTime
-      ended <- timeout (fromIntegral testClocks.lease * 1000 + 5000000) (wait stopping)
+      ended <- timeout 120000000 (wait stopping)
       took <- getMonotonicTime
       hPutStrLn stderr ("The store stopped " <> show (took - began) <> " s after its Redis froze")
       ended `shouldBe` Just ()

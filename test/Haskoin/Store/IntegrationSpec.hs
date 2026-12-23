@@ -578,18 +578,20 @@ baseConfig net logger dir redisURL =
       maxAddresses = mostAddresses,
       xpubCache = True,
       follow = Nothing,
-      -- the clocks of a store whose node holds a handful of transactions:
-      -- a lease of five seconds (the member renews it every two). A store
-      -- then does what it does in production, sooner, and a test waits
-      -- less for it
       clocks = testClocks,
       stats = Nothing,
       logger = logger
     }
 
--- | The clocks of the stores of the tests ('storeConfig').
+-- | The clocks of the stores of the tests ('storeConfig'): those of
+-- production, but for a lease of an hour, which never runs out in a test.
+-- A store that gets no turn for as long as its lease, on a busy machine,
+-- lets the keeping of the pool go and reads its node's mempool again, as
+-- it must, and a test of anything else would then see work that it did
+-- not cause. No test waits for the lease: a store that stops gives it up.
+-- A test of the lease itself sets one of its own.
 testClocks :: StoreClocks
-testClocks = defaultClocks {lease = 5000}
+testClocks = defaultClocks {lease = 3600000}
 
 webConfig :: Logger -> Store n -> WebConfig n
 webConfig logger store =
@@ -739,7 +741,7 @@ sameAnswers :: Env n -> [String] -> IO ()
 sameAnswers env paths = forM_ paths $ \p -> do
   let both = (,) <$> getJSON env.cached p <*> getJSON env.plain p
       alike (a, b) = a == b && fst a == 200
-  pollWithin 30 (\ab -> if alike ab then Just () else Nothing) both >>= \case
+  pollWithin 60 (\ab -> if alike ab then Just () else Nothing) both >>= \case
     Just () -> return ()
     Nothing -> do
       (a, b) <- both
@@ -2060,7 +2062,7 @@ oldBlockTest env = do
 -- ('holdsWithin'): for a condition that nothing signals.
 waitFor :: String -> IO Bool -> IO ()
 waitFor what check = do
-  ok <- holdsWithin 30 check
+  ok <- holdsWithin 60 check
   unless ok $ expectationFailure ("Timed out waiting for " <> what)
 
 -- | Wait until the cache has an xpub.

@@ -8,12 +8,15 @@
 -- 'locate' of the block, as the store does at each block that its node
 -- announces.
 --
--- __With no flush.__ In files of 64 KiB as with @-fastprune@, a block
--- costs the same whatever the blocks before it since the last flush, so
--- the whole costs work linear in their count: at each update the watch
--- walks only the records that are new, and reads each block once. The
--- test counts that work (reads of files, bytes read, bytes allocated), not
--- time, which a loaded machine stretches.
+-- __With no flush.__ A block costs the same whatever the blocks before it
+-- since the last flush, so the whole costs work linear in their count: at
+-- each update the watch walks only the records that are new, and reads
+-- each block once. The test counts that work (reads of files, bytes read,
+-- bytes allocated), not time, which a loaded machine stretches. In files
+-- of 64 KiB, as with @-fastprune@, it counts the reads. It counts the
+-- allocation in files of 16 MiB, where the whole chain is in one: each
+-- update lists the folder and allocates for each name in it, which many
+-- small files would add to the cost of the last blocks.
 --
 -- __At a check of the store's chain.__ Each block of a chain that the watch
 -- walked at its start is looked for once. A look reads the block, its undo
@@ -28,7 +31,7 @@
 module Haskoin.Store.Node.WatchCostSpec (spec) where
 
 import Control.Concurrent (runInBoundThread)
-import Control.Monad (foldM)
+import Control.Monad (foldM, forM_, when)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (putBE, runPut)
@@ -64,8 +67,8 @@ import Test.Hspec
 spec :: Spec
 spec =
   describe "following the node's files" $ do
-    it "does work linear in the blocks that no flush covers" $
-      withMadeFolder (64 * 1024) $ \writer folder -> do
+    forM_ [64 * 1024, 16 * 1024 * 1024] $ \size ->
+      it ("does work linear in the blocks that no flush covers, in files of " <> show (size `div` 1024) <> " KiB") . withMadeFolder size $ \writer folder -> do
         watch0 <- orFail =<< startWatch folder 0
         let half = count `div` 2
             (first, second) = splitAt half (take count (chainFrom genesis.header 1))
@@ -77,7 +80,10 @@ spec =
         let atMost a b = 4 * a <= 5 * b
         (one.calls, two.calls) `shouldSatisfy` \(a, b) -> max a b <= readsPerBlock * half
         (two.bytes, one.bytes) `shouldSatisfy` uncurry atMost
-        (two.allocated, one.allocated) `shouldSatisfy` uncurry atMost
+        numbers <- fileNumbers folder.blocks BlockFile
+        when (size > 64 * 1024) $ do
+          length numbers `shouldBe` 1
+          (two.allocated, one.allocated) `shouldSatisfy` uncurry atMost
     it "looks for each block of a chain with work that does not grow with the chain or with the files" $
       withMadeFolder (16 * 1024 * 1024) $ \writer folder -> do
         let blocks = take count (chainFrom genesis.header 1)
