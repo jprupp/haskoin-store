@@ -198,17 +198,26 @@ cases, and only the files that git tracks.
 
 **What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
 
-On x86-64 the flake has seven checks of the pod too ([pod.md](pod.md)), quick once the store is built; the
-last three build neither the store nor the image:
+On x86-64 the flake also has the 16 checks of `nix/pod-checks.nix`: of the pod ([pod.md](pod.md)), the packages
+([packages.md](packages.md)) and the native installer ([installing.md](installing.md)). Only `image-contents` needs
+the store and the image built; the others are quick without them:
 
 - `quadlet-generated`: the files of `quadlet/`, `packaging/quadlet/`, `coreos/` and `microos/` are those
   that `nix/quadlet.nix` writes from `nix/networks` (`scripts/generate-quadlet` writes them again).
+- `native-generated`: the files of `native/` are those that `nix/native.nix` writes (the same script writes them
+  again).
+- `packages-quadlet-dryrun`: Podman's Quadlet generator reads the units of the distribution packages, laid out as
+  the packages and the administrator's drop-ins install them.
 - `quadlet-dryrun`: Podman's Quadlet generator, from the flake's Podman, reads every network's files, for a user
   and for the machine, with no error or warning, and every `Pod=` and `Volume=` resolves.
 - `quadlet-tarballs`: each release tarball unpacks to one folder `haskoin-store-quadlet-NET/` holding exactly the
   files of `quadlet/NET/`.
 - `image-contents`: in the image, each program answers `--version`, each network's settings are there, and uid
   1001 owns the data folders.
+- `packaging-refresh`: `packaging/refresh.d/test` runs `refresh` and the package scripts against stubs of
+  `systemctl`, `podman` and `dpkg-query`, as dpkg and RPM run them.
+- `packaging-shellcheck`: the scripts of `packaging/`, and every package script as rendered, pass shellcheck, with
+  no line of 120 characters or more.
 - `install-pod-shellcheck`: `scripts/install-pod` and its tests pass shellcheck, with no line of 120 characters
   or more.
 - `install-pod-stubs`: `scripts/install-pod.d/test` runs the installer against stubs of `podman`, `systemctl`,
@@ -218,6 +227,10 @@ last three build neither the store nor the image:
   the package path (`docs/packages.md`) against stubs of `apt-get`, `dnf`, `dpkg-query` and `rpm`: each target
   and not-target, `--pre-release`, no release yet, Fedora CoreOS and other image-based systems.
   Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet`.
+- `install-native-shellcheck`: `scripts/install-native` and its tests pass shellcheck, with no line of 120
+  characters or more.
+- `install-native-stubs`: `scripts/install-native.d/test` runs the native installer against stubs of `nix`,
+  `systemctl`, `useradd`, `semanage`, `restorecon`, `curl` and the package managers.
 - `install-pod-targets`: the targets and signing key in `scripts/install-pod` are those of `packaging/targets`
   (Debian sid left out) and `packaging/haskoin-store.asc`.
 - `coreos-butane`: `butane --strict` takes each Fedora CoreOS example in `coreos/` with no warning, and the
