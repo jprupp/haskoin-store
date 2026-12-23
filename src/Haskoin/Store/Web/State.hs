@@ -54,7 +54,7 @@ module Haskoin.Store.Web.State
     checkOffset,
     heightPast,
     checkNamed,
-    bestBlock,
+    keptBest,
     validateLimit,
     saturate,
     blocksAtHeight,
@@ -64,7 +64,8 @@ where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TVar)
-import Control.Exception (throwIO)
+import Control.DeepSeq (force)
+import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM_, when)
 import Data.Bits (toIntegralSized)
 import Data.ByteString (ByteString)
@@ -75,6 +76,7 @@ import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (Serial (..), runPut)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
+import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
@@ -330,7 +332,12 @@ data WebState (n :: Net) = WebState
     -- Blockchain.info, which has no HTTP manager and asks for no price
     pricing :: !(Maybe Pricing),
     -- | the limit on the long requests answered at once
-    admission :: !Admission
+    admission :: !Admission,
+    -- | the best block as it was last read, with the id of its coinbase
+    -- alone, and the block of the pin that it was read for ('keptBest')
+    bestShort :: !(IORef (Maybe (H.BlockHash, BlockData n))),
+    -- | 'bestShort' with the ids of all its transactions
+    bestWhole :: !(IORef (Maybe (H.BlockHash, BlockData n)))
   }
 
 -- | What a store that serves the endpoints of Blockchain.info has to ask
@@ -776,10 +783,10 @@ parseStart p (Just s) = case s of
   StartParamHash {hash = h} ->
     p.query.getTxData (TxHash h) >>= \case
       Just _ -> return (Just (AtTx (TxHash h)))
-      Nothing -> fmap (AtBlock . (.height)) <$> p.query.getBlock (H.BlockHash h)
+      Nothing -> fmap (AtBlock . (.height)) <$> p.query.getBlockHead (H.BlockHash h)
   StartParamHeight {height = h} -> return (Just (AtBlock (fromIntegral h)))
   StartParamTime {time = q} ->
-    fmap (AtBlock . (.height)) <$> C.blockAtOrBefore p.query q
+    fmap (AtBlock . (.height)) <$> C.blockAtOrBefore (coinbaseOnly True p.query) q
 
 -- | Pagination of a query from request parameters, within the limits for full or short items.
 paramToLimits ::
@@ -826,9 +833,22 @@ checkNamed st what n
   where
     most = st.limits.maxFullItemCount
 
--- | The best block, if there is one.
-bestBlock :: StoreRead n -> IO (Maybe (BlockData n))
-bestBlock q = q.getBestBlock >>= maybe (return Nothing) q.getBlock
+-- | The best block of a request, that of its pin, with no id but that of
+-- its coinbase if the flag is 'True' ('coinbaseOnly'): the one kept, if it
+-- is that block, or else read, and kept for the requests after it. What is
+-- kept is right for as long as the tip is that block: every view at a block
+-- has the same data of it. Of two requests that read it at once, or at two
+-- tips, the last to write is kept, and each answers with what it read.
+keptBest :: WebState n -> Pinned n -> Bool -> IO (BlockData n)
+keptBest st p notx =
+  readIORef kept >>= \case
+    Just (h, b) | h == p.block -> return b
+    _ -> do
+      b <- (coinbaseOnly notx p.query).getBlock p.block >>= maybe (throwIO ThingNotFound) (evaluate . force)
+      writeIORef kept (Just (p.block, b))
+      return b
+  where
+    kept = if notx then st.bestShort else st.bestWhole
 
 -- | Limit of a query: the requested one or the default, but no more than
 -- the maximum ('pageLimit').

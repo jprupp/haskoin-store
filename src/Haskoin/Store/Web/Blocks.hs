@@ -30,7 +30,7 @@ import Control.Exception (throwIO)
 import Control.Monad ((<=<))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.List (nub)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Maybe (catMaybes)
 import Haskoin (KnownChain)
 import Haskoin.Block (Block)
@@ -67,7 +67,7 @@ getBlocks ::
   Bool ->
   IO [BlockData n]
 getBlocks p hs notx =
-  catMaybes <$> mapM (coinbaseOnly notx p.query).getBlock (nub hs)
+  catMaybes <$> mapM (coinbaseOnly notx p.query).getBlock (nubOrd hs)
 
 -- | Handler for @GET \/blocks?blocks=…@: several blocks by hash.
 handleBlocks ::
@@ -97,8 +97,7 @@ handleBlockBest ::
   GetBlockBest ->
   IO (BlockData n)
 handleBlockBest st p (GetBlockBest (NoTx notx)) =
-  withMetrics st (.block) $
-    bestBlock (coinbaseOnly notx p.query) >>= maybe (throwIO ThingNotFound) return
+  withMetrics st (.block) $ keptBest st p notx
 
 -- | Handler for @GET \/block\/best\/raw@: the best block, serialized.
 handleBlockBestRaw :: WebState n -> Pinned n -> GetBlockBestRaw -> IO (Stream ByteString)

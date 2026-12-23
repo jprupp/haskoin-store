@@ -764,12 +764,12 @@ chainOf r = headerChainView top headerAt
       r.getBestBlock >>= \case
         Nothing -> throwIO (userError "The view of the database has no best block")
         Just h ->
-          r.getBlock h >>= \case
-            Just bd -> return (ChainHeader bd.header bd.height)
+          r.getBlockHead h >>= \case
+            Just b -> return (ChainHeader b.header b.height)
             Nothing -> throwIO (userError "The view of the database lacks its best block")
     headerAt height = do
-      bds <- mapM r.getBlock =<< r.getBlocksAtHeight height
-      return (listToMaybe [ChainHeader bd.header bd.height | Just bd <- bds, bd.main])
+      heads <- mapM r.getBlockHead =<< r.getBlocksAtHeight height
+      return (listToMaybe [ChainHeader b.header b.height | Just b <- heads, b.main])
 
 -- | First block in the main chain of the reader whose timestamp is at or
 -- after the given time, or 'Nothing' if there is none: the block that its
@@ -826,16 +826,16 @@ mainBlockTime blocksAt blockOf height = do
     bd : _ -> return bd.header.timestamp
     [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
 
--- | The subsidy of the block after a block of the main chain of a reader,
--- in satoshi: that of the block that its miner may make next, a tenth of
+-- | The subsidy of the block after that of the main chain of a reader at a
+-- height, in satoshi: that of the block that its miner may make next, a tenth of
 -- that of a block of ten minutes once the chain up to the block given has
 -- switched to blocks of one minute, on Bitcoin Cash. The block after the
 -- switching one is the first of one minute, so the chain up to the block
 -- given says it ('fasterBlocksHeight').
-nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockData n -> IO Word64
-nextSubsidy net r b = do
-  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) b.height
-  return (blockSubsidy net switched (b.height + 1))
+nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockHeight -> IO Word64
+nextSubsidy net r height = do
+  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) height
+  return (blockSubsidy net switched (height + 1))
 
 -- | Events that the store can generate.
 data StoreEvent

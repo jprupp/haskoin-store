@@ -518,10 +518,13 @@ withWebApplication config serve = do
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
   cores <- getNumCapabilities
   admission <- newAdmission (admissionSettings cores (fromIntegral config.limits.maxRequests) config.idleTimeout)
+  bestShort <- newIORef Nothing
+  bestWhole <- newIORef Nothing
   -- what every handler has besides the state that it answers from: the
-  -- settings, metrics and the link to the node, and nothing that reads
-  -- the chain, the pool or the fleet; a request reads those through the
-  -- t'Pinned' that 'withPinned' makes for it
+  -- settings, metrics and the link to the node, the best block as it was
+  -- last answered, and nothing that reads the chain, the pool or the
+  -- fleet; a request reads those through the t'Pinned' that 'withPinned'
+  -- makes for it
   let st =
         WebState
           { net = config.store.net,
