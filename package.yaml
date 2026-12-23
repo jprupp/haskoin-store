@@ -37,6 +37,7 @@ extra-source-files:
   # the JSON of the store, as Haskoin.Store.JsonSpec expects it
   - test/data/json/*.txt
   - test/data/json/*.json
+  - test/data/json/*.json
   - src/Haskoin/Store/Fleet/lua/*.lua
   - src/Haskoin/Store/XPub/lua/*.lua
 extra-doc-files:

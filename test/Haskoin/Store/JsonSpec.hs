@@ -50,6 +50,7 @@ import Control.Monad (forM, forM_)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Builder (char7, toLazyByteString)
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise.Json qualified as A
@@ -101,7 +102,7 @@ import Haskoin.Store.Resolve (unvalidatedSnapshot)
 import Haskoin.Store.Web (askedCommands, eventMessage, readCommand, refusalBody)
 import Haskoin.Store.Web.Binfo (readRates, readTicker, timesBody)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), preparingHealth)
-import Haskoin.Store.Web.State (quotedHex, strictBytes)
+import Haskoin.Store.Web.State (rawHex)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types (HeaderName, hContentType, parseQueryText, statusCode)
 import Network.WebSockets qualified as WebSockets
@@ -428,7 +429,7 @@ writings =
          ("event of a block", BL.toStrict (eventMessage (EventBlock block)))
        ]
     -- bytes that go out as they are stored
-    <> [ ("hex " <> name, strictBytes (quotedHex bytes))
+    <> [ ("hex " <> name, BL.toStrict (toLazyByteString (char7 '"' <> rawHex bytes <> char7 '"')))
        | (name, bytes) <- [("none", ""), ("one", "\0"), ("every byte", B.pack [minBound .. maxBound])]
        ]
 
