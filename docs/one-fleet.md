@@ -12,23 +12,9 @@ fleet of one. The cost is a Redis on every install, and a store that is behind t
 
 ## Words used here
 
-The shared words (store, fleet, the pool, the tip, view, entry, turn and
-others, entry included) are in [README.md](README.md). This page adds:
-
-- **live**: a store whose report was accepted in the last ten seconds.
-- **report**: at each turn, a store tells Redis which recent blocks it has, and its ballot.
-- **ballot**: what a store says of itself with each report, accepted or not: its vote, and the height and work of
-  its own newest block. It counts for ten seconds (`fleet:votes`).
-- **keeper**: the one store that holds the keeping (its **tenure**, in Redis) and writes the pool. It changes only
-  by the rules of "When the keeper changes".
-- **close**: a store is close to a block when its newest block is fewer than `closeBlocks` (two) below it
-  ("Close to the keeper's block").
-- **next block**: the block that the keeper says it holds next, at each of its turns: its node's best block as the
-  store last heard it, with its height and the work of its chain as the node gives them (`fleet:next`).
-- **vote**: what a store says of the next block, with each report: it agrees (the block is on its chain), it is
-  behind (its node has not given it the block yet), or it is in conflict (its node follows another branch).
-- **put**: the keeper writes a transaction of its node's mempool into the pool, with nothing judged
-  ([fleet-mempool.md](fleet-mempool.md)).
+The shared words (store, fleet, the pool, the tip, view, entry, turn and others) are in [README.md](README.md).
+The keeper's words (keeper, tenure, live, report, ballot, vote, next block, close) are in
+[keeper.md](keeper.md#words-used-here), and **put** is in [fleet-mempool.md](fleet-mempool.md#words-used-here).
 
 ## The design in five rules
 
@@ -40,8 +26,8 @@ others, entry included) are in [README.md](README.md). This page adds:
    One store, the keeper, mirrors the mempool of its node into it and
    judges nothing: the node did ([mempool-mirror.md](mempool-mirror.md)).
    The pool in Redis is the only mempool that any answer reads.
-4. **The chain lives only in RocksDB.** Each store imports blocks into its
-   own database, which holds confirmed data and nothing else.
+4. **The chain lives only in the store's own database**, a folder of flat files (sediment). Each store imports
+   blocks into its own, which holds confirmed data and nothing else.
 5. **The balances of xpubs live only in Redis.** A store makes the tree of
    an xpub when it has none, and every store answers from it.
 
@@ -63,15 +49,15 @@ test, not two: a store alone runs exactly the code that a fleet of ten runs.
 
 ```
 node ──tx──▶ keeper ──reads at tip + pool──▶ put ──▶ pool, events
-node ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
-request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ answer
+node ──block──▶ block store ──▶ database (chain only) ──▶ report ──▶ tip move
+request ──▶ database view at the fleet tip + pool (Query.Pooled) ──▶ answer
 xpub request ──▶ tree in Redis (made at once if missing) + pool ──▶ answer
 ```
 
 - **Transactions** come from the node, through the keeper, which puts them in the pool with nothing judged: the
   node took them. The keeper is the only writer of the pool, and makes one write at a time
   ([fleet-mempool.md, "Getting in: the put"](fleet-mempool.md#getting-in-the-put)).
-- **Blocks** come from the node too, and go into RocksDB only ([block-import.md](block-import.md)). Each store
+- **Blocks** come from the node too, and go into the database only ([block-import.md](block-import.md)). Each store
   reports the blocks it has. Only the keeper moves the tip, to its own newest block, and the pool and the tip
   change in one step ([fleet-mempool.md](fleet-mempool.md), "In one step").
 - **A reorganisation** is a move like any other, in that same step. No answer has a transaction both confirmed
@@ -87,7 +73,8 @@ xpub request ──▶ tree in Redis (made at once if missing) + pool ──▶ 
   every block. An answer in pieces holds the view until its last piece is written, over HTTP/2 too
   (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction)
   does it once, however many times it is answered (`Once`). A request that finds the tip at a block that its
-  store has not imported yet waits for it (`memberAwaitTip`, "At each block").
+  store has not imported yet waits for it (`memberAwaitTip`, "At each block"); a store whose follower has not yet been
+  in sync with its node since it started answers 503 instead ("When the keeper changes").
 - **Xpubs** are answered at once by any store, from its tree in Redis, with the pool laid over it. A miss makes
   the tree in the request ([xpub-indexing.md](xpub-indexing.md)).
 
@@ -105,8 +92,8 @@ from the start, from a new state; once its first byte is sent, it fails loudly i
 - `WebState` (`Haskoin.Store.Web.State`): the settings, limits and metrics of the server, the prices of
   Blockchain.info, and one function to give the node a transaction (`toNode`). No database, no Redis, no member of
   the fleet, no node to ask.
-- `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its view of the database is a snapshot of
-  RocksDB at the block of the tip; its pool reads Redis at the pin. It is made in one place, `withPinned` of
+- `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its view of the database is an immutable
+  view of it at the block of the tip; its pool reads Redis at the pin. It is made in one place, `withPinned` of
   `Haskoin.Store.Web`, from `answeringWith` of `Haskoin.Store.Fleet.Member`.
 
 The configuration of the server, which holds the running store (`WebConfig`, `Haskoin.Store.Web.Config`),
@@ -198,6 +185,12 @@ tie keeps it), or when every other live store is two blocks or more past its nex
 A store that is merely behind, or that merely imported a block first, never counts against the keeper. When no store
 keeps, a store takes the keeping only if these same rules would not make it step down at once. A change of keeper is
 cheap: the new keeper repairs the pool from its node's mempool.
+
+A store takes no turn at all, so no report, no vote and no keeping, until its follower has first been in sync with its
+node since the store started. A store that starts again replays the blocks above what it kept (up to a hundred and
+sixteen), and does not speak for the fleet meanwhile. It answers 503 to the requests that need the tip until then. A
+reorganisation of more than a hundred blocks stops the store (exit status 75): it builds its database again at its
+next start, which to the fleet is a store that left and another that joins.
 
 Nor does a store take the keeping while it is below what the fleet had reached: its newest block must have at least
 the work of the block that the last keeper held next, and its node must have that much too. So a lone store that comes

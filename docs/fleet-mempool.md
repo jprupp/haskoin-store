@@ -224,8 +224,9 @@ that its mempool is `synced` between having its blocks and the restart.
 ## When Redis goes away
 
 Redis is a hard dependency: a store whose connection to Redis ends stops with a message that names Redis, and
-whatever runs it starts it again. A store that starts with an empty Redis sets the tip at its first turn, and its
-keeper fills the pool from the node. A Redis that loses its data while the stores run loses the fleet tip, the
+whatever runs it starts it again. A store that starts with an empty Redis sets the tip at its first turn, which comes
+once its follower is in sync with its node ([keeper.md](keeper.md#words-used-here)), and its keeper fills the pool
+from the node. A Redis that loses its data while the stores run loses the fleet tip, the
 lease, the pool and its counter at once. What a request sees then, in order:
 
 1. **Until a store takes the keeping again** (its next turn): there is no fleet tip. A request that took its state
@@ -304,10 +305,10 @@ be wrong only until the next change there: the fleet trusts its stores as it tru
 
 ## What a fleet reads of a store's database
 
-RocksDB holds the chain alone. A fleet reads the blocks between two tips (`moveTip`: the blocks, the records and
-inputs of the transactions that they confirmed, and whether the way abandons any block), and the chain at the tip,
-through a view of the database at that block, for the put and for every request. How the import writes a block is
-in [block-import.md](block-import.md); it leaves the chain's column families as they always were.
+The store's database holds the chain alone. A fleet reads the blocks between two tips (`moveTip`: the blocks, the
+records and inputs of the transactions that they confirmed, and whether the way abandons any block), and the chain at
+the tip, through a view of the database at that block, for the put and for every request. How the import writes a
+block is in [block-import.md](block-import.md).
 
 ## Why it holds
 
