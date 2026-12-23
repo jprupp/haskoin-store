@@ -273,8 +273,9 @@ maintainer folder = forever $ do
   go
 
 -- | The most steps that the layer holds: twice those that make a fold due,
--- 232 for the store. At the tip 116 blocks more are 19 hours, so only a
--- store that catches up waits, and the layer is at most twice its usual size.
+-- 232 for the store, so the layer is at most twice its usual size. A store at
+-- the tip waits only if a fold or a join lasts for 116 blocks more: 19 hours at
+-- ten minutes a block, two at one minute (Bitcoin Cash from May 2027).
 mostSteps :: Folder -> Int
 mostSteps folder = 2 * (options.keep + options.foldEvery)
   where

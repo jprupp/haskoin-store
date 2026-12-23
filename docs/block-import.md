@@ -95,9 +95,10 @@ of the import, and each fold ends with a new manifest.
 
 A store that catches up may push faster than the settler thread writes. So `pushStep` waits while the layer
 holds 232 steps, twice those that make a fold due, until a fold has taken some. The import holds no view and no
-lock while it waits, so requests and the fold go on. A store at the tip does not come to it: 116 blocks more are
-19 hours, at ten minutes each. The time of the wait counts as `store.block_write`. If the settler thread finds a
-damaged file, the store stops, and the wait ends with it.
+lock while it waits, so requests and the fold go on. A store at the tip comes to it only if one fold or join lasts
+for 116 blocks more: about 19 hours at ten minutes a block, and about two hours at one minute (Bitcoin Cash from
+May 2027). The time of the wait counts as `store.block_write`. If the settler thread finds a damaged file, the store
+stops, and the wait ends with it.
 
 The database does not change while a step is made. The follower's thread is the only writer, and it pushes one
 step at a time.
