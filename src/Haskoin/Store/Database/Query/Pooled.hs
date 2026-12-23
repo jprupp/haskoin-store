@@ -86,7 +86,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (evaluate, throwIO)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -97,9 +97,8 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, sortOn, zip4)
-import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
@@ -163,7 +162,7 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
-import Haskoin.Store.Database.Bodies (chainTx, chainTxBytesWith, chainTxsWith)
+import Haskoin.Store.Database.Bodies (chainTx, chainTxBytes, chainTxsWith)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -374,27 +373,22 @@ chainRead r =
 
 -- | Add the spenders that the pool has for the outputs of a transaction
 -- to those in its body.
-withSpenders :: HashMap TxHash (IntMap.IntMap Spender) -> TxHash -> TxData n -> TxData n
-withSpenders spent h td = case HashMap.lookup h spent of
-  Nothing -> td
-  Just unconfirmed ->
-    TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders unconfirmed)
+withSpenders :: IntMap.IntMap Spender -> TxData n -> TxData n
+withSpenders unconfirmed td
+  | IntMap.null unconfirmed = td
+  | otherwise =
+      TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders unconfirmed)
 
 -- | Data of many transactions, in the order of the hashes: those of the
 -- pool from it, the others from the chain, each with the spenders that
 -- blocks and the pool give to its outputs. Deleted ones are not known.
 getManyTxData :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> [TxHash] -> IO [Maybe (TxData n)]
-getManyTxData _ _ [] = return []
-getManyTxData r pool hs = do
-  found <- known r pool (\_ td -> return td) hs
-  return [Map.lookup h found | h <- hs]
+getManyTxData r pool = known r pool (\_ td -> return td)
 
 -- | What a function makes of transactions, in the order of the hashes, each
 -- in the thread that read the transaction, which is not kept.
 getTransactionsWith :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (Transaction n -> BS.ByteString) -> [TxHash] -> IO [BS.ByteString]
-getTransactionsWith r pool make hs = do
-  found <- known r pool made hs
-  return (mapMaybe (`Map.lookup` found) hs)
+getTransactionsWith r pool make hs = catMaybes <$> known r pool made hs
   where
     made h td = evaluate (make (toTransactionWithId h td))
 
@@ -468,8 +462,7 @@ tipBlockTransactions r pool byKey size b =
       chain <- Q.chainSpendersOf r tds
       return
         [ toTransactionWithId txid $
-            withSpenders (HashMap.singleton txid inPool) txid $
-              TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
+            withSpenders inPool (TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp atTip)
         | (txid, td, atTip, inPool) <- zip4 ids tds chain inPools
         ]
 
@@ -516,39 +509,42 @@ chunksOf size = \case
   xs -> let (part, rest) = splitAt (max 1 size) xs in part : chunksOf size rest
 
 -- | Transactions in the format of the network, without spenders, in the
--- order of the hashes.
+-- order of the hashes: those that the pool has, serialized from what it
+-- gives, and those that the chain has, as the node's files hold them, for
+-- the others.
 getManyTxBytes :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> [TxHash] -> IO [Maybe BS.ByteString]
+getManyTxBytes _ _ [] = return []
 getManyTxBytes r pool hs = do
-  found <- knownBytes r pool return hs
-  return [Map.lookup h found | h <- hs]
+  inPool <- pool.bodies hs
+  poolThenChain (chainTxBytes r) (zip hs [encode . (.tx) <$> body | (body, _) <- inPool])
 
--- | What an action makes of the bytes of transactions, by hash: those that
--- the pool has, serialized from what it gives, and those that the chain
--- has, as the node's files hold them, for the others.
-knownBytes :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (BS.ByteString -> IO b) -> [TxHash] -> IO (Map TxHash b)
-knownBytes _ _ _ [] = return Map.empty
-knownBytes r pool finish hs = do
-  inPool <- zip hs <$> pool.bodies hs
-  unconfirmed <- mapM (finish . encode . (.tx)) (Map.fromList [(h, td) | (h, (Just td, _)) <- inPool])
-  chain <- chainTxBytesWith r finish (filter (`Map.notMember` unconfirmed) hs)
-  return (unconfirmed <> Map.fromList chain)
-
--- | What an action makes of the data of transactions, by hash: those that
--- the pool has, and those that the chain has for the others, each with the
--- spenders that blocks and the pool give to its outputs. One read of the
--- pool, and one of the chain for what the pool does not have, shared with
--- the cores that are free, the action with it ('chainTxsWith').
-known :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (TxHash -> TxData n -> IO b) -> [TxHash] -> IO (Map TxHash b)
-known _ _ _ [] = return Map.empty
+-- | What an action makes of the data of transactions, in the order of the
+-- hashes: those that the pool has, and those that the chain has for the
+-- others, each with the spenders that blocks and the pool give to its
+-- outputs. One read of the pool, and one of the chain for what the pool
+-- does not have, shared with the cores that are free, the action with it
+-- ('chainTxsWith').
+known :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (TxHash -> TxData n -> IO b) -> [TxHash] -> IO [Maybe b]
+known _ _ _ [] = return []
 known r pool finish hs = do
   inPool <- zip hs <$> pool.bodies hs
-  let spent = HashMap.fromList [(h, spenders) | (h, (_, spenders)) <- inPool, not (IntMap.null spenders)]
-      whole h = finish h . withSpenders spent h
-  unconfirmed <- Map.traverseWithKey whole (Map.fromList [(h, td) | (h, (Just td, _)) <- inPool])
-  chain <- case filter (`Map.notMember` unconfirmed) hs of
-    [] -> return []
-    rest -> chainTxsWith r whole rest
-  return (unconfirmed <> Map.fromList chain)
+  unconfirmed <- forM inPool $ \(h, (body, spenders)) -> (h,) <$> mapM (finish h . withSpenders spenders) body
+  let spent = HashMap.fromList [(h, spenders) | (h, (Nothing, spenders)) <- inPool, not (IntMap.null spenders)]
+      confirmed h = finish h . maybe id withSpenders (HashMap.lookup h spent)
+  poolThenChain (chainTxsWith r confirmed) unconfirmed
+
+-- | What the pool gave for each of some transactions, and for those that
+-- it does not have, what a read of the chain gives. The read gives those
+-- that the chain has, each with its id, in the order in which they are
+-- asked.
+poolThenChain :: ([TxHash] -> IO [(TxHash, b)]) -> [(TxHash, Maybe b)] -> IO [Maybe b]
+poolThenChain readChain inPool = case [h | (h, Nothing) <- inPool] of
+  [] -> return (map snd inPool)
+  others -> merge inPool <$> readChain others
+  where
+    merge ((h, Nothing) : more) ((h', b) : chain) | h == h' = Just b : merge more chain
+    merge ((_, found) : more) chain = found : merge more chain
+    merge [] _ = []
 
 -- | Transactions whose hash, read as a number, matches a short identifier
 -- of the Blockchain.info API, in the order of their hashes.
@@ -556,8 +552,7 @@ getNumTxData :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> Word64 ->
 getNumTxData r pool i = do
   inPool <- pool.startingWith prefix
   confirmed <- Q.getTxIdsNumbered r i
-  found <- known r pool (\_ td -> return td) (filter seventh inPool <> confirmed)
-  return (Map.elems found)
+  catMaybes <$> getManyTxData r pool (Set.toAscList (Set.fromList (filter seventh inPool <> confirmed)))
   where
     (prefix, bits) = decodeTxKey i
     seventh h = BS.index (encodeSmall h) 6 .&. 0xf8 == bits

@@ -342,7 +342,7 @@ settledReads opts plain folder r = do
       let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
       tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
       _ <- reads'
-      raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
+      raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
       ((tds, raw),) <$> reads'
     NR.Live _ -> fail "a live reader for one view"
   byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks

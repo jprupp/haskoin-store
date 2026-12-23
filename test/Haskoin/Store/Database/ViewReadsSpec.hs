@@ -7,11 +7,12 @@ module Haskoin.Store.Database.ViewReadsSpec (spec) where
 import Control.Concurrent (myThreadId)
 import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (evaluate)
-import Control.Monad (replicateM_, void)
+import Control.Monad (forM_, replicateM, replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Vector.Unboxed qualified as VU
@@ -35,14 +36,14 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Cores (newFan)
-import Haskoin.Store.Data (Balance (..), BlockRef (..), TxData (..), zeroBalance)
+import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender (..), Transaction (..), TxData (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxDataPages)
-import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytesWith, chainTxData, chainTxsWith)
+import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytes, chainTxData, chainTxsWith)
 import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..))
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), chainRead, emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), LiveStream (..), Source (..), withFixed)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Histories (mine, openWith, revert, startChain)
@@ -126,7 +127,7 @@ spec = describe "The reads of the chain" $ do
       bytes `shouldSatisfy` isJust
       moved (getRawBlock db h) `shouldReturn` (bytes, 1)
       moved (map (.tx) <$> chainTxData db [ref]) `shouldReturn` ([paying 1], 1)
-      moved (chainTxBytesWith db return [fst ref]) `shouldReturn` ([(fst ref, encode (paying 1))], 1)
+      moved (chainTxBytes db [fst ref]) `shouldReturn` ([(fst ref, encode (paying 1))], 1)
       moved (fmap (map fst) <$> blockTxData db block) `shouldReturn` (Just (idsWith (paying 1)), 1)
       moved (fmap (fmap B.concat) . traverse sequence =<< blockSlices db h) `shouldReturn` (bytes, 1)
       b <- headOf db h
@@ -167,7 +168,7 @@ spec = describe "The reads of the chain" $ do
         [b | b <- balances, b /= zeroBalance b.address] `shouldSatisfy` ((== [addr]) . map (.address))
         datas <- together db2 $ \r -> chainTxsWith r (\_ td -> return (td.block, td.tx)) asked
         datas `shouldBe` [(txHash (coinbase i), (BlockRef (fromIntegral i) 0, coinbase i)) | i <- [2, 1]]
-        raw <- together db2 $ \r -> chainTxBytesWith r return asked
+        raw <- together db2 $ \r -> chainTxBytes r asked
         raw `shouldBe` [(txHash (coinbase i), encode (coinbase i)) | i <- [2, 1]]
   it "of a few balances and transactions stay on the thread that asks" $
     withDb $ \db -> do
@@ -179,9 +180,39 @@ spec = describe "The reads of the chain" $ do
         let noted = beforeReads (myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))) fixed {fan = four}
         _ <- Q.getBalances noted (replicate 31 addr)
         _ <- chainTxsWith noted (\_ _ -> return ()) (replicate 7 (txHash (coinbase 1)))
-        _ <- chainTxBytesWith noted return (replicate 23 (txHash (coinbase 1)))
+        _ <- chainTxBytes noted (replicate 23 (txHash (coinbase 1)))
         me <- myThreadId
         nub <$> readIORef threads `shouldReturn` [me]
+
+  it "of a list give what the pool has first, then the chain, in the order asked and as often" $
+    withDb $ \db -> do
+      replicateM_ 2 (mine db [])
+      _ <- mine db [paying 1]
+      let spentBy tx = IntMap.singleton 0 Spender {txid = txHash tx, index = 0}
+          pooled tx = TxData (MemRef 7) tx IntMap.empty False False 7 IntMap.empty
+          -- the pool still has a transaction of the chain, and spends an
+          -- output of another
+          inPool = [(txHash tx, pooled tx) | tx <- [coinbase 2, paying 2, paying 3]]
+          pool = emptyPool {bodies = return . map (\h -> (lookup h inPool, if h == txHash (coinbase 3) then spentBy (paying 9) else IntMap.empty))}
+          known =
+            [ (txHash tx, (ref, tx, spenders))
+            | (ref, tx, spenders) <-
+                [ (BlockRef 1 0, coinbase 1, spentBy (paying 1)),
+                  (MemRef 7, coinbase 2, IntMap.empty),
+                  (BlockRef 3 0, coinbase 3, spentBy (paying 9)),
+                  (BlockRef 3 1, paying 1, IntMap.empty),
+                  (MemRef 7, paying 2, IntMap.empty),
+                  (MemRef 7, paying 3, IntMap.empty)
+                ]
+            ]
+          q = pooledRead db pool
+      -- every list of three ids at most, one of them of no transaction
+      forM_ (concatMap (`replicateM` (txHash (paying 4) : map fst known)) [0 .. 3]) $ \hs -> do
+        let expected = map (`lookup` known) hs
+        datas <- q.getManyTxData hs
+        map (fmap (\td -> (td.block, td.tx, td.spenders))) datas `shouldBe` expected
+        q.getManyTxBytes hs `shouldReturn` map (fmap (\(_, tx, _) -> encode tx)) expected
+        q.getTransactionsWith (\t -> encode t.txid) hs `shouldReturn` [encode h | (h, Just _) <- zip hs expected]
 
 -- | Ask a reader of one view a list, where the first thread that reads the
 -- database goes on only once another has read it too: one thread alone would
