@@ -126,13 +126,13 @@ import Control.Concurrent.STM (atomically, readTVarIO)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (foldM, forM, forM_, replicateM_, unless, void, when)
-import Data.Bytewise.Json qualified as Aeson
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (encode, putBE, runPut)
+import Data.Bytewise.Json qualified as Aeson
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap

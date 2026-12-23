@@ -177,12 +177,12 @@ import Control.Concurrent.STM
 import Control.Exception (Exception, SomeException, catch, evaluate, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
 import Control.Monad (forM, forM_, forever, unless, when)
-import Data.Bytewise.Json qualified as A
-import Data.Bytewise.Json (parseMaybe)
 import Data.Bifunctor (bimap)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (Serial)
+import Data.Bytewise.Json (parseMaybe)
+import Data.Bytewise.Json qualified as A
 import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)

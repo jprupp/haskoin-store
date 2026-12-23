@@ -81,10 +81,10 @@ import Control.Concurrent.Async (withAsync)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (unless)
-import Data.Bytewise.Json qualified as Json
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, encode, putBE, runPut)
+import Data.Bytewise.Json qualified as Json
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)

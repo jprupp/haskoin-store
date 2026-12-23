@@ -66,12 +66,12 @@ import Control.Concurrent.STM
   )
 import Control.Exception (bracket_, finally, throwIO, try)
 import Control.Monad (filterM, forM, forM_, replicateM_, unless, void, when)
-import Data.Bytewise.Json (Value (..), toJSON)
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (decode, encode)
+import Data.Bytewise.Json (Value (..), toJSON)
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)

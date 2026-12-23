@@ -29,12 +29,12 @@ import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bytewise.Json qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (putBE, runPut)
+import Data.Bytewise.Json qualified as A
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sort, (\\))

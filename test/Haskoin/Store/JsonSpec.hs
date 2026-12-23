@@ -47,12 +47,12 @@ module Haskoin.Store.JsonSpec (spec) where
 
 import Control.Exception (bracket, try)
 import Control.Monad (forM, forM_)
-import Data.Bytewise.Json qualified as A
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise.Json qualified as A
 import Data.Char (chr, digitToInt)
 import Data.HashMap.Strict qualified as HashMap
 import Data.List (nub, sortOn)

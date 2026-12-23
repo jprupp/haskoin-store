@@ -14,10 +14,10 @@ where
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_)
-import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Functor.Identity (Identity (..))
 import Data.List (sort)
 import Data.Map.Strict (Map)

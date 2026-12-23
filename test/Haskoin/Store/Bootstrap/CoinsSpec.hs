@@ -3,12 +3,12 @@
 module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 
 import Control.Monad (forM_)
-import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.Bifunctor (first)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (putBE, runPut)
+import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Text (Text)

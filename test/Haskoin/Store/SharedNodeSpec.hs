@@ -39,11 +39,11 @@ import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
-import Data.Bytewise.Json (Value (..), object, toJSON, (.=))
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (decode)
+import Data.Bytewise.Json (Value (..), object, toJSON, (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)

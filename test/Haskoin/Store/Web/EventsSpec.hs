@@ -2,11 +2,11 @@ module Haskoin.Store.Web.EventsSpec (spec) where
 
 import Control.Concurrent.STM (atomically, newTVarIO, orElse, readTVarIO, stateTVar)
 import Control.Monad (forM_)
-import Data.Bytewise.Json qualified as A
-import Data.Bytewise.Json (parseMaybe)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as LB
 import Data.Bytewise (Serial, decode, encode, putBE, runPut)
+import Data.Bytewise.Json (parseMaybe)
+import Data.Bytewise.Json qualified as A
 import Data.Either (isLeft, rights)
 import Data.Foldable (toList)
 import Data.HashMap.Strict qualified as HashMap

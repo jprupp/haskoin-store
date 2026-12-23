@@ -49,11 +49,11 @@ import Control.Concurrent.STM (atomically, readTVarIO)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bytewise.Json qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (encode, putBE, runPut)
+import Data.Bytewise.Json qualified as Aeson
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.List.NonEmpty qualified as NE

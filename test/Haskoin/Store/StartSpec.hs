@@ -32,9 +32,9 @@ module Haskoin.Store.StartSpec (spec) where
 import Control.Concurrent.Async (link, withAsync)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Monad (forM, forM_, forever, unless, void)
+import Data.ByteString.Char8 qualified as C
 import Data.Bytewise.Json (Value (..))
 import Data.Bytewise.Json.KeyMap qualified as KeyMap
-import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)

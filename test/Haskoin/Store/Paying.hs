@@ -22,10 +22,10 @@ where
 
 import Control.Exception (try)
 import Control.Monad (forM, unless)
-import Data.Bytewise.Json (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
+import Data.Bytewise.Json (Value (..))
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Word (Word64)

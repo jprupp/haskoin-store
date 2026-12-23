@@ -16,9 +16,9 @@ module Haskoin.Store.BlockReadSpec (spec) where
 
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, void, (<=<))
-import Data.Bytewise.Json qualified as Json
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json qualified as Json
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map

@@ -64,13 +64,13 @@ import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (handle, throwIO)
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
-import Data.Bytewise.Json (Value (..), eitherDecode, object, toJSON, (.=))
-import Data.Bytewise.Json qualified as Aeson
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (decode, encode)
+import Data.Bytewise.Json (Value (..), eitherDecode, object, toJSON, (.=))
+import Data.Bytewise.Json qualified as Aeson
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, nub, sort, sortOn)

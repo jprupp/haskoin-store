@@ -8,13 +8,13 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryRe
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
 import Control.Monad (forM_, void, when)
-import Data.Bytewise.Json (Value (..), toJSON)
-import Data.Bytewise.Json qualified as A
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise.Json (Value (..), toJSON)
+import Data.Bytewise.Json qualified as A
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Either (isLeft)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)

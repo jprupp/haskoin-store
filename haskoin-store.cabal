@@ -259,8 +259,7 @@ library
       cbits/haskoin_store_spend.c
       cbits/haskoin_store_spread.c
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -334,8 +333,7 @@ library integration
       OverloadedStrings
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , base >=4.21.2.0 && <4.22
+      base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
     , containers ==0.7.*
@@ -568,7 +566,6 @@ test-suite spec
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
   build-depends:
       QuickCheck >=2.16 && <2.18
-    , aeson >=2.2.5.1 && <2.3
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
@@ -640,8 +637,7 @@ benchmark haskoin-store-bench
       OverloadedStrings
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*

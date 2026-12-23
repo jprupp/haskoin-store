@@ -47,11 +47,11 @@ import Control.Concurrent.Async (forConcurrently_, withAsync)
 import Control.Concurrent.STM (atomically)
 import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bytewise.Json (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise (encode)
+import Data.Bytewise.Json (Value (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort, transpose)
 import Data.Streaming.Network (bindRandomPortTCP)

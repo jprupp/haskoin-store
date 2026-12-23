@@ -45,13 +45,13 @@ import Control.Concurrent.STM (atomically, newTVarIO, readTVar, readTVarIO, writ
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (SomeException, handle, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void)
-import Data.Bytewise.Json qualified as Aeson
-import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (decode, encode, putBE, runPut)
+import Data.Bytewise.Json qualified as Aeson
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Char (toUpper)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
