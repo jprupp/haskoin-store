@@ -115,7 +115,9 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   full transactions of addresses and of an xpub (`.../transactions/full`),
   the transactions of a block (`/transactions/block/:block` and its `/raw`),
   the raw blocks (`/block/.../raw`), and the blocks of the Blockchain.info
-  API. The first byte leaves sooner and the server holds a few pages, not
+  API. The lists of the transactions and of the unspent outputs of one or
+  several addresses are sent whole up to 2,048 items; longer ones are read
+  and sent 2,048 at a time. The first byte leaves sooner and the server holds a few pages, not
   the whole answer; a raw block is read in slices of 256 KiB. Two answers
   still hold whole items: the raw blocks at a height
   (`/block/height/:height/raw`) and lists that the client names, such as
