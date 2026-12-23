@@ -33,7 +33,6 @@ module Haskoin.Store.Database.Chain
     -- * Blocks
     count,
     recordAt,
-    txRecordsAt,
     getBestBlock,
     getBlocksAtHeight,
     getBlockHead,
@@ -61,8 +60,11 @@ module Haskoin.Store.Database.Chain
     getSpanEntries,
 
     -- * Transactions
+    Placed (..),
+    findTx,
+    findTxs,
+    placedAt,
     getTxRef,
-    getTxRefs,
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
@@ -114,7 +116,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (filterM, forM, unless, when)
+import Control.Monad (forM, unless, when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -124,6 +126,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.List qualified as List
+import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin
@@ -189,7 +193,6 @@ import Haskoin.Store.Database.Records
     decodeTxId,
     decodeTxNumber,
     decodeTxRecord,
-    encodeTxId,
     holderPrefix,
     newestEntries,
     recordHead,
@@ -209,7 +212,6 @@ import Haskoin.Store.Database.Schema
     blocksName,
     coinsKeySize,
     coinsName,
-    idsName,
     spendersName,
     tokensKeySize,
     tokensName,
@@ -410,7 +412,7 @@ getBlockHead c h = do
 leftBlock :: Chain n -> BlockHash -> Maybe LeftBlock
 leftBlock c h = List.find (\l -> l.hash == h) c.left
 
--- | Data of a block, with the ids of all its transactions: of @ids@ for a
+-- | Data of a block, with the ids of all its transactions: of @txs@ for a
 -- block of the main chain, those kept for one taken back.
 getBlock :: Chain n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock c h =
@@ -418,14 +420,14 @@ getBlock c h =
     Nothing -> return Nothing
     Just b -> Just . withTxIds b <$> blockTxIds c b
 
--- | @ids@ does not hold records that a read names: the number of the
+-- | @txs@ does not hold records that a read names: the number of the
 -- first asked, and how many were asked.
 data TxIdsMissing = TxIdsMissing !Word64 !Int
   deriving (Eq, Show)
 
 instance Exception TxIdsMissing where
   displayException (TxIdsMissing from n) =
-    "The view names " <> show n <> " transactions from number " <> show from <> ", and ids does not hold them all"
+    "The view names " <> show n <> " transactions from number " <> show from <> ", and txs does not hold them all"
 
 -- | The ids of all the transactions of a block, in its order, from its
 -- head: one read.
@@ -441,16 +443,16 @@ txIdPages c b n = [txIdsFrom c b start k | (start, k) <- spans]
     spans = [(start, min step (b.count - start)) | start <- [0, step .. b.count - 1]]
 
 -- | The ids of so many transactions of a block from a position, given its
--- head ('getBlockHead'): one read of @ids@, or those kept of a block taken
+-- head ('getBlockHead'): one read of @txs@, or those kept of a block taken
 -- back.
 txIdsFrom :: Chain n -> BlockHead -> Int -> Int -> IO [TxHash]
 txIdsFrom c b start n
   | n <= 0 = return []
   | b.main = do
       let from = b.first + fromIntegral start
-      bytes <- c.view.element idsName from n
-      unless (BS.length bytes == n * 32) $ throwIO (TxIdsMissing from n)
-      orFail "ids" (mapM decodeTxId (records 32 bytes))
+      bytes <- c.view.element txsName from n
+      unless (BS.length bytes == n * txRecordSize) $ throwIO (TxIdsMissing from n)
+      orFail "txs" (mapM idIn (records txRecordSize bytes))
   | otherwise = case leftBlock c (headerHash b.header) of
       Just l
         | ids <- take n (drop start l.txids), length ids == n -> return ids
@@ -509,7 +511,7 @@ placeOf :: Places -> Word64 -> IO BlockRef
 placeOf p n = fst <$> placeAt p n
 
 -- | 'placeOf' with the slot of the transaction, where its id is: its
--- number, in @ids@.
+-- number, in @txs@.
 placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
 placeAt (Places blocks last') n =
   readIORef last' >>= \case
@@ -745,14 +747,55 @@ getSpanEntries c sp = mapM entries
 -- Transactions
 -------------------------------------------------------------------------------
 
--- | The tx number of a transaction of the main chain: the candidates of
--- @txids@, each confirmed in @ids@; the highest of a txid that the chain
--- has twice (BIP 30).
-txNumberOf :: Chain n -> TxHash -> IO (Maybe Word64)
-txNumberOf c th = do
+-- | A transaction of the main chain, with its record in @txs@.
+data Placed = Placed
+  { number :: !Word64,
+    ref :: !BlockRef,
+    record :: !TxRecord,
+    -- | the record of the next transaction of its block: 'Nothing' for the
+    -- last
+    next :: !(Maybe TxRecord)
+  }
+
+-- | A transaction of the main chain by its id: the candidates of @txids@,
+-- each confirmed by its record in @txs@, which says where it is too; the
+-- highest of a txid that the chain has twice (BIP 30).
+findTx :: Chain n -> TxHash -> IO (Maybe Placed)
+findTx c th = do
   numbers <- candidatesOf c (txidKey th)
-  confirmed <- filterM (\n -> (== encodeTxId th) <$> c.view.element idsName n 1) numbers
-  return (if null confirmed then Nothing else Just (maximum confirmed))
+  candidates <- mapM (\n -> (n,) <$> twoRecords c n) numbers
+  let confirmed = Map.fromList [(n, recs) | (n, recs@(t : _)) <- candidates, t.txid == th]
+  mapM (uncurry (placed c)) (Map.lookupMax confirmed)
+
+-- | Those of some transactions that the main chain has, in their order.
+findTxs :: Chain n -> [TxHash] -> IO [(TxHash, Placed)]
+findTxs c ths = do
+  found <- catMaybes <$> mapM (\th -> fmap (th,) <$> findTx c th) ths
+  count c $ \s -> incrementCounter s.dataTxCount (length found)
+  return found
+
+-- | The transaction at a place of the main chain.
+placedAt :: Chain n -> BlockRef -> IO Placed
+placedAt c ref = do
+  n <- numberAt c ref
+  twoRecords c n >>= placed c n
+
+-- | The records in @txs@ of a number and of the next one, where @txs@
+-- holds them, in one read.
+twoRecords :: Chain n -> Word64 -> IO [TxRecord]
+twoRecords c n = c.view.element txsName n 2 >>= orFail "txs" . mapM decodeTxRecord . records txRecordSize
+
+-- | The transaction of a number, given its record and the next one.
+placed :: Chain n -> Word64 -> [TxRecord] -> IO Placed
+placed c n recs = case (Blocks.blockOfNumber c.blocks n, recs) of
+  (Nothing, _) -> throwIO (NumberUnknown n)
+  (Just b, t : rest)
+    | n + 1 == b.end -> return (made b t Nothing)
+    | u : _ <- rest -> return (made b t (Just u))
+  _ -> throwIO (TxIdsMissing n 2)
+  where
+    made b record next =
+      Placed {number = n, ref = BlockRef {height = b.height, position = fromIntegral (n - b.first)}, record, next}
 
 -- | The tx numbers that @txids@ gives for a key, each once: to be confirmed.
 candidatesOf :: Chain n -> ByteString -> IO [Word64]
@@ -772,14 +815,7 @@ getTxIdsNumbered c i = do
 getTxRef :: Chain n -> TxHash -> IO (Maybe BlockRef)
 getTxRef c th = do
   count c $ \s -> incrementCounter s.dataTxCount 1
-  txNumberOf c th >>= mapM (refOf c)
-
--- | Where each of some transactions is in the chain, in their order.
-getTxRefs :: Chain n -> [TxHash] -> IO [Maybe BlockRef]
-getTxRefs c ths = do
-  found <- mapM (\th -> txNumberOf c th >>= mapM (refOf c)) ths
-  count c $ \s -> incrementCounter s.dataTxCount (length [() | Just _ <- found])
-  return found
+  fmap (.ref) <$> findTx c th
 
 -- | A place in the chain where the main chain has no transaction.
 newtype PlaceUnknown = PlaceUnknown BlockRef
@@ -809,9 +845,13 @@ idsOfNumbers c asked = do
       | n - before <= 100, n - lo < 1024 = let (run, rest) = close lo n more in (n : run, rest)
     close _ _ more = ([], more)
     ofRun (lo, run) = do
-      bytes <- c.view.element idsName (fromIntegral lo) (last run - lo + 1)
-      forM [(n, BS.take 32 (BS.drop ((n - lo) * 32) bytes)) | n <- run, BS.length bytes >= (n - lo + 1) * 32] $
-        \(n, one) -> orFail "ids" (decodeTxId one) >>= \ !h -> return (n, h)
+      bytes <- c.view.element txsName (fromIntegral lo) (last run - lo + 1)
+      forM [(n, BS.drop ((n - lo) * txRecordSize) bytes) | n <- run, BS.length bytes >= (n - lo + 1) * txRecordSize] $
+        \(n, one) -> orFail "txs" (idIn one) >>= \ !h -> return (n, h)
+
+-- | The id in a record of @txs@, which it starts.
+idIn :: ByteString -> Either String TxHash
+idIn = decodeTxId . BS.take 32
 
 -- | The ids of the transactions of the main chain at some places, in the
 -- same order. Throws @PlaceUnknown@ for a place where the main chain has
@@ -828,59 +868,46 @@ numberAt c ref = case ref of
         return (b.first + fromIntegral position)
   _ -> throwIO (PlaceUnknown ref)
 
--- | Whether @ids@ and @txs@ hold the records of the best block. The words
--- of the fault if not.
+-- | Whether @txs@ holds the records of the best block. The words of the
+-- fault if not.
 checkSlots :: Chain n -> IO (Either String ())
 checkSlots c = return $ case Blocks.newest c.blocks of
   Nothing -> Right ()
   Just best ->
     let needed = best.first + fromIntegral best.count
-        short = [(name, held) | name <- [idsName, txsName], let held = c.view.count name, held < needed]
-     in case short of
-          [] -> Right ()
-          (name, held) : _ ->
-            Left ("The array " <> show name <> " holds " <> show held <> " records, and the best block names transactions up to " <> show needed)
+        held = c.view.count txsName
+     in if held >= needed
+          then Right ()
+          else Left ("The array " <> show txsName <> " holds " <> show held <> " records, and the best block names transactions up to " <> show needed)
 
--- | The records in @txs@ of some transactions in a row, from a number:
--- where each is in its block and its undo record.
-txRecordsAt :: Chain n -> Word64 -> Int -> IO [TxRecord]
-txRecordsAt c n k = do
-  bytes <- c.view.element txsName n k
-  orFail "txs" (mapM decodeTxRecord (records txRecordSize bytes))
-
--- | The output number of the first output of the transaction of a
--- number, in its block, and how many outputs it has: from its record in
--- @txs@ and the next one, or the block's count for its last.
-outputsOf :: Chain n -> BlockRecord -> Word64 -> IO (Word64, Word32)
-outputsOf c r n = do
-  let lastOne = n + 1 >= r.first + fromIntegral r.count
-  bytes <- c.view.element txsName n (if lastOne then 1 else 2)
-  recs <- orFail "txs" (mapM decodeTxRecord (records txRecordSize bytes))
-  case recs of
-    [t] | lastOne -> return (r.firstOutput + fromIntegral t.firstOutput, r.outputCount - t.firstOutput)
-    [t, u] | not lastOne -> return (r.firstOutput + fromIntegral t.firstOutput, u.firstOutput - t.firstOutput)
-    _ -> throwIO (userError ("txs does not hold the record of the tx number " <> show n))
+-- | The output number of the first output of a transaction, and how many
+-- outputs it has: up to those of the next transaction, or all that are
+-- left of its block for the last one.
+outputsOf :: Chain n -> Placed -> IO (Word64, Word32)
+outputsOf c t = case recordAt c t.ref.height of
+  Nothing -> throwIO (PlaceUnknown t.ref)
+  Just r ->
+    let first = t.record.firstOutput
+     in return (r.firstOutput + fromIntegral first, maybe r.outputCount (.firstOutput) t.next - first)
 
 -- | The input of a block that spends an output, if one does: the slot of
--- the output in @spenders@, with the id of the spender from @ids@.
+-- the output in @spenders@, with the id of the spender from @txs@.
 getChainSpender :: Chain n -> OutPoint -> IO (Maybe Spender)
-getChainSpender c p =
-  getTxRef c p.hash >>= \case
+getChainSpender c p = do
+  count c $ \s -> incrementCounter s.dataTxCount 1
+  findTx c p.hash >>= \case
     Nothing -> return Nothing
-    Just BlockRef {height, position}
-      | Just r <- recordAt c height -> do
-          let n = r.first + fromIntegral position
-          (o, k) <- outputsOf c r n
-          if p.index >= k
-            then return Nothing
-            else
-              c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
-                [Just bytes] -> do
-                  s <- orFail "spenders" (decodeSpender bytes)
-                  ids <- idsOfNumbers c [fromIntegral s.tx]
-                  return (Just Spender {txid = head' ids, index = s.input})
-                _ -> return Nothing
-    Just ref -> throwIO (PlaceUnknown ref)
+    Just t -> do
+      (o, k) <- outputsOf c t
+      if p.index >= k
+        then return Nothing
+        else
+          c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
+            [Just bytes] -> do
+              s <- orFail "spenders" (decodeSpender bytes)
+              ids <- idsOfNumbers c [fromIntegral s.tx]
+              return (Just Spender {txid = head' ids, index = s.input})
+            _ -> return Nothing
   where
     head' = \case
       [h] -> h
@@ -890,47 +917,39 @@ getChainSpender c p =
 -- spends it: the number of its transaction and its output number, which
 -- is its slot in @spenders@. What the step of a block needs of each output
 -- that it spends ("Haskoin.Store.Database.Step"). Of two transactions with
--- one id, the later one (@txNumberOf@).
+-- one id, the later one ('findTx').
 outputSource :: Chain n -> OutPoint -> IO (Maybe (Word64, Word64))
 outputSource c p =
-  txNumberOf c p.hash >>= \case
+  findTx c p.hash >>= \case
     Nothing -> return Nothing
-    Just n ->
-      refOf c n >>= \case
-        BlockRef {height}
-          | Just r <- recordAt c height -> do
-              (o, k) <- outputsOf c r n
-              let out = o + fromIntegral p.index
-              if p.index >= k
-                then return Nothing
-                else
-                  c.view.slot spendersName out 1 >>= \case
-                    [Nothing] -> return (Just (n, out))
-                    _ -> return Nothing
-        _ -> throwIO (NumberUnknown n)
+    Just t -> do
+      (o, k) <- outputsOf c t
+      let out = o + fromIntegral p.index
+      if p.index >= k
+        then return Nothing
+        else
+          c.view.slot spendersName out 1 >>= \case
+            [Nothing] -> return (Just (t.number, out))
+            _ -> return Nothing
 
 -- | Where an output of the main chain was made, and where the
 -- transaction that spends it is, if a block spends it: the places of the
 -- two transactions. 'Nothing' for an output that the chain does not have.
 outputPlaces :: Chain n -> OutPoint -> IO (Maybe (BlockRef, Maybe BlockRef))
 outputPlaces c p =
-  txNumberOf c p.hash >>= \case
+  findTx c p.hash >>= \case
     Nothing -> return Nothing
-    Just n ->
-      refOf c n >>= \case
-        made@BlockRef {height}
-          | Just r <- recordAt c height -> do
-              (o, k) <- outputsOf c r n
-              if p.index >= k
-                then return Nothing
-                else
-                  c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
-                    [Just bytes] -> do
-                      s <- orFail "spenders" (decodeSpender bytes)
-                      spender <- refOf c (fromIntegral s.tx)
-                      return (Just (made, Just spender))
-                    _ -> return (Just (made, Nothing))
-        _ -> throwIO (NumberUnknown n)
+    Just t -> do
+      (o, k) <- outputsOf c t
+      if p.index >= k
+        then return Nothing
+        else
+          c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
+            [Just bytes] -> do
+              s <- orFail "spenders" (decodeSpender bytes)
+              spender <- refOf c (fromIntegral s.tx)
+              return (Just (t.ref, Just spender))
+            _ -> return (Just (t.ref, Nothing))
 
 -- | The inputs of blocks that spend the outputs of each transaction, by
 -- output, in the order of the transactions ('spendersAt'). Of transactions
@@ -952,9 +971,7 @@ chainSpendersOf c tds = concat <$> mapM placesOf (runs tds) >>= spendersAt c
     follow _ more = ([], more)
     placesOf (MemRef {}, these) = return (map (const (0, 0)) these)
     placesOf (ref, these) = do
-      n <- numberAt c ref
-      r <- maybe (throwIO (PlaceUnknown ref)) return (recordAt c ref.height)
-      (o, _) <- outputsOf c r n
+      (o, _) <- placedAt c ref >>= outputsOf c
       let counts = [length td.tx.outputs | td <- these]
       return (zip (scanl (\at k -> at + fromIntegral k) o counts) counts)
 
@@ -1017,28 +1034,24 @@ getBalances c as = do
 -- can never be spent, or one of the genesis block, is none.
 getUnspent :: (KnownNetwork n) => Chain n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))
 getUnspent c body p =
-  txNumberOf c p.hash >>= \case
-    Nothing -> return Nothing
-    Just n -> do
-      ref <- refOf c n
-      case recordAt c ref.height of
-        Just r | ref.height /= 0 -> do
-          (o, k) <- outputsOf c r n
-          if p.index >= k
-            then return Nothing
-            else
-              c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
-                [Nothing] -> do
-                  tx <- body p.hash ref
-                  case drop (fromIntegral p.index) tx.outputs of
-                    out : _
-                      | isCoin c.net out.script -> do
-                          count c $ \s -> incrementCounter s.dataUnspentCount 1
-                          return (Just Unspent {block = ref, outpoint = p, value = out.value, script = out.script, address = eitherToMaybe (scriptToAddressBS out.script)})
-                      | otherwise -> return Nothing
-                    [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
-                _ -> return Nothing
-        _ -> return Nothing
+  findTx c p.hash >>= \case
+    Just t | t.ref.height /= 0 -> do
+      (o, k) <- outputsOf c t
+      if p.index >= k
+        then return Nothing
+        else
+          c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
+            [Nothing] -> do
+              tx <- body p.hash t.ref
+              case drop (fromIntegral p.index) tx.outputs of
+                out : _
+                  | isCoin c.net out.script -> do
+                      count c $ \s -> incrementCounter s.dataUnspentCount 1
+                      return (Just Unspent {block = t.ref, outpoint = p, value = out.value, script = out.script, address = eitherToMaybe (scriptToAddressBS out.script)})
+                  | otherwise -> return Nothing
+                [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
+            _ -> return Nothing
+    _ -> return Nothing
 
 -- | Batches of a stream, of at most so many.
 batchesC :: Int -> ConduitT a [a] IO ()

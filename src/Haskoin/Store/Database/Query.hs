@@ -39,7 +39,6 @@ module Haskoin.Store.Database.Query
 
     -- * Transactions
     getTxRef,
-    getTxRefs,
     getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
@@ -191,10 +190,6 @@ chainRefsC r = C.chainRefsC (fixedChain "chainRefsC" r)
 -- | Where a confirmed transaction is in the chain.
 getTxRef :: DatabaseReader n -> TxHash -> IO (Maybe BlockRef)
 getTxRef r h = withChain r (`C.getTxRef` h)
-
--- | 'getTxRef' of each of some transactions, in their order.
-getTxRefs :: DatabaseReader n -> [TxHash] -> IO [Maybe BlockRef]
-getTxRefs r hs = withChain r (`C.getTxRefs` hs)
 
 -- | The ids of the main chain with a numeric identifier of the
 -- Blockchain.info API.

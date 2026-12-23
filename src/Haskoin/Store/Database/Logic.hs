@@ -12,8 +12,8 @@
 -- = Import
 --
 -- A block is worked out on all cores ('prepareBlock'), the outputs that it
--- spends are found in the newest view (@txids@, confirmed in @ids@, then
--- @txs@ and @spenders@, on all cores), its undo record is read from the
+-- spends are found in the newest view (@txids@, confirmed in @txs@, then
+-- @spenders@, on all cores), its undo record is read from the
 -- node's files, and its step is made ("Haskoin.Store.Database.Step") and
 -- put on the layer. Nothing is read or written of the files of the folder
 -- but by the reads; the fold writes them later, in a thread of its own.

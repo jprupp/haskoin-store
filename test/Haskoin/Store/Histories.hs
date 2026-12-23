@@ -53,7 +53,7 @@ import Haskoin.Store.Database.Folder (Folder (..), FolderOptions (..), Held (..)
 import Haskoin.Store.Database.Logic (genesisPlaces, importBlockAt, initBest, takeBack, writerFolder)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
-import Haskoin.Store.Database.Schema (addressesName, coinsName, idsName, spendersName, tokensName, txsName, versionTag)
+import Haskoin.Store.Database.Schema (addressesName, coinsName, spendersName, tokensName, txsName, versionTag)
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
     maxBlockFileSize,
@@ -234,7 +234,7 @@ tablesOf db = withHeld folder db.net db.spanBits db.metrics $ \held -> do
         let go = next >>= maybe (return []) (\row -> (row :) <$> go)
         (name,) <$> go
   (<>)
-    <$> sequence [array txsName, array idsName, slotted spendersName]
+    <$> sequence [array txsName, slotted spendersName]
     <*> mapM sorted ([addressesName, coinsName] <> [tokensName | folder.cashTokens])
   where
     folder = writerFolder db

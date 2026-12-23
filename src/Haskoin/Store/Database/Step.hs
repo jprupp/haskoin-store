@@ -24,8 +24,8 @@
 --
 -- = What a step holds
 --
--- * @blocks@: one record. @txs@ and @ids@: one record per transaction,
---   in the order of the block.
+-- * @blocks@: one record. @txs@: one record per transaction, in the
+--   order of the block.
 -- * @txids@: one entry per transaction, its id and its number.
 -- * @spenders@: grows by the outputs of the block; one fill per input,
 --   at the output number of what it spends; its bound is the count of
@@ -114,7 +114,6 @@ import Haskoin.Store.Database.Records
     encodeOutVal,
     encodeSpender,
     encodeTokBal,
-    encodeTxId,
     encodeTxNumber,
     encodeTxRecord,
     entryOf,
@@ -129,7 +128,6 @@ import Haskoin.Store.Database.Schema
   ( addressesName,
     blocksName,
     coinsName,
-    idsName,
     spendersName,
     tokensName,
     txidsName,
@@ -267,7 +265,7 @@ blockStep inp pb node = do
             undo = inp.places.undo
           }
       txRecords =
-        [ encodeTxRecord TxRecord {offset, coins = c, firstOutput = t.firstOut}
+        [ encodeTxRecord TxRecord {txid = t.prepared.txid, offset, coins = c, firstOutput = t.firstOut}
         | (t, (offset, c)) <- zip placed places'
         ]
   return
@@ -275,8 +273,7 @@ blockStep inp pb node = do
       { id = StepId {height = node.height, hash = encode (headerHash node.header)},
         appended =
           [ (blocksName, encodeBlockRecord record),
-            (txsName, B.concat txRecords),
-            (idsName, B.concat (map (encodeTxId . (.txid)) txs))
+            (txsName, B.concat txRecords)
           ],
         grown = [(spendersName, fromIntegral outputCount)],
         fills = [(spendersName, M.toList filled)],

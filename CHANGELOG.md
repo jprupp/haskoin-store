@@ -52,9 +52,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **The spenders of a block's outputs are named in fewer reads.** The ids
   of a list of transactions are read in the order of the chain, each once,
   whatever the order of the list.
-- **A transaction's record is read once for its body and its spenders.** A
-  confirmed transaction asked for by its id read the same record of
-  `txs.dat` twice.
+- **The id and the place of a transaction are one record**, in the table
+  `txs` of a database of version 36: a folder of version 35, of the
+  development of 4.0.0, is built again. The read that confirms the id of a
+  transaction says where its bytes and its outputs are too, where that took
+  three reads. The size of the database is the same; a list of the ids of a
+  block reads 44 bytes for each id, not 32, in one read as before.
 - **Blocks asked for with `notx=true` read one id, not all.** The ids of
   all the transactions were read, and all but that of the coinbase left
   out of the answer.

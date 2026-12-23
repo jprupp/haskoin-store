@@ -40,7 +40,7 @@ The words that every page shares (store, node, fleet, keeper, the pool, view, de
 | --- | --- |
 | **block record, undo record** | One block as it sits in a `blk*.dat` file, and what the node writes beside it to take it back: the outputs that it spent, as they sit in a `rev*.dat` file. The store reads the undo record to take a block back too. |
 | **sediment folder**, **manifest** | The store's database: flat files that are written once, and a small text file, the manifest, that names the files in use. Writing a new manifest is the only commit. |
-| **table** | One of the sets of records in the folder (`blocks`, `txs`, `ids`, `txids`, `spenders`, `addresses`, `coins`, `tokens`). |
+| **table** | One of the sets of records in the folder (`blocks`, `txs`, `txids`, `spenders`, `addresses`, `coins`, `tokens`). |
 | **step**, **recent layer**, **fold** | A step is what one block adds to every table. The steps that are not in the files yet are the recent layer, held in memory. A fold moves the oldest steps to the files and writes a new manifest. |
 | **tx number** | How many transactions come before a transaction in the main chain. It names a transaction in the tables. |
 | **combine** | The function that joins two records of one key into one ("add 5"), so that a block writes how a value changes without reading it first. |
@@ -224,8 +224,7 @@ changes, and a request reads one view.
 | Table | What it is | Its key or index |
 | --- | --- | --- |
 | `blocks` | One record for each block of the main chain, of 200 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
-| `txs` | Where each transaction starts in its block's record, where its coins start in the block's undo record, and where its first output is. 12 bytes. | tx number |
-| `ids` | The id of each transaction, 32 bytes. | tx number |
+| `txs` | The id of each transaction, where it starts in its block's record, where its coins start in the block's undo record, and where its first output is. 44 bytes. | tx number |
 | `txids` | The tx number of an id. A hash index, with a seed that belongs to the folder. | txid |
 | `spenders` | The transaction and input that spend each output; all ones if nothing does. 8 bytes. | output number |
 | `addresses` | For each address: its balance, and its history, in rows of one span each. | address key, then a number of 4 bytes |
@@ -289,9 +288,9 @@ record), are read in the node's files (`Haskoin.Store.Database.Bodies`), in thes
 
 | Step | Read | Gives |
 | --- | --- | --- |
-| 1 | `txids`, then `ids` to confirm the candidate | the tx number of the id |
-| 2 | `blocks` (in memory) | the block that holds the number, and the places of its block record and undo record |
-| 3 | `txs`, the record of the number and the next one | where the transaction starts and ends in the block record, and where its coins start and end in the undo record |
+| 1 | `txids` | a tx number, which the next step confirms |
+| 2 | `txs`, the record of the number and the next one | that the id is that of the number; where the transaction starts and ends in the block record, and where its coins start and end in the undo record |
+| 3 | `blocks` (in memory) | the block that holds the number, and the places of its block record and undo record |
 | 4 | two reads of the node's files | the bytes, and the coins |
 
 If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that the store
@@ -475,7 +474,7 @@ flowchart TD
   scan["3. scan every block file, on every core, in C"] --> recs
   recs[("transaction rows, spends, address records, block facts")] --> join
   join["4. join every spend to its output: who spends each output"] --> tables
-  tables["5. write the blocks, transactions, ids, txids and spenders tables"] --> addr
+  tables["5. write the blocks, txs, txids and spenders tables"] --> addr
   addr["6. sort the address records into buckets; write the addresses, coins and tokens tables"] --> check
   check{"7. the coins' count and amount = the node's, from gettxoutsetinfo?"}
   check -- "no" --> stop["stop, no manifest written"]

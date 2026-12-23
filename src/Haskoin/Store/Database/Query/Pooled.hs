@@ -503,9 +503,7 @@ getManyTxBytes r pool hs = do
   inPool <- zip hs <$> pool.bodies hs
   let unconfirmed = Map.fromList [(h, encode td.tx) | (h, (Just td, _)) <- inPool]
       rest = filter (`Map.notMember` unconfirmed) hs
-  refs <- Q.getTxRefs r rest
-  let confirmed = [(h, ref) | (h, Just ref) <- zip rest refs]
-  chain <- Map.fromList . zip (map fst confirmed) <$> chainTxBytes r confirmed
+  chain <- chainTxBytes r rest
   return [Map.lookup h unconfirmed <|> Map.lookup h chain | h <- hs]
 
 -- | The data of transactions by hash: those that the pool has, and those
@@ -521,10 +519,7 @@ known r pool hs = do
       rest = filter (`Map.notMember` unconfirmed) hs
   chain <- case rest of
     [] -> return Map.empty
-    _ -> do
-      refs <- Q.getTxRefs r rest
-      let confirmed = [(h, ref) | (h, Just ref) <- zip rest refs]
-      Map.fromList . zip (map fst confirmed) <$> chainTxDataSpent r confirmed
+    _ -> chainTxDataSpent r rest
   return (Map.mapWithKey (withSpenders spent) (unconfirmed <> chain))
 
 -- | Transactions whose hash, read as a number, matches a short identifier

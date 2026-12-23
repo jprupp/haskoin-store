@@ -75,7 +75,7 @@ every output that the block spends, so no unspent output is read from the databa
 
 The block spends outputs that it does not make itself. For each, the store finds where it is: the number of the
 transaction that made it, and the number of the output (`findSources`). It looks the id up in the `txids` index,
-confirms it in `ids`, and reads the record in `txs`, in the newest view, on all cores. An output that one
+and its record in `txs` confirms it and gives its outputs, in the newest view, on all cores. An output that one
 transaction of the block makes and another spends is not looked for: the rules find it in the block.
 
 ### 3. Apply

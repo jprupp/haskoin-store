@@ -41,8 +41,7 @@ The shared words (store, node, the chain, the tip) are in [README.md](README.md)
 | The coins each block spent | a record of the undo file of the same number, in the node's folder |
 | The key that masks the files (Bitcoin only) | the node's `xor.dat`, 8 bytes |
 | The place of the records of each block | the `blocks` table of the database, in the record of the block |
-| Where each transaction of a block starts in its two records | the `txs` table, one record of 12 bytes for each transaction |
-| The id of each transaction | the `ids` table, 32 bytes for each transaction |
+| The id of each transaction, and where it starts in the two records of its block | the `txs` table, one record of 44 bytes for each transaction |
 | The node's folder: its `blocks` folder and its block index, as absolute paths | the tag `block-mode` of the database's manifest |
 | The first block file that the node may still write in | the tag `left-for-good` of the manifest |
 | The places of the blocks that the node wrote again elsewhere after a crash | the tag `mended-places` of the manifest |
@@ -63,12 +62,12 @@ the length, the undo data, and a 32-byte checksum over the hash of the parent bl
 
 ## The records of the transactions
 
-The `txs` table holds one record of 12 bytes for each transaction of the main chain, in the order of the chain, so
-that the position of a record is the number of its transaction. A record says where the transaction starts in its
-block's record in the node's files (4 bytes), where its coins start in the block's undo record (4 bytes), and the
-number of the transaction's first output (4 bytes). The `blocks` record of each block names the number of its first
-transaction. A transaction is read with two records, its own and the next (where it ends). The `ids` table holds the
-id of each transaction in the same order. The tables are in
+The `txs` table holds one record of 44 bytes for each transaction of the main chain, in the order of the chain, so
+that the position of a record is the number of its transaction. A record holds the id of the transaction (32 bytes),
+where it starts in its block's record in the node's files (4 bytes), where its coins start in the block's undo record
+(4 bytes), and the number of its first output (4 bytes). The `blocks` record of each block names the number of its
+first transaction. A transaction is read with two records, its own and the next (where it ends): the one read that
+confirms its id says where it is too. The tables are in
 [architecture.md](architecture.md#the-database-a-folder-of-flat-files). A block with no place in the node's files, the
 genesis block, has all ones in both offsets.
 

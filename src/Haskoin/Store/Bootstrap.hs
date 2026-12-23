@@ -212,7 +212,6 @@ import Haskoin.Store.Database.Schema
     blocksName,
     coinsKeySize,
     coinsName,
-    idsName,
     leftForGoodTag,
     spendersName,
     tokensName,
@@ -689,7 +688,6 @@ folderWith f b node = do
       BlockArrays
         { blocks = pathOf builder blocksName,
           txs = pathOf builder txsName,
-          ids = pathOf builder idsName,
           txids = txidsPath
         }
       chain
@@ -741,7 +739,6 @@ folderWith f b node = do
           counts =
             [ (blocksName, fromIntegral top + 1),
               (txsName, txCount),
-              (idsName, txCount),
               (spendersName, outputCount)
             ],
           bounds = [(spendersName, txCount)],
