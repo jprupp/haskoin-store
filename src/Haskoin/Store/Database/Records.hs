@@ -68,6 +68,7 @@
 module Haskoin.Store.Database.Records
   ( -- * Numbers in few bytes
     vlq,
+    Number (..),
     vlqAt,
 
     -- * The address key
@@ -167,6 +168,7 @@ module Haskoin.Store.Database.Records
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
 import Control.Monad (forM_, void)
 import Control.Monad.ST (runST)
@@ -239,20 +241,28 @@ vlq n = BS.pack (go (size - 1))
     go rank = (0x80 .|. group rank) : go (rank - 1)
     group rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
 
+-- | What 'vlqAt' finds at an offset: a number and the offset after it, or
+-- why it refuses the bytes, and then the other two say nothing. A record of
+-- one constructor and not an 'Either', so that a compiled function gives
+-- back its three parts and makes neither a record nor a pair.
+data Number = Number !Word64 !Int !(Maybe String)
+  deriving stock (Show, Eq)
+
 -- | The number that 'vlq' wrote at an offset, and the offset after it.
 -- Refuses a number cut short, a first group of zeros (a number has one
 -- form only) and a number of more than 64 bits.
-vlqAt :: ByteString -> Int -> Either String (Word64, Int)
+vlqAt :: ByteString -> Int -> Number
 vlqAt bytes start
-  | start < size && BU.unsafeIndex bytes start == 0x80 = Left "a number with a first group of zeros"
+  | start < size && BU.unsafeIndex bytes start == 0x80 = refuse start "a number with a first group of zeros"
   | otherwise = go 0 start
   where
     size = BS.length bytes
-    go :: Word64 -> Int -> Either String (Word64, Int)
+    refuse at why = Number 0 at (Just why)
+    go :: Word64 -> Int -> Number
     go acc at
-      | at >= size = Left "a number cut short"
-      | acc `shiftR` 57 /= 0 = Left "a number of more than 64 bits"
-      | b .&. 0x80 == 0 = Right (next, at + 1)
+      | at >= size = refuse at "a number cut short"
+      | acc `shiftR` 57 /= 0 = refuse at "a number of more than 64 bits"
+      | b .&. 0x80 == 0 = Number next (at + 1) Nothing
       | otherwise = go next (at + 1)
       where
         b = BU.unsafeIndex bytes at
@@ -748,15 +758,16 @@ encodeBalance v = BS.concat (map vlq [v.confirmed, v.unconfirmed, v.utxo, v.txs,
 
 -- | A balance from its bytes: five numbers, nothing after.
 decodeBalance :: ByteString -> Either String BalVal
-decodeBalance bytes = do
-  (confirmed, a) <- vlqAt bytes 0
-  (unconfirmed, b) <- vlqAt bytes a
-  (utxo, c) <- vlqAt bytes b
-  (txs, d) <- vlqAt bytes c
-  (received, e) <- vlqAt bytes d
-  if e == BS.length bytes
-    then Right BalVal {..}
-    else Left ("a balance with " <> show (BS.length bytes - e) <> " bytes after it")
+decodeBalance bytes
+  | Just refused <- r1 <|> r2 <|> r3 <|> r4 <|> r5 = Left refused
+  | e == BS.length bytes = Right BalVal {..}
+  | otherwise = Left ("a balance with " <> show (BS.length bytes - e) <> " bytes after it")
+  where
+    !(Number confirmed a r1) = vlqAt bytes 0
+    !(Number unconfirmed b r2) = vlqAt bytes a
+    !(Number utxo c r3) = vlqAt bytes b
+    !(Number txs d r4) = vlqAt bytes c
+    !(Number received e r5) = vlqAt bytes d
 
 -- | An unspent output of an address in @coins@: its amount (8 bytes, most
 -- significant first), its txid (32 bytes), then its script only if it is

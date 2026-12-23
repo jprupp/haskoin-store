@@ -1127,29 +1127,27 @@ withPinned ::
   Once (Publish.Decision n) ->
   (Pinned n -> IO () -> IO a) ->
   IO (Maybe a)
-withPinned config m view tip o action = case decodeSmall tip of
-  Left _ -> return Nothing
-  Right block ->
-    answeringFrom m view tip $ \pin r pool confirm -> do
-      given <-
-        config.wrapReads
-          Reads
-            { pool,
-              proofs =
-                ProofReads
-                  { ids = memberProofIds m,
-                    proof = fmap (fmap proofValue) . memberProof m
-                  }
-            }
-      query <- fleetQuery m pin r given.pool
-      action
-        Pinned
-          { block,
-            query,
-            proofs = given.proofs,
-            effect = o
+withPinned config m view tip o action =
+  answeringFrom m view tip $ \block pin r pool confirm -> do
+    given <-
+      config.wrapReads
+        Reads
+          { pool,
+            proofs =
+              ProofReads
+                { ids = memberProofIds m,
+                  proof = fmap (fmap proofValue) . memberProof m
+                }
           }
-        confirm
+    query <- fleetQuery m pin r given.pool
+    action
+      Pinned
+        { block,
+          query,
+          proofs = given.proofs,
+          effect = o
+        }
+      confirm
 
 -- | The pinned state of a request to a route that reads one: every route
 -- but the light ones, which 'W.around' answers without one. A route that

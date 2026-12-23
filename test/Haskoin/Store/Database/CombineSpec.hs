@@ -46,12 +46,12 @@ spec = describe "the records of the sediment folder" $ do
       map (encodeHex . vlq) [0, 127, 128, 300, 0x3fff, 0x4000, maxBound]
         `shouldBe` ["00", "7f", "8100", "822c", "ff7f", "818000", "81ffffffffffffffff7f"]
     it "refuses a number cut short, a first group of zeros and more than 64 bits" $ do
-      vlqAt (hex "81") 0 `shouldBe` Left "a number cut short"
-      vlqAt (hex "8001") 0 `shouldBe` Left "a number with a first group of zeros"
-      vlqAt (hex "8280808080808080808000") 0 `shouldBe` Left "a number of more than 64 bits"
+      vlqAt (hex "81") 0 `shouldBe` Number 0 1 (Just "a number cut short")
+      vlqAt (hex "8001") 0 `shouldBe` Number 0 0 (Just "a number with a first group of zeros")
+      vlqAt (hex "8280808080808080808000") 0 `shouldBe` Number 0 9 (Just "a number of more than 64 bits")
     prop "reads back every number, and where it ends" $
       forAll number $
-        \n -> vlqAt (vlq n <> "\x2a") 0 === Right (n, BS.length (vlq n))
+        \n -> vlqAt (vlq n <> "\x2a") 0 === Number n (BS.length (vlq n)) Nothing
 
   describe "the bytes of each kind" $
     mapM_ golden goldens
@@ -91,6 +91,8 @@ spec = describe "the records of the sediment folder" $ do
     it "refuses records of another size and a balance with bytes after it" $ do
       decodeBlockRecord (BS.replicate 223 0) `shouldBe` Left "a block record of 223 bytes"
       decodeBalance (hex "0000000000" <> "\0") `shouldBe` Left "a balance with 1 bytes after it"
+      decodeBalance (hex "00008001") `shouldBe` Left "a number with a first group of zeros"
+      decodeBalance (hex "000000") `shouldBe` Left "a number cut short"
       decodeTokBal (BS.replicate 39 0) `shouldBe` Left "a token balance of 39 bytes"
       decodeAddressesKey (BS.replicate 15 0) `shouldBe` Left "a key of addresses of 15 bytes"
       decodeOutVal (encodeOutVal (OutVal 1 "\x6a") <> "\0") `shouldBe` Left "an unspent output of a category with bytes after it"

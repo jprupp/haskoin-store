@@ -94,7 +94,7 @@ from the start, from a new state; once its first byte is sent, it fails loudly i
   the fleet, no node to ask.
 - `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its view of the database is an immutable
   view of it at the block of the tip; its pool reads Redis at the pin. It is made in one place, `withPinned` of
-  `Haskoin.Store.Web`, from `answeringWith` of `Haskoin.Store.Fleet.Member`.
+  `Haskoin.Store.Web`, from `answeringFrom` of `Haskoin.Store.Fleet.Member`.
 
 The configuration of the server, which holds the running store (`WebConfig`, `Haskoin.Store.Web.Config`),
 reaches only the server and the reports. The modules of the handlers import no module that could read the store:

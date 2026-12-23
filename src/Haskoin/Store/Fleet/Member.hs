@@ -79,6 +79,7 @@ module Haskoin.Store.Fleet.Member
     answeringAt,
     answeringWith,
     answeringFrom,
+    viewedPool,
     TipMoved (..),
 
     -- * Extended public keys
@@ -161,6 +162,7 @@ import Haskoin
   ( Address,
     BlockHash,
     BlockHeader (..),
+    BlockHeight,
     ChainFamily (..),
     KnownNetwork,
     Net,
@@ -188,8 +190,10 @@ import Haskoin.Store.Common
     Group (..),
     KeyTotals (..),
     Limits (..),
+    Pages,
     RefPages (..),
     Skipped (..),
+    Start,
     StoreRead (..),
     WalletJoin (..),
     onePage,
@@ -1526,43 +1530,49 @@ answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r po
 answeringWith ::
   (KnownNetwork n) =>
   Member n -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
-answeringWith m = answeringFrom m Nothing
+answeringWith m tip action = answeringFrom m Nothing tip (\_ -> action)
 
 -- | 'answeringWith', or, given a view of the pool in memory
 -- ("Haskoin.Store.Fleet.PoolView"), at its tip and version: the request
 -- asks Redis nothing to confirm them, and reads of the pool that the
--- view's sets say find nothing are answered without Redis. The tip must
--- be the view's.
+-- view's sets say find nothing are answered without Redis ('viewedPool').
+-- The tip must be the view's. The action is also given the block of the
+-- tip.
 --
 -- Without a view, each read of Redis that takes a state raises the mark
 -- of the store, so that no later request answers from an older view.
 answeringFrom ::
   (KnownNetwork n) =>
-  Member n -> Maybe PoolView -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
+  Member n ->
+  Maybe PoolView ->
+  ByteString ->
+  (BlockHash -> Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) ->
+  IO (Maybe a)
 answeringFrom m given tip action = case decodeSmall tip of
   Left _ -> return Nothing
-  Right block -> withViewAt m.views block $ \r -> do
-    -- whether a read of Redis since the request began found the tip
-    -- there, or the view gave it
-    checked <- newIORef (isJust given)
-    pin <- case given of
-      Just v -> pinAt tip (v.word, v.version)
-      Nothing -> newPinTelling tip (raiseMark m.viewing)
-    -- a read of the pool that pinned its version found the tip too
-    let confirm =
-          readIORef checked >>= \case
-            True -> return ()
-            False ->
-              readMVar pin.taken >>= \case
-                Just _ -> writeIORef checked True
-                Nothing ->
-                  fleetState m.redis m.keys >>= \case
-                    (Just now, word, version) | now == tip -> do
-                      raiseMark m.viewing (word, version)
-                      writeIORef checked True
-                    _ -> throwIO TipMoved
-        found = writeIORef checked True
-    action pin r (viewedPool given (redisPool m.db.net m.redis m.keys pin found)) confirm
+  Right block -> withViewAt m.views block $ \r -> case given of
+    Just v -> do
+      pin <- pinAt tip (v.word, v.version)
+      action block pin r (viewedPool v (redisPool m.db.net m.redis m.keys pin (return ()))) (return ())
+    Nothing -> do
+      -- whether a read of Redis since the request began found the tip
+      -- there
+      checked <- newIORef False
+      pin <- newPinTelling tip (raiseMark m.viewing)
+      -- a read of the pool that pinned its version found the tip too
+      let confirm =
+            readIORef checked >>= \case
+              True -> return ()
+              False ->
+                readMVar pin.taken >>= \case
+                  Just _ -> writeIORef checked True
+                  Nothing ->
+                    fleetState m.redis m.keys >>= \case
+                      (Just now, word, version) | now == tip -> do
+                        raiseMark m.viewing (word, version)
+                        writeIORef checked True
+                      _ -> throwIO TipMoved
+      action block pin r (redisPool m.db.net m.redis m.keys pin (writeIORef checked True)) confirm
 
 -------------------------------------------------------------------------------
 -- Extended public keys
@@ -1588,166 +1598,230 @@ answeringFrom m given tip action = case decodeSmall tip of
 --   the request. The balances that a caller gives to a read of its
 --   transactions or its unspent outputs are not used.
 fleetQuery :: (KnownNetwork n) => Member n -> Pin -> DatabaseReader n -> PoolReads n -> IO (StoreRead n)
-fleetQuery m pin r pool = do
+fleetQuery member pin reader pool = do
   kept <- newIORef HashMap.empty
-  let plain = pooledRead r pool
-      -- a read of a wallet, which keeps the totals of a key read alone
-      wallet want xs as = do
-        w <- walletRead m pin r pool want xs as
-        case (xs, w.totals) of
-          ([x], [t]) -> modifyIORef' kept (HashMap.insert x t)
-          _ -> return ()
-        return w
-      -- the members of the join of transactions and what the pages of the
-      -- keys leave out: one address alone has no tree to read and no total
-      members want xs as = case (xs, as) of
-        ([], [a]) ->
-          pool.postings [a] >>= \case
-            [(_, ps)] -> return ([poolPart (a, Loose) ps | not (null ps)] <> [loosePart a], [])
-            _ -> throwIO (userError "Not one answer of the pool for one address")
-        _ -> (\w -> (w.parts, w.more)) <$> wallet want xs as
-      txs xs as limits = case (xs, as, limits.start) of
-        ([x], [], Nothing)
-          | limits.offset > 0 && m.config.xpubCache ->
-              wallet (T.Newest 0 Nothing) [x] [] >>= keyPast x limits >>= maybe (txsJoined xs as limits) return
-        _ -> txsJoined xs as limits
-      -- the transactions of a key after an offset that passes its pool
-      -- and goes into the chain, by its ranges: 'Nothing' if the key has
-      -- members past its cuts, whose entries the ranges do not count
-      keyPast x limits w = case w.trees of
-        [k] | all (\p -> isHead p.history) w.parts -> do
-          let pooled = length (nubOrd [(q.time, q.txid) | p <- w.parts, q <- p.posted])
-              c = fromIntegral limits.offset - pooled
-          if c <= 0 then return Nothing else rangesPast m pin r x k (fromIntegral c) limits.limit
-        _ -> return Nothing
-      txsJoined xs as limits
-        | null xs && null as = return []
-        | otherwise =
-            joinFrom r pool limits.start >>= \case
-              Nothing -> return []
-              Just (_, start) -> do
-                (parts, more) <- members (T.Newest (most limits) (above start)) xs as
-                refsPast r rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) parts more
-      -- 'txsJoined' in pages: the join is read as the pages are asked
-      -- for, from the view that the request holds until it is answered; each
-      -- page reads its places and its ids by itself
-      txPages xs as limits
-        | null xs && null as = return (RefLists (onePage []))
-        | otherwise =
-            joinFrom r pool limits.start >>= \case
-              Nothing -> return (RefLists (onePage []))
-              Just (_, start) -> do
-                (parts, more) <- members (T.Newest (most limits) (above start)) xs as
-                case (parts, more) of
-                  -- one address in the chain alone: its history read page
-                  -- by page in strict loops, with no join
-                  ([p], []) | null p.posted -> do
-                    let from = case start of
-                          FromNumber n -> Just n
-                          _ -> Nothing
-                    RefArrays
-                      <$> Q.historyPages
-                        r
-                        p.address
-                        from
-                        (fromIntegral limits.offset)
-                        (fromIntegral limits.limit)
-                        pageItems
-                        (Q.refPage r)
-                  _ ->
-                    refPagesOf
-                      r
-                      rowsInHand
-                      start
-                      (fromIntegral limits.offset)
-                      (fromIntegral limits.limit)
-                      pageItems
-                      parts
-                      more
-      -- 'coins' in pages, as 'txPages'
-      coinPages make xs as limits
-        | null xs && null as = return (onePage [])
-        | otherwise =
-            joinFrom r pool limits.start >>= \case
-              Nothing -> return (onePage [])
-              Just (from, _) -> do
-                w <- wallet T.Funded xs as
-                coinPagesOf
-                  r
-                  rowsInHand
+  let !q = Asked {member, pin, reader, pool, kept}
+  return $!
+    (pooledRead reader pool)
+      { getAddressTxs = \a -> txsOf q [] [a],
+        getAddressesTxs = txsOf q [],
+        getAddressUnspents = \a l -> map snd <$> coinsOf q [] [a] l,
+        getAddressesUnspents = \as l -> map snd <$> coinsOf q [] as l,
+        addressesTxPages = txPagesOf q [],
+        addressesUnspentPages = coinPagesFrom q (\_ u -> u) [],
+        xPubBals = balancesOfKey q,
+        xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOfKey q,
+        xPubTxs = \x _ -> txsOf q [x] [],
+        xPubUnspents = \x _ l -> map keyedCoin <$> coinsOf q [x] [] l,
+        walletJoin = joinOf q,
+        walletCoins = \xs as action -> do
+          w <- walletOf q T.Funded xs as
+          withCoinJoin reader Top w.coinParts action
+      }
+
+-- | What the queries of a request read from ('fleetQuery'), and the totals
+-- of the keys that it read.
+data Asked (n :: Net) = Asked
+  { member :: !(Member n),
+    pin :: !Pin,
+    reader :: !(DatabaseReader n),
+    -- | lazy: a request that reads nothing of the pool makes no record of
+    -- its reads
+    pool :: PoolReads n,
+    kept :: !(IORef (HashMap XPubSpec KeyTotals))
+  }
+
+-- | A read of a wallet, which keeps the totals of a key read alone.
+walletOf :: (KnownNetwork n) => Asked n -> T.Want -> [XPubSpec] -> [Address n] -> IO (Wallet n)
+walletOf q want xs as = do
+  w <- walletRead q.member q.pin q.reader q.pool want xs as
+  case (xs, w.totals) of
+    ([x], [t]) -> modifyIORef' q.kept (HashMap.insert x t)
+    _ -> return ()
+  return w
+
+-- | The members of the join of transactions and what the pages of the keys
+-- leave out: one address alone has no tree to read and no total.
+joinMembers :: (KnownNetwork n) => Asked n -> T.Want -> [XPubSpec] -> [Address n] -> IO ([Part n], [More n])
+joinMembers q want xs as = case (xs, as) of
+  ([], [a]) ->
+    q.pool.postings [a] >>= \case
+      [(_, ps)] -> return ([poolPart (a, Loose) ps | not (null ps)] <> [loosePart a], [])
+      _ -> throwIO (userError "Not one answer of the pool for one address")
+  _ -> (\w -> (w.parts, w.more)) <$> walletOf q want xs as
+
+-- | The transactions of keys and addresses.
+txsOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO [TxRef]
+txsOf q xs as limits = case (xs, as, limits.start) of
+  ([x], [], Nothing)
+    | limits.offset > 0 && q.member.config.xpubCache ->
+        walletOf q (T.Newest 0 Nothing) [x] [] >>= keyPastPool q x limits >>= maybe (joinedTxs q xs as limits) return
+  _ -> joinedTxs q xs as limits
+
+-- | The transactions of a key after an offset that passes its pool and
+-- goes into the chain, by its ranges: 'Nothing' if the key has members past
+-- its cuts, whose entries the ranges do not count.
+keyPastPool :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> Wallet n -> IO (Maybe [TxRef])
+keyPastPool q x limits w = case w.trees of
+  [k] | all (\p -> isHead p.history) w.parts -> do
+    let pooled = length (nubOrd [(e.time, e.txid) | p <- w.parts, e <- p.posted])
+        c = fromIntegral limits.offset - pooled
+    if c <= 0 then return Nothing else rangesPast q.member q.pin q.reader x k (fromIntegral c) limits.limit
+  _ -> return Nothing
+
+-- | The transactions of keys and addresses, by the join of their
+-- histories.
+joinedTxs :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO [TxRef]
+joinedTxs q xs as limits
+  | null xs && null as = return []
+  | otherwise =
+      joinFrom q.reader q.pool limits.start >>= \case
+        Nothing -> return []
+        Just (_, start) -> do
+          (parts, more) <- joinMembers q (T.Newest (pagesFor limits) (numberAbove start)) xs as
+          refsPast q.reader rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) parts more
+
+-- | 'joinedTxs' in pages: the join is read as the pages are asked for, from
+-- the view that the request holds until it is answered; each page reads its
+-- places and its ids by itself.
+txPagesOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO RefPages
+txPagesOf q xs as limits
+  | null xs && null as = return (RefLists (onePage []))
+  | otherwise =
+      joinFrom q.reader q.pool limits.start >>= \case
+        Nothing -> return (RefLists (onePage []))
+        Just (_, start) -> do
+          (parts, more) <- joinMembers q (T.Newest (pagesFor limits) (numberAbove start)) xs as
+          case (parts, more) of
+            -- one address in the chain alone: its history read page
+            -- by page in strict loops, with no join
+            ([p], []) | null p.posted -> do
+              let from = case start of
+                    FromNumber n -> Just n
+                    _ -> Nothing
+              RefArrays
+                <$> Q.historyPages
+                  q.reader
+                  p.address
                   from
                   (fromIntegral limits.offset)
                   (fromIntegral limits.limit)
                   pageItems
-                  w.coinParts
-                  make
-      coins xs as limits
-        | null xs && null as = return []
-        | otherwise =
-            joinFrom r pool limits.start >>= \case
-              Nothing -> return []
-              Just (from, _) -> do
-                w <- wallet T.Funded xs as
-                coinsPast r rowsInHand from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
-      totalsOf x =
-        HashMap.lookup x <$> readIORef kept >>= \case
-          Just t -> return t
-          Nothing ->
-            wallet (T.Newest 0 Nothing) [x] [] >>= \w -> case w.totals of
-              [t] -> return t
-              _ -> throwIO (userError "Not one total of a key")
-      keyed u = case u of
-        (OfKey _ c i, o) -> XPubUnspent {path = [c, i], unspent = o}
-        (Loose, o) -> error ("An output of a key that is not of the key: " <> show o)
-  return
-    plain
-      { getAddressTxs = \a -> txs [] [a],
-        getAddressesTxs = txs [],
-        getAddressUnspents = \a l -> map snd <$> coins [] [a] l,
-        getAddressesUnspents = \as l -> map snd <$> coins [] as l,
-        addressesTxPages = txPages [],
-        addressesUnspentPages = coinPages (\_ u -> u) [],
-        xPubBals = \x ->
-          wallet T.EveryPage [x] [] >>= \w -> case w.balances of
-            [bs] -> return bs
-            _ -> throwIO (userError "Not one list of balances of a key"),
-        xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOf,
-        xPubTxs = \x _ -> txs [x] [],
-        xPubUnspents = \x _ l -> map keyed <$> coins [x] [] l,
-        walletJoin = \xs as start stop hint action ->
-          joinFrom r pool start >>= \case
-            Nothing -> do
-              w <- wallet (T.Newest 0 Nothing) xs as
-              action (joined w (return ()))
-            Just (_, js) -> do
-              w <- wallet (T.Newest (lookahead (fromIntegral hint)) (above js)) xs as
-              low <- mapM (\h -> fromMaybe maxBound <$> Q.startNumber r (BlockRef h 0)) stop
-              let down = maybe (awaitForever yield) (\n -> takeWhileC (atOrAbove n)) low
-              let past = case (xs, as, js, stop) of
-                    ([x], [], FromTop, Nothing)
-                      | m.config.xpubCache ->
-                          Just (rangesSkip m pin r (\want -> wallet want [x] []) x hint)
-                    _ -> Nothing
-              withJoin r js 0 w.parts w.more (\c -> action (joined w (c .| down)) {past}),
-        walletCoins = \xs as action -> do
-          w <- wallet T.Funded xs as
-          withCoinJoin r Top w.coinParts action
-      }
+                  (Q.refPage q.reader)
+            _ ->
+              refPagesOf
+                q.reader
+                rowsInHand
+                start
+                (fromIntegral limits.offset)
+                (fromIntegral limits.limit)
+                pageItems
+                parts
+                more
+
+-- | The unspent outputs of keys and addresses, each with where its address
+-- comes from.
+coinsOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO [(Origin, Unspent n)]
+coinsOf q xs as limits
+  | null xs && null as = return []
+  | otherwise =
+      joinFrom q.reader q.pool limits.start >>= \case
+        Nothing -> return []
+        Just (from, _) -> do
+          w <- walletOf q T.Funded xs as
+          coinsPast q.reader rowsInHand from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
+
+-- | 'coinsOf' in pages, as 'txPagesOf', each made something of.
+coinPagesFrom ::
+  (KnownNetwork n) => Asked n -> (Origin -> Unspent n -> a) -> [XPubSpec] -> [Address n] -> Limits -> IO (Pages a)
+coinPagesFrom q make xs as limits
+  | null xs && null as = return (onePage [])
+  | otherwise =
+      joinFrom q.reader q.pool limits.start >>= \case
+        Nothing -> return (onePage [])
+        Just (from, _) -> do
+          w <- walletOf q T.Funded xs as
+          coinPagesOf
+            q.reader
+            rowsInHand
+            from
+            (fromIntegral limits.offset)
+            (fromIntegral limits.limit)
+            pageItems
+            w.coinParts
+            make
+
+-- | The balances of a key, from every page of its tree.
+balancesOfKey :: (KnownNetwork n) => Asked n -> XPubSpec -> IO [XPubBal n]
+balancesOfKey q x =
+  walletOf q T.EveryPage [x] [] >>= \w -> case w.balances of
+    [bs] -> return bs
+    _ -> throwIO (userError "Not one list of balances of a key")
+
+-- | The totals of a key, those that the request kept if it read them.
+totalsOfKey :: (KnownNetwork n) => Asked n -> XPubSpec -> IO KeyTotals
+totalsOfKey q x =
+  HashMap.lookup x <$> readIORef q.kept >>= \case
+    Just t -> return t
+    Nothing ->
+      walletOf q (T.Newest 0 Nothing) [x] [] >>= \w -> case w.totals of
+        [t] -> return t
+        _ -> throwIO (userError "Not one total of a key")
+
+-- | An unspent output of a key, with the path of its address.
+keyedCoin :: (Origin, Unspent n) -> XPubUnspent n
+keyedCoin = \case
+  (OfKey _ c i, o) -> XPubUnspent {path = [c, i], unspent = o}
+  (Loose, o) -> error ("An output of a key that is not of the key: " <> show o)
+
+-- | The join of a wallet ('walletJoin').
+joinOf ::
+  (KnownNetwork n) =>
+  Asked n ->
+  [XPubSpec] ->
+  [Address n] ->
+  Maybe Start ->
+  Maybe BlockHeight ->
+  Word32 ->
+  (WalletJoin n -> IO ()) ->
+  IO ()
+joinOf q xs as start stop hint action =
+  joinFrom q.reader q.pool start >>= \case
+    Nothing -> do
+      w <- walletOf q (T.Newest 0 Nothing) xs as
+      action (joined w (return ()))
+    Just (_, js) -> do
+      w <- walletOf q (T.Newest (andOneMore (fromIntegral hint)) (numberAbove js)) xs as
+      low <- mapM (\h -> fromMaybe maxBound <$> Q.startNumber q.reader (BlockRef h 0)) stop
+      let down = maybe (awaitForever yield) (\n -> takeWhileC (atOrAbove n)) low
+      let past = case (xs, as, js, stop) of
+            ([x], [], FromTop, Nothing)
+              | q.member.config.xpubCache ->
+                  Just (rangesSkip q.member q.pin q.reader (\want -> walletOf q want [x] []) x hint)
+            _ -> Nothing
+      withJoin q.reader js 0 w.parts w.more (\c -> action (joined w (c .| down)) {past})
   where
-    joined w c = WalletJoin {totals = w.totals, owned = w.owned, groups = c, refs = groupRefs r, past = Nothing}
+    joined w c = WalletJoin {totals = w.totals, owned = w.owned, groups = c, refs = groupRefs q.reader, past = Nothing}
     atOrAbove n g = case g.at of
       ChainAt k -> k >= n
       PoolAt _ _ -> True
-    -- the addresses that the pages of a key are read for: the offset and
-    -- the page, or all of them without a limit
-    most l = if l.limit == 0 then maxBound else lookahead (fromIntegral l.offset + fromIntegral l.limit)
-    -- and one more: the join reads the entry after the last group shown to
-    -- know that the group ended, which must not take it below the bound of
-    -- a key and so to a second read of its tree
-    lookahead n = if n == maxBound then n else n + 1
-    above = \case
-      FromNumber n | n < maxBound -> Just n
-      _ -> Nothing
+
+-- | The addresses that the pages of a key are read for: the offset and the
+-- page, or all of them without a limit.
+pagesFor :: Limits -> Int
+pagesFor l = if l.limit == 0 then maxBound else andOneMore (fromIntegral l.offset + fromIntegral l.limit)
+
+-- | A count and one more: the join reads the entry after the last group
+-- shown to know that the group ended, which must not take it below the
+-- bound of a key and so to a second read of its tree.
+andOneMore :: Int -> Int
+andOneMore n = if n == maxBound then n else n + 1
+
+-- | The number that a join in the chain starts at, if it starts at one.
+numberAbove :: JoinStart -> Maybe Word64
+numberAbove = \case
+  FromNumber n | n < maxBound -> Just n
+  _ -> Nothing
 
 -- | Read one of the trees of some keys (the index redesign, part 3): for
 -- each key, at the block of the request, its root, the pages that a
@@ -2668,23 +2742,32 @@ redisPool net conn keys pin checked =
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decodeSmall t)
 
--- | The reads of the pool through a view in memory, if there is one
--- ("Haskoin.Store.Fleet.PoolView"): what its sets say that the pool does
--- not hold at its version is answered empty, with no read of Redis, and
--- the rest is read, at the same version. The pin of the reads must be
+-- | The reads of the pool in Redis through a view of it in memory
+-- ("Haskoin.Store.Fleet.PoolView"): what the view's sets say that the pool
+-- does not hold at its version is answered empty, with no read of Redis,
+-- and the rest is read, at the same version. The pin of the reads must be
 -- the view's own, so that the sets and the reads are of one version.
-viewedPool :: forall n. (KnownNetwork n) => Maybe PoolView -> PoolReads n -> PoolReads n
-viewedPool Nothing pool = pool
-viewedPool (Just v) pool =
-  pool
-    { summaries = some address pool.summaries Nothing,
-      postings = some address pool.postings (Nothing, []),
+--
+-- The record of the reads of Redis is made only for a read that the sets
+-- do not answer, so every field is written out here: an update of that
+-- record would make it for each request.
+viewedPool :: forall n. (KnownNetwork n) => PoolView -> PoolReads n -> PoolReads n
+viewedPool v pool =
+  PoolReads
+    { summaries = \as -> some address pool.summaries Nothing as,
+      postings = \as -> some address pool.postings (Nothing, []) as,
       addressTxs = \a start n -> if address a then pool.addressTxs a start n else return [],
       addressOuts = \a start n -> if address a then pool.addressOuts a start n else return [],
       spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),
-      bodies = some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty),
-      spenders = some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing,
-      addressTokens = \a -> if address a then pool.addressTokens a else return []
+      bodies = \hs -> some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty) hs,
+      spenders = \ps -> some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing ps,
+      page = \offset limit -> pool.page offset limit,
+      startingWith = \start -> pool.startingWith start,
+      addressTokens = \a -> if address a then pool.addressTokens a else return [],
+      categoryHolders = \c -> pool.categoryHolders c,
+      categorySummary = \c -> pool.categorySummary c,
+      categoryTxs = \c start n -> pool.categoryTxs c start n,
+      categoryOuts = \c start n -> pool.categoryOuts c start n
     }
   where
     address :: Address n -> Bool
@@ -2692,9 +2775,9 @@ viewedPool (Just v) pool =
     -- read only those that the pool may hold, and answer the others with
     -- what the pool gives for nothing, each in its place
     some :: (a -> Bool) -> ([a] -> IO [b]) -> b -> [a] -> IO [b]
-    some may get none xs = case [x | (x, True) <- marked] of
-      [] -> return (map (const none) xs)
-      held -> place marked <$> get held
+    some may get none xs
+      | not (any may xs) = return (none <$ xs)
+      | otherwise = place marked <$> get [x | (x, True) <- marked]
       where
         marked = [(x, may x) | x <- xs]
         place ((_, False) : more) got = none : place more got

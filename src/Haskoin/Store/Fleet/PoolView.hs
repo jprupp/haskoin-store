@@ -134,16 +134,21 @@ applyNews v at (News number word told)
 
 -- | Whether the pool may have postings of an address, by its bytes.
 mayHoldAddress :: PoolView -> ByteString -> Bool
-mayHoldAddress v a = IntSet.member (hash a) v.addrs
+mayHoldAddress v a = v.addrs `mayHold` a
 
 -- | Whether the pool may have a transaction, or spend one of its outputs,
 -- by its id.
 mayHoldTx :: PoolView -> ByteString -> Bool
-mayHoldTx v h = IntSet.member (hash h) v.txs || IntSet.member (hash h) v.spent
+mayHoldTx v h = v.txs `mayHold` h || v.spent `mayHold` h
 
 -- | Whether the pool may spend outputs of a transaction, by its id.
 maySpendFrom :: PoolView -> ByteString -> Bool
-maySpendFrom v h = IntSet.member (hash h) v.spent
+maySpendFrom v h = v.spent `mayHold` h
+
+-- | Whether a set has the hash of some bytes. An empty one is not asked, so
+-- that a caller makes no bytes for it.
+mayHold :: IntSet -> ByteString -> Bool
+mayHold s bytes = not (IntSet.null s) && IntSet.member (hash bytes) s
 
 -- | How many members the sets hold.
 viewSize :: PoolView -> Int
