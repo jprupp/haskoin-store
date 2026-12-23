@@ -1,16 +1,20 @@
 module Haskoin.Store.Web.AddressesSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder qualified as BB
 import Data.ByteString.Lazy qualified as BL
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (intersperse)
+import Data.Map.Strict qualified as Map
 import Data.Vector.Unboxed qualified as VU
-import Haskoin (Address, Net (..), OutPoint (..), Satoshi (..), scriptToAddressBS)
+import Haskoin (Address, Net (..), OutPoint (..), Satoshi (..), addrJson, scriptToAddressBS)
 import Haskoin.Store.Api.Json (txRefJson, unspentJson)
 import Haskoin.Store.Common (PagesOf (..), RefPages (..))
-import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..), unspentJsonList)
 import Haskoin.Store.Database.RefPage (RefPage (..), refPageList)
-import Haskoin.Store.Web.Addresses (refStream, unspentStream)
+import Haskoin.Store.Web.Addresses (mixedUnspentJson, refStream, unspentStream)
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 import Warpy.Json (Json, encodeJson, list)
 import Warpy.Response (Outgoing (..), Payload (..), Pieces (..), Response (..), jsonList)
@@ -22,13 +26,32 @@ spec = do
   transactions
 
 unspents :: Spec
-unspents = describe "the unspent outputs of addresses" $
-  it "are sent in pages as they are in one, whatever the order of their addresses and with none" $ do
-    let outputs = zipWith output [0 ..] [Just 1, Just 1, Just 2, Just 1, Nothing, Just 2, Just 2, Nothing, Just 3]
-        paged = Pages (take 6 outputs) [return (Just (drop 6 outputs)), return Nothing]
-    drain (unspentStream paged) `shouldReturn` outputs
-    bodyOf unspentJson (unspentStream paged) `shouldReturn` encodeJson (list unspentJson) outputs
+unspents = describe "the unspent outputs of addresses" $ do
+  it "are sent in pages as they are in one, whatever the order of their addresses and with none" $
+    forM_ [unspentJsonList, mixedUnspentJson addrJson] $ \write ->
+      forM_ [Pages outputs [], Pages (take 6 outputs) [return (Just (drop 6 outputs)), return Nothing]] $ \pages -> do
+        drain (unspentStream write pages) `shouldReturn` outputs
+        bodyOf unspentJson (unspentStream write pages) `shouldReturn` encodeJson (list unspentJson) outputs
+  it "are in hand with their JSON when the first page holds them all" $
+    [inHand (unspentStream (mixedUnspentJson addrJson) (Pages outputs more)) | more <- [[], [return Nothing]]]
+      `shouldBe` [True, False]
+  it "have the text of an address made twice at most, however its outputs are mixed with others" $ do
+    made <- newIORef Map.empty
+    let noted a = unsafePerformIO $ do
+          atomicModifyIORef' made (\m -> (Map.insertWith (+) (BB.toLazyByteString (addrJson a)) (1 :: Int) m, ()))
+          return (addrJson a)
+        {-# NOINLINE noted #-}
+        many = concat (replicate 50 outputs)
+    bodyOf unspentJson (unspentStream (mixedUnspentJson noted) (Pages many []))
+      `shouldReturn` encodeJson (list unspentJson) many
+    times <- readIORef made
+    Map.size times `shouldBe` 3
+    maximum times `shouldSatisfy` (<= 2)
   where
+    outputs = zipWith output [0 ..] [Just 1, Just 1, Just 2, Just 1, Nothing, Just 2, Just 2, Nothing, Just 3]
+    inHand = \case
+      EncodedInHand _ -> True
+      _ -> False
     output :: Int -> Maybe Int -> Unspent 'BtcRegTest
     output i a =
       Unspent

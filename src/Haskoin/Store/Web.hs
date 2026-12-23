@@ -1607,7 +1607,7 @@ withAction a r = r {W.action = a}
 webRoutes ::
   forall n. (KnownNetwork n) => WebConfig n -> Feeds n -> HealthKept -> WebState n -> Int -> [W.Route (Ctx n) Meta]
 webRoutes config feeds healthKept st n =
-  [ short Api.getBlockBest handleBlockBest,
+  [ short (answeredAsMade (Api.getBlockBest @n)) handleBlockBest,
     shortList Api.getBlockHeight handleBlockHeight,
     short Api.getBlockTime handleBlockTime,
     short Api.getBlockMTP handleBlockMTP,

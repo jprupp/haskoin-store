@@ -43,6 +43,7 @@ import Haskoin
     txHash,
     txHashToHex,
   )
+import Haskoin.Store.Api.Blocks (getBlockBest)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead (..), headOf, withTxIds)
 import Haskoin.Store.Common (StoreRead (..), blockAtOrAfter, blockAtOrBefore, coinbaseOnly, getTransactions)
@@ -80,9 +81,12 @@ import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (pageSpans, pieced)
 import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce)
-import Haskoin.Store.Web.State (keptBest, newBestBlock, rawBlock)
+import Haskoin.Store.Web.State (bestAnswer, keptBest, newBestBlock, rawBlock)
 import System.FilePath ((</>))
+import System.Mem.StableName (makeStableName)
 import Test.Hspec
+import Warpy.Endpoint (Endpoint (..))
+import Warpy.Response (Outgoing (..), Response (..), bodyBytes)
 
 -- | What every test has: the database, its blocks, and the pool.
 data World = World
@@ -166,22 +170,32 @@ spec = sequential $ aroundAll withWorld $ do
               found <- (,) <$> blockAtOrAfter noted time <*> blockAtOrBefore noted time
               (found,) <$> atomicModifyIORef' read' ([],)
         forM_ w.blocks $ \b -> searched b `shouldReturn` ((Just b, Just b), replicate 2 (headerHash b.header))
-  describe "the best block of the requests" $
-    it "is read once while the tip is the same, with the ids of its transactions and without them" $ \w ->
+  describe "the best block of the requests" $ do
+    it "is read once while the tip is the same" $ \w ->
       withSnapshotReader w.db $ \fixed -> do
         best <- newBestBlock
-        let q = pooledRead fixed w.pool
-            shut = q {getBlock = \_ -> fail "read again", getBlockHead = \_ -> fail "read again"}
-            asks query b notx = do
-              effect <- newOnce
-              let proofs = ProofReads (return []) (\_ -> return Nothing)
-              keptBest best Pinned {block = headerHash b.header, query, proofs, effect} notx
-            answer b notx = if notx then withTxIds (headIn w b) (take 1 b.txs) else b
+        let asks b query = keptBest best =<< pinnedAt b query
+            q = pooledRead fixed w.pool
         -- each tip in turn, and back to the first one
         forM_ (w.blocks <> take 1 w.blocks) $ \b -> do
-          forM [True, False] (asks q b) `shouldReturn` map (answer b) [True, False]
-          forM [True, False] (asks shut b) `shouldReturn` map (answer b) [True, False]
-        asks shut (w.blocks !! 1) True `shouldThrow` anyIOException
+          asks b q `shouldReturn` b
+          asks b (shut q) `shouldReturn` b
+        asks (w.blocks !! 1) (shut q) `shouldThrow` anyIOException
+    it "is encoded once while the tip is the same, with the ids of its transactions and without them" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        best <- newBestBlock
+        let asks b query notx = pinnedAt b query >>= \p -> bestAnswer best p notx
+            q = pooledRead fixed w.pool
+            sent b notx = (getBlockBest @'BtcRegTest).response.send (if notx then withTxIds (headIn w b) (take 1 b.txs) else b)
+            shown out = (out.status, out.headers, bodyBytes out.body)
+        forM_ (w.blocks <> take 1 w.blocks) $ \b -> do
+          first <- forM [True, False] (asks b q)
+          map shown first `shouldBe` map (shown . sent b) [True, False]
+          -- the same answer, not another with the same bytes
+          again <- forM [True, False] (asks b (shut q))
+          same <- (==) <$> mapM makeStableName first <*> mapM makeStableName again
+          same `shouldBe` True
+        asks (w.blocks !! 1) (shut q) True `shouldThrow` anyIOException
   describe "a raw block" $ do
     it "is read in slices that make the whole record" $ \w ->
       forM_ w.blocks $ \b -> do
@@ -287,6 +301,16 @@ headIn :: World -> BlockData 'BtcRegTest -> BlockHead
 headIn w b = headOf first first b
   where
     first = Map.findWithDefault (error "a block not of the world") (headerHash b.header) w.firsts
+
+-- | What a request at a block answers from.
+pinnedAt :: BlockData 'BtcRegTest -> StoreRead 'BtcRegTest -> IO (Pinned 'BtcRegTest)
+pinnedAt b query = do
+  effect <- newOnce
+  return Pinned {block = headerHash b.header, query, proofs = ProofReads (return []) (\_ -> return Nothing), effect}
+
+-- | The queries, with those of a block that fail.
+shut :: StoreRead n -> StoreRead n
+shut q = q {getBlock = \_ -> fail "read again", getBlockHead = \_ -> fail "read again"}
 
 -- | The world of the tests: see the head of the module.
 withWorld :: (World -> IO ()) -> IO ()

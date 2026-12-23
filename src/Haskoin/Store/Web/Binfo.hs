@@ -1085,7 +1085,7 @@ binfoLatest :: WebState n -> Pinned n -> Api.BinfoLatestRequest -> IO BinfoHeade
 binfoLatest st p r =
   withMetrics st (.binfoBlockLatest) $ do
     let numtxid = not r.txidIndex
-    b <- keptBest st.best p False
+    b <- keptBest st.best p
     return
       BinfoHeader
         { hash = H.headerHash b.header,
