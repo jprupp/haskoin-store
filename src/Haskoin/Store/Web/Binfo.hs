@@ -636,8 +636,8 @@ binfoHistory pricing st p r =
       start <- secondsOf "start" r.start
       end' <- secondsOf "end" r.end
       let end = end' + 24 * 60 * 60
-      startM <- C.blockAtOrAfter p.query start
-      endM <- C.blockAtOrBefore p.query end
+      startM <- C.blockAtOrAfter (coinbaseOnly True p.query) start
+      endM <- C.blockAtOrBefore (coinbaseOnly True p.query) end
       return (startM, endM)
     -- the codec of the day reads none before 1970
     secondsOf :: Text -> Day -> IO Word64
@@ -664,9 +664,10 @@ binfoBlocksDay :: WebState n -> Pinned n -> Api.BinfoBlocksDayRequest -> IO [Bin
 binfoBlocksDay st p r =
   withMetrics st (.binfoBlock) $ do
     let t = min h (r.milliseconds `div` 1000)
-    m <- C.blockAtOrBefore p.query t
+    m <- C.blockAtOrBefore blocks t
     map toBinfoBlockInfo <$> go (d t) m
   where
+    blocks = coinbaseOnly True p.query
     h = fromIntegral (maxBound :: H.Timestamp)
     d = subtract (24 * 3600)
     go _ Nothing = return []
@@ -674,7 +675,7 @@ binfoBlocksDay st p r =
       | b.header.timestamp <= fromIntegral t =
           return []
       | otherwise = do
-          b' <- p.query.getBlock b.header.prev
+          b' <- blocks.getBlock b.header.prev
           (b :) <$> go t b'
 
 -- | The balances and transactions of a wallet, as Blockchain.info.
@@ -782,7 +783,7 @@ binfoMultiAddr st p r =
       p.query.getBestBlock >>= \case
         Nothing -> throwIO ThingNotFound
         Just bh ->
-          p.query.getBlock bh >>= \case
+          p.query.getBlockHead bh >>= \case
             Nothing -> throwIO ThingNotFound
             Just b -> return b
     addr (BinfoAddr a) = Just a
@@ -1084,7 +1085,7 @@ binfoLatest :: WebState n -> Pinned n -> Api.BinfoLatestRequest -> IO BinfoHeade
 binfoLatest st p r =
   withMetrics st (.binfoBlockLatest) $ do
     let numtxid = not r.txidIndex
-    b <- (bestBlock p.query) >>= maybe (throwIO ThingNotFound) return
+    b <- keptBest st.best p False
     return
       BinfoHeader
         { hash = H.headerHash b.header,
@@ -1298,5 +1299,5 @@ binfoSubsidy :: (KnownNetwork n) => WebState n -> Pinned n -> () -> IO Double
 binfoSubsidy st p _ =
   withMetrics st (.binfoQbcperblock) $ do
     b <- requestBlock p
-    paid <- C.nextSubsidy st.net p.query b
+    paid <- C.nextSubsidy st.net p.query b.height
     return ((/ (100 * 1000 * 1000)) (fromIntegral paid))

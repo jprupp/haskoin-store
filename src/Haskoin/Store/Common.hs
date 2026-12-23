@@ -40,6 +40,7 @@ module Haskoin.Store.Common
     onePage,
     orderedPages,
     conduitPages,
+    pagesInHand,
     Origin (..),
     Touch (..),
     GroupAt (..),
@@ -201,7 +202,7 @@ data PagesOf p = Pages !p [IO (Maybe p)]
 type Pages a = PagesOf [a]
 
 -- | The transactions of addresses in pages: in lists, or in arrays where
--- they are the history of one address in the chain alone.
+-- they are of the chain alone and none waits for a join.
 data RefPages
   = RefLists !(Pages TxRef)
   | RefArrays !(PagesOf RefPage)
@@ -248,6 +249,17 @@ conduitPages size source make = do
       return $ case xs of
         [] -> Nothing
         _ -> Just (make xs, if length xs < size then Nothing else Just sealed')
+
+-- | The pages that 'conduitPages' gives of so many items, for items that are
+-- in hand: each page of so many is made by an action from the place of its
+-- first item, from 0.
+pagesInHand :: Int -> Int -> (Int -> IO p) -> IO (PagesOf p)
+pagesInHand size total page = do
+  first <- page 0
+  return . Pages first $
+    if total < size
+      then []
+      else [Just <$> page at | at <- [size, 2 * size .. total - 1]] <> [return Nothing]
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
@@ -758,12 +770,12 @@ chainOf r = headerChainView top headerAt
       r.getBestBlock >>= \case
         Nothing -> throwIO (userError "The view of the database has no best block")
         Just h ->
-          r.getBlock h >>= \case
-            Just bd -> return (ChainHeader bd.header bd.height)
+          r.getBlockHead h >>= \case
+            Just b -> return (ChainHeader b.header b.height)
             Nothing -> throwIO (userError "The view of the database lacks its best block")
     headerAt height = do
-      bds <- mapM r.getBlock =<< r.getBlocksAtHeight height
-      return (listToMaybe [ChainHeader bd.header bd.height | Just bd <- bds, bd.main])
+      heads <- mapM r.getBlockHead =<< r.getBlocksAtHeight height
+      return (listToMaybe [ChainHeader b.header b.height | Just b <- heads, b.main])
 
 -- | First block in the main chain of the reader whose timestamp is at or
 -- after the given time, or 'Nothing' if there is none: the block that its
@@ -820,16 +832,16 @@ mainBlockTime blocksAt headOf height = do
     b : _ -> return b.header.timestamp
     [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
 
--- | The subsidy of the block after a block of the main chain of a reader,
--- in satoshi: that of the block that its miner may make next, a tenth of
--- that of a block of ten minutes once the chain up to the block given has
--- switched to blocks of one minute, on Bitcoin Cash. The block after the
--- switching one is the first of one minute, so the chain up to the block
--- given says it ('fasterBlocksHeight').
-nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockData n -> IO Word64
-nextSubsidy net r b = do
-  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlockHead) b.height
-  return (blockSubsidy net switched (b.height + 1))
+-- | The subsidy of the block after the one at a height of the main chain of
+-- a reader, in satoshi: that of the block that its miner may make next, a
+-- tenth of that of a block of ten minutes once the chain up to that height
+-- has switched to blocks of one minute, on Bitcoin Cash. The block after
+-- the switching one is the first of one minute, so the chain up to that
+-- height says it ('fasterBlocksHeight').
+nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockHeight -> IO Word64
+nextSubsidy net r height = do
+  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlockHead) height
+  return (blockSubsidy net switched (height + 1))
 
 -- | Events that the store can generate.
 data StoreEvent

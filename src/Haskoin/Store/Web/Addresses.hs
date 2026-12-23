@@ -25,6 +25,7 @@ module Haskoin.Store.Web.Addresses
     handleTokenUnspent,
     handleTokenTxs,
     refStream,
+    unspentStream,
   )
 where
 

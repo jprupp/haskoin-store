@@ -51,6 +51,7 @@ module Haskoin.Store.Database.Chain
     historyC,
     historySkipC,
     historyPages,
+    numbersTogether,
     chainRefsC,
     getTxHeads,
     getEntryHeads,
@@ -83,6 +84,7 @@ module Haskoin.Store.Database.Chain
     chainUnspentsPastC,
     unspentsPast,
     unspentPages,
+    unspentsTogether,
 
     -- * Tokens of Bitcoin Cash
     getTokBal,
@@ -184,6 +186,7 @@ import Haskoin.Store.Database.Records
     catOutPrefix,
     catTxPrefix,
     coinKey,
+    coinOrder,
     coinPrefix,
     countEntries,
     decodeAddressesKey,
@@ -650,6 +653,37 @@ historySkipC c a start skip = historyRowsC c a start .| go skip
           | otherwise = yield e >> each es 0
     keep :: Entry -> Bool
     keep e = maybe True (e.number <=) start
+
+-- | The numbers of the transactions of several addresses, newest first and
+-- each once: those known, each list newest first, and those of the history
+-- of each address asked for, from a number down, so many at most. The
+-- histories are read with the help of the cores that are free, each one's
+-- numbers at once.
+numbersTogether :: (KnownNetwork n) => Fan -> Chain n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether fan c known asked = do
+  found <- shared fan Grain {least = 16, size = 4} (fmap union . mapM numbers) asked
+  return (union (known <> found))
+  where
+    numbers (a, from, most) = do
+      Pages ns _ <- historyPages c a from 0 most maxBound return
+      return ns
+    union = \case
+      [] -> VU.empty
+      [ns] -> ns
+      nss -> union (pairs nss)
+    pairs = \case
+      a : b : more -> merge a b : pairs more
+      one -> one
+    merge a b = VU.unfoldrN (VU.length a + VU.length b) (next a b) (0, 0)
+    next :: VU.Vector Word64 -> VU.Vector Word64 -> (Int, Int) -> Maybe (Word64, (Int, Int))
+    next a b (i, j) = case (a VU.!? i, b VU.!? j) of
+      (Nothing, Nothing) -> Nothing
+      (Just x, Nothing) -> Just (x, (i + 1, j))
+      (Nothing, Just y) -> Just (y, (i, j + 1))
+      (Just x, Just y) -> case compare x y of
+        GT -> Just (x, (i + 1, j))
+        LT -> Just (y, (i, j + 1))
+        EQ -> Just (x, (i + 1, j + 1))
 
 -- | The numbers of the history of an address as 'historySkipC' gives
 -- them, at most so many (none for no limit), in pages of so many, each
@@ -1148,7 +1182,7 @@ chainUnspentsPastC c from a skip = liftIO (coinRows c from a skip) >>= go
   where
     go rows = do
       page <- liftIO (rows 32)
-      liftIO (unspentsOf c a page) >>= yieldMany
+      liftIO (unspentsOf c a (const id) page) >>= yieldMany
       unless (length page < 32) (go rows)
 
 -- | The rows of the unspent outputs of an address after so many: each
@@ -1173,13 +1207,17 @@ coinRows c from a skip = do
     prefix = coinPrefix ak
 
 -- | Unspent outputs of an address from their rows ('coinRows'): each has
--- the address given and the place of its number, from the blocks.
-unspentsOf :: Chain n -> Address n -> [(ByteString, ByteString)] -> IO [Unspent n]
-unspentsOf c a rows = withPlaces c $ \places -> forM rows $ \(k, v) -> do
+-- the address given and the place of its number, from the blocks. Each is
+-- made by a function of its place in the order of the outputs of all
+-- addresses ('coinOrder'), here and not when it is read, so that it does
+-- not keep its row.
+unspentsOf :: Chain n -> Address n -> (Word64 -> Unspent n -> b) -> [(ByteString, ByteString)] -> IO [b]
+unspentsOf c a make rows = withPlaces c $ \places -> forM rows $ \(k, v) -> do
   (_, n, index) <- orFail "a key of coins" (decodeCoinKey k)
   (hash, amount, script) <- orFail ("an unspent output of " <> show a) (coinOf v)
   ref <- placeOf places (fromIntegral n)
-  return Unspent {block = ref, outpoint = OutPoint {hash, index}, value = Satoshi amount, script, address = Just a}
+  let !u = Unspent {block = ref, outpoint = OutPoint {hash, index}, value = Satoshi amount, script, address = Just a}
+  return $! make (coinOrder k) u
   where
     coinOf = decodeCoin a
 
@@ -1189,7 +1227,7 @@ unspentsOf c a rows = withPlaces c $ \places -> forM rows $ \(k, v) -> do
 unspentsPast :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> Int -> IO [Unspent n]
 unspentsPast c from a skip most = do
   rows <- coinRows c from a skip
-  rows (if most <= 0 then maxBound else most) >>= unspentsOf c a
+  rows (if most <= 0 then maxBound else most) >>= unspentsOf c a (const id)
 
 -- | The outputs of 'unspentsPast' in pages of so many, each made by a
 -- function: what @Query.Pooled.coinPagesOf@ gives for one address that
@@ -1210,7 +1248,32 @@ unspentPages c from a skip most size make = do
   first <- items these
   maybe (return (Pages first [])) (\left -> Pages first <$> orderedPages left step) next
   where
-    items these = map make <$> unspentsOf c a these
+    items = unspentsOf c a (const make)
+
+-- | An item with its place in an order.
+data Ordered a = Ordered !Word64 !a
+
+-- | The unspent outputs of several addresses in the chain, newest first,
+-- from where a page starts: of each address the newest ones, so many at
+-- most, and of those the ones that a function keeps, made by it. The
+-- addresses are read with the help of the cores that are free, each one's
+-- outputs at once, and what they give is held whole and put in order once:
+-- for lists that are not long ('Haskoin.Store.Database.Query.Pooled.coinsPast').
+unspentsTogether :: (KnownNetwork n) => Fan -> Chain n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
+unspentsTogether fan c from asked = do
+  found <- shared fan Grain {least = 16, size = 4} (fmap (inOrder . concat) . mapM outputs) asked
+  return [x | Ordered _ x <- inOrder (concat found)]
+  where
+    outputs (a, most, keep) = do
+      rows <- coinRows c from a 0
+      let make o u = case keep u of
+            Nothing -> Nothing
+            Just x -> Just $! Ordered o x
+      catMaybes <$> (rows most >>= unspentsOf c a make)
+    -- the outputs of one address come in order, and those of the addresses
+    -- of a chunk after its sort: the sort of a list merges what it finds in
+    -- order, so each only merges. The thread that sorts does all of it.
+    inOrder xs = let sorted = List.sortBy (\(Ordered a _) (Ordered b _) -> compare a b) xs in length sorted `seq` sorted
 
 -------------------------------------------------------------------------------
 -- Tokens of Bitcoin Cash

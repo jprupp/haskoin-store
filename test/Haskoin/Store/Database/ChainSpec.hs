@@ -7,7 +7,7 @@
 -- tables that the chain gives ("Haskoin.Store.Database.StepSpec"), or that
 -- of a folder after the import. The rows of the histories have spans of 8
 -- numbers, so that a chain crosses many spans.
-module Haskoin.Store.Database.ChainSpec (spec) where
+module Haskoin.Store.Database.ChainSpec (spec, withStore, importPlain, heightBytes) where
 
 import Conduit (runConduit, sinkList, (.|))
 import Control.Exception (try)
@@ -270,6 +270,10 @@ withStarts opts net files starts =
               action folder r {NR.blockFiles = Just files, NR.fan = four}
   where
     quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
+
+-- | A folder of 'withStarts', started once.
+withStore :: FolderOptions -> Network n -> BlockReader n -> (Folder -> NR.DatabaseReader n -> IO a) -> IO a
+withStore opts net files action = withStarts opts net files (\start -> start action)
 
 -- | Import a block at its places in the node's files.
 importPlain :: (KnownNetwork n) => NR.DatabaseReader n -> PlainBlock n -> IO ()

@@ -110,7 +110,7 @@ module Haskoin.Store.Fleet.Member
   )
 where
 
-import Conduit (awaitForever, runConduit, sinkList, takeWhileC, yield, (.|))
+import Conduit (awaitForever, takeWhileC, yield, (.|))
 import Control.Applicative ((<|>))
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
@@ -192,8 +192,6 @@ import Haskoin.Store.Common
     Skipped (..),
     StoreRead (..),
     WalletJoin (..),
-    applyLimitC,
-    conduitPages,
     onePage,
     unspentKey,
     xPubTooLarge,
@@ -234,8 +232,10 @@ import Haskoin.Store.Database.Query.Pooled
     coinsPast,
     groupRefs,
     joinFrom,
-    joinSource,
     pooledRead,
+    refPagesOf,
+    refsPast,
+    rowsInHand,
     withCoinJoin,
     withJoin,
   )
@@ -1578,10 +1578,11 @@ answeringFrom m given tip action = case decodeSmall tip of
 --   ('walletRead') for the newest pages, as many addresses as the offset
 --   and the page, or every page with a number above the start; then the
 --   join ('withJoin'), whose offset reads only entries, and ids read only
---   for the page shown ('groupRefs'). An offset of one key past its pool
---   passes over whole ranges of its tree (@rangesPast@).
+--   for the page shown ('groupRefs'), or the histories in hand if they are
+--   short ('refsPast'). An offset of one key past its pool passes over
+--   whole ranges of its tree (@rangesPast@).
 -- * __Unspent outputs:__ the pages with coins, and the join of coins
---   ('withCoinJoin').
+--   ('withCoinJoin'), or the coins in hand if they are few ('coinsPast').
 -- * __The balances of a key__ come from every page; __its totals__ from
 --   the roots and the pool alone, kept for the other reads of the key in
 --   the request. The balances that a caller gives to a read of its
@@ -1626,10 +1627,7 @@ fleetQuery m pin r pool = do
               Nothing -> return []
               Just (_, start) -> do
                 (parts, more) <- members (T.Newest (most limits) (above start)) xs as
-                gs <-
-                  withJoin r start (fromIntegral limits.offset) parts more $ \c ->
-                    runConduit (c .| applyLimitC limits.limit .| sinkList)
-                groupRefs r gs
+                refsPast r rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) parts more
       -- 'txsJoined' in pages: the join is read as the pages are asked
       -- for, from the view that the request holds until it is answered; each
       -- page reads its places and its ids by itself
@@ -1656,9 +1654,16 @@ fleetQuery m pin r pool = do
                         (fromIntegral limits.limit)
                         pageItems
                         (Q.refPage r)
-                  _ -> do
-                    source <- joinSource r start (fromIntegral limits.offset) parts more
-                    RefLists <$> conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
+                  _ ->
+                    refPagesOf
+                      r
+                      rowsInHand
+                      start
+                      (fromIntegral limits.offset)
+                      (fromIntegral limits.limit)
+                      pageItems
+                      parts
+                      more
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
         | null xs && null as = return (onePage [])
@@ -1669,6 +1674,7 @@ fleetQuery m pin r pool = do
                 w <- wallet T.Funded xs as
                 coinPagesOf
                   r
+                  rowsInHand
                   from
                   (fromIntegral limits.offset)
                   (fromIntegral limits.limit)
@@ -1682,7 +1688,7 @@ fleetQuery m pin r pool = do
               Nothing -> return []
               Just (from, _) -> do
                 w <- wallet T.Funded xs as
-                coinsPast r from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
+                coinsPast r rowsInHand from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
       totalsOf x =
         HashMap.lookup x <$> readIORef kept >>= \case
           Just t -> return t
@@ -2155,16 +2161,16 @@ walletRead m pin r pool p xs loose0 = do
   let coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter
-          (\c -> c.chain || not (null c.made))
+          (\c -> c.chain /= Just 0 || not (null c.made))
           ( map
               coinOf
-              ( [ (a, o, maybe False ((> 0) . (.utxo)) (HashMap.lookup a chainBals), s)
+              ( [ (a, o, Just (maybe 0 (.utxo) (HashMap.lookup a chainBals)), s)
                 | ((a, o), s) <- zip pooled sums
                 ]
                   -- past the cuts, the chain's balance is not at hand: its
                   -- outputs are read, rare as these addresses are
-                  <> [(a, o, True, s) | (a, o, _, s) <- concat byKey]
-                  <> [ (a, Loose, b.utxo > 0, fromMaybe (Nothing, []) (HashMap.lookup a found))
+                  <> [(a, o, Nothing, s) | (a, o, _, s) <- concat byKey]
+                  <> [ (a, Loose, Just b.utxo, fromMaybe (Nothing, []) (HashMap.lookup a found))
                      | (a, b) <- zip loose looseBals
                      ]
               )
@@ -2173,7 +2179,7 @@ walletRead m pin r pool p xs loose0 = do
                        origin = OfKey ki pg.chain i,
                        made = [],
                        spentByPool = [],
-                       chain = True,
+                       chain = Just s.balance.utxo,
                        newest = (.number) <$> listToMaybe s.entries
                      }
                  | (ki, k) <- zip [0 ..] keyReads,

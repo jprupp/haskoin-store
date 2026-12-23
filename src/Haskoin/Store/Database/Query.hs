@@ -37,6 +37,7 @@ module Haskoin.Store.Database.Query
     historyC,
     historySkipC,
     historyPages,
+    numbersTogether,
     chainRefsC,
 
     -- * Transactions
@@ -62,6 +63,7 @@ module Haskoin.Store.Database.Query
     chainUnspentsPastC,
     unspentsPast,
     unspentPages,
+    unspentsTogether,
     chainCatTxsC,
     chainCatUnspentsC,
 
@@ -183,6 +185,11 @@ historyPages ::
   IO (PagesOf p)
 historyPages r = C.historyPages (fixedChain "historyPages" r)
 
+-- | The numbers of the transactions of several addresses, newest first and
+-- each once.
+numbersTogether :: (KnownNetwork n) => DatabaseReader n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether r = C.numbersTogether r.fan (fixedChain "numbersTogether" r)
+
 -- | The places of the history of an address, newest first.
 chainRefsC :: (KnownNetwork n) => DatabaseReader n -> Places -> Address n -> Maybe Word64 -> ConduitT i BlockRef IO ()
 chainRefsC r = C.chainRefsC (fixedChain "chainRefsC" r)
@@ -259,6 +266,11 @@ unspentsPast r from a skip most = withChain r (\c -> C.unspentsPast c from a ski
 -- | The confirmed unspent outputs of an address in pages.
 unspentPages :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
 unspentPages r = C.unspentPages (fixedChain "unspentPages" r)
+
+-- | Confirmed unspent outputs of several addresses, newest first: so many
+-- of each at most, and of those the ones that a function keeps.
+unspentsTogether :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
+unspentsTogether r from asked = withChain r (\c -> C.unspentsTogether r.fan c from asked)
 
 -- | The balance of an address in tokens of a category.
 getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (Maybe TokBalVal)

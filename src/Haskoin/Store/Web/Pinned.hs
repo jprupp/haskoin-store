@@ -44,8 +44,8 @@ import Data.Aeson qualified as A
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Haskoin (BlockHash, Net, blockHashToHex)
+import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (BlockData)
 import Haskoin.Store.Web.Publish (Decision)
 
 -- | The state that one request answers from, and the ways it has to do
@@ -77,15 +77,16 @@ data ProofReads = ProofReads
   }
 
 -- | The block that a request answers from: the block of its pin, the
--- fleet tip that it took, read in its view. A height or a newest block
--- that an answer gives is this one, never the newest block of the store
--- or of its node, which may be ahead of the fleet: the answer would then
--- mix two blocks, and differ from store to store. A view is taken of a
--- block that the store imported, so it always has it; one that does not
--- is a fault of the store, and the request fails with it.
-requestBlock :: Pinned n -> IO (BlockData n)
+-- fleet tip that it took, read in its view, without the ids of its
+-- transactions. A height or a newest block that an answer gives is this
+-- one, never the newest block of the store or of its node, which may be
+-- ahead of the fleet: the answer would then mix two blocks, and differ from
+-- store to store. A view is taken of a block that the store imported, so it
+-- always has it; one that does not is a fault of the store, and the request
+-- fails with it.
+requestBlock :: Pinned n -> IO BlockHead
 requestBlock p =
-  p.query.getBlock p.block >>= \case
+  p.query.getBlockHead p.block >>= \case
     Just b -> return b
     Nothing ->
       throwIO . userError $

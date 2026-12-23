@@ -148,7 +148,7 @@ at most two round trips, for any number of keys, addresses and loose addresses.
 
 One function (`withJoin` of `Haskoin.Store.Database.Query.Pooled`) lists the entries of a set of members, newest
 first, as a stream of groups. A group is one transaction with the members it touches and what it does at each.
-Every endpoint that lists the transactions of addresses or keys uses it.
+Every endpoint that lists the transactions of addresses or keys uses it, but for a [short list](#short-lists).
 
 - A member from a page brings its head. The join reads its history only when the page asked for goes below it.
 - A loose member brings nothing. In a join of several members, its balance record is read: no transaction means no
@@ -178,12 +178,34 @@ not zero. Coins have no head, but no coin of an address is newer than its newest
 a funded address that the pool pays nothing is bounded by the place of that transaction, and opened only when the
 join comes down to it. So a page of coins opens about as many addresses as it shows.
 
+### Short lists
+
+The join opens a read for each address, takes a few rows of each at a time, and compares the addresses again at
+every item. That holds little memory for a list of any length, but costs more than the rows themselves when the
+list is short. So a short list of several addresses is read **in hand**, by two functions of
+`Haskoin.Store.Database.Query.Pooled` that give the same items in the same order: `coinsPast` for the coins and
+`refsPast` for the transactions (`coinPagesOf` and `refPagesOf` in pages).
+
+- Each address is read at once, as one range, by the threads that share lists
+  ([concurrency.md](concurrency.md#lists-read-on-several-cores)).
+- The coins are put in order once, by one number of 8 bytes: what the key of a coin has after its address
+  (`coinOrder`). The transactions are put in order by their numbers, and one that touches several addresses
+  counts once.
+- What the pool does comes first. A coin that the pool spends is left out as its row is read.
+
+A list is short when the rows that it may need, by the counts in the balances, are at most `rowsInHand` for the
+whole request: 16,384 rows, which take about 8 MB. A request with a limit needs at most that many rows of each
+address. It still goes through the join if that is many more rows than the join would read: a page of a few items
+of a key with many addresses opens only a few of them. So does a list with an address whose balance was not read,
+and a list of transactions of a key whose older pages were left out.
+
 | Request | How it reads |
 | --- | --- |
 | `/xpub/X` | The sums of the root and the pool. No address is read. |
 | `/xpub/X/balances` | Every page: every address of the scan, the unused ones of the gap too. |
-| `/xpub/X/transactions`, `/address/.../transactions`, the lists of Blockchain.info | The join. |
-| `/xpub/X/unspent`, `/address/.../unspent`, `/blockchain/unspent` | The join of coins. |
+| `/xpub/X/transactions`, `/address/.../transactions` | In hand if short, else the join. |
+| `/xpub/X/unspent`, `/address/.../unspent` | In hand if short, else the join of coins. |
+| The lists of Blockchain.info, `/blockchain/unspent` | The join, the join of coins. |
 
 ### Making a tree
 
