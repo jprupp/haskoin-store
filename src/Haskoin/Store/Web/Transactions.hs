@@ -24,9 +24,9 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
+import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
-import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
 import Haskoin (KnownChain, KnownNetwork)
@@ -69,7 +69,7 @@ handleTxs ::
 handleTxs st p (GetTxs txids) =
   withMetrics st (.tx) $ do
     checkNamed st "txids" (length txids)
-    catMaybes <$> C.getTransactions p.query (nub txids)
+    catMaybes <$> C.getTransactions p.query (nubOrd txids)
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
@@ -93,7 +93,7 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
+  found <- catMaybes <$> p.query.getManyTxBytes (nubOrd txids)
   return (streamEncoded [return (map (serialEncoded "transaction") found)])
 
 -- | A block by hash, without the ids of its transactions, which its
