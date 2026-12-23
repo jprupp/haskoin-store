@@ -25,7 +25,6 @@ where
 
 import Control.Exception (throwIO)
 import Data.Aeson.Encoding (fromEncoding)
-import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as L
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
@@ -113,6 +112,7 @@ handleTxRaw _ p (GetTxRaw txid) =
 
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
 -- them, so they are all read before the answer begins, as 'handleTxs' does.
+-- Their bytes go out as they are read, as in 'handleTxsBlockRaw'.
 handleTxsRaw ::
   (KnownChain n) =>
   WebState n ->
@@ -121,8 +121,8 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  found <- p.query.getTxBytesWith (strictBytes . quotedHex) (nubOrd txids)
-  return (streamEncoded [return [serialEncodedAs "transaction" (Builder.byteString json) bytes | (bytes, json) <- found]])
+  found <- p.query.getManyTxBytes (nubOrd txids)
+  return (streamEncoded [return (map (serialEncoded "transaction") (catMaybes found))])
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.

@@ -39,10 +39,7 @@ module Haskoin.Store.Web.State
     rawHex,
     decodedOf,
     serialEncoded,
-    serialEncodedAs,
-    quotedHex,
     encodedList,
-    strictBytes,
     sizedBytes,
     transactionPieces,
     priceOutcome,
@@ -659,11 +656,7 @@ rawHex :: ByteString -> Builder
 rawHex = hexBuilder . L.fromStrict
 
 -- | The bytes of a builder in one piece, for what is made in another
--- thread than the one that sends it.
-strictBytes :: Builder -> ByteString
-strictBytes = L.toStrict . Builder.toLazyByteString
-
--- | 'strictBytes' of a builder that writes at most about so many bytes. A
+-- thread than the one that sends it, given about the most that it writes. A
 -- guess that holds makes one buffer of that size, whose unused end stays
 -- with the bytes; what goes past it is written to more buffers, and all of
 -- it copied into one piece.
@@ -683,20 +676,11 @@ decodedOf what bytes =
 -- encoding again. The value is decoded only if something reads it, and
 -- bytes that do not decode then are a fault, raised as 'decodedOf' says.
 serialEncoded :: (Serial a) => String -> ByteString -> Encoded a
-serialEncoded what bytes = serialEncodedAs what (quotedHex bytes) bytes
-
--- | 'serialEncoded' with the JSON given ('quotedHex'), which another thread
--- made.
-serialEncodedAs :: (Serial a) => String -> Builder -> ByteString -> Encoded a
-serialEncodedAs what json bytes =
+serialEncoded what bytes =
   Encoded
-    { bytes = json,
+    { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
       value = either (error . (("A stored " <> what <> " does not decodeSmall: ") <>)) id (decodeSmall bytes)
     }
-
--- | Bytes in hexadecimal, as a string of JSON.
-quotedHex :: ByteString -> Builder
-quotedHex bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"'
 
 -- | The list of an answer, all of it in hand as the JSON of each value,
 -- which goes out as it is, with what reads a value from its JSON: only what

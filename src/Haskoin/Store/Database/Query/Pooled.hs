@@ -251,7 +251,6 @@ pooledRead r pool =
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
       getTransactionsWith = getTransactionsWith r pool,
-      getTxBytesWith = getTxBytesWith r pool,
       getBlockSlices = blockSlices r,
       getBlockTransactions = tipBlockTransactions r pool (pooledRead r pool),
       getBlockTxBytes = tipBlockTxBytes r (pooledRead r pool),
@@ -334,7 +333,6 @@ chainRead r =
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
       getTransactionsWith = \make hs -> one (\q -> q.getTransactionsWith make hs),
-      getTxBytesWith = \make hs -> one (\q -> q.getTxBytesWith make hs),
       -- the slices are read in the node's files, not in the database
       getBlockSlices = \h -> one (\q -> q.getBlockSlices h),
       -- each piece on a view of its own, as the other queries, by key
@@ -523,13 +521,6 @@ getManyTxBytes :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> [TxHash
 getManyTxBytes r pool hs = do
   found <- knownBytes r pool return hs
   return [Map.lookup h found | h <- hs]
-
--- | Transactions in the format of the network, in the order of the hashes,
--- each with what a function makes of it in the thread that read it.
-getTxBytesWith :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (BS.ByteString -> BS.ByteString) -> [TxHash] -> IO [(BS.ByteString, BS.ByteString)]
-getTxBytesWith r pool make hs = do
-  found <- knownBytes r pool (\bytes -> (bytes,) <$> evaluate (make bytes)) hs
-  return (mapMaybe (`Map.lookup` found) hs)
 
 -- | What an action makes of the bytes of transactions, by hash: those that
 -- the pool has, serialized from what it gives, and those that the chain

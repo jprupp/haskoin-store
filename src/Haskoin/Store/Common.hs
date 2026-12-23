@@ -308,9 +308,6 @@ data StoreRead (n :: Net) = StoreRead
     -- encoding of its answer when the function does that. The transactions
     -- themselves are not kept: each may be collected once its bytes are made
     getTransactionsWith :: (Transaction n -> ByteString) -> [TxHash] -> IO [ByteString],
-    -- | those of some transactions that 'getManyTxBytes' would give, each
-    -- with what a function makes of it, as 'getTransactionsWith' does
-    getTxBytesWith :: (ByteString -> ByteString) -> [TxHash] -> IO [(ByteString, ByteString)],
     -- | a block as the bytes of the network, as the block files of the
     -- store hold it, if they do ("Haskoin.Store.BlockFiles"), in slices
     -- of 256 KiB in their order, for raw answers: the first read when
