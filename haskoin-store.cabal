@@ -32,6 +32,7 @@ extra-source-files:
     cbits/haskoin_store_map.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_read.h
+    cbits/haskoin_store_refs.h
     cbits/haskoin_store_route.h
     cbits/haskoin_store_scan.h
     cbits/haskoin_store_sort.h
@@ -114,6 +115,7 @@ library
       Haskoin.Store.Database.Query.Pooled
       Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Records
+      Haskoin.Store.Database.RefPage
       Haskoin.Store.Database.Schema
       Haskoin.Store.Database.Stats
       Haskoin.Store.Database.Step
@@ -242,6 +244,7 @@ library
       cbits/haskoin_store_coins.c
       cbits/haskoin_store_map.c
       cbits/haskoin_store_memory.c
+      cbits/haskoin_store_refs.c
       cbits/haskoin_store_route.c
       cbits/haskoin_store_scan.c
       cbits/haskoin_store_sort.c
@@ -431,6 +434,7 @@ test-suite spec
       Haskoin.Store.Database.HistorySpec
       Haskoin.Store.Database.MendedSpec
       Haskoin.Store.Database.PlainChain
+      Haskoin.Store.Database.RefPageSpec
       Haskoin.Store.Database.StatsSpec
       Haskoin.Store.Database.StepSpec
       Haskoin.Store.Database.ViewReadsSpec
