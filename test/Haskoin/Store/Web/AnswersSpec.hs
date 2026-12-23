@@ -1226,20 +1226,18 @@ withBedWebWith change bed go =
 withBedConfig :: Bed 'BtcRegTest -> (WebConfig 'BtcRegTest -> IO a) -> IO a
 withBedConfig bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
-  withPublisher $ \pub ->
-    do
-        let store =
-              Store
-                { db = bed.db,
-                  fleet = Just bed.a,
-                  events = pub,
-                  pub = pub,
-                  net = bed.net,
-                  nodeHealth = wellNode heard,
-                  mirror = Nothing
-                }
-      go
-      (webConfig logger store)
+  withPublisher $ \pub -> do
+    let store =
+          Store
+            { db = bed.db,
+              fleet = Just bed.a,
+              events = pub,
+              pub = pub,
+              net = bed.net,
+              nodeHealth = wellNode heard,
+              mirror = Nothing
+            }
+    go (webConfig logger store)
   where
     wellNode heard =
       HealthReads
