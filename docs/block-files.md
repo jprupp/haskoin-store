@@ -40,15 +40,16 @@ The shared words (store, node, the chain, the tip) are in [README.md](README.md)
 | Each block, as the node wrote it | a record of a block file of the node |
 | The coins each block spent | a record of the undo file of the same number, in the node's folder |
 | The key that masks the files (Bitcoin only) | the node's `xor.dat`, 8 bytes |
-| The place of the records of each block | the database, key `0x17` and the hash, in the column family of the blocks |
-| Where each transaction of a block starts in its two records, and its id | `txs.dat` in the database folder, one record a transaction ("The file of the transactions") |
-| The node's folder: its `blocks` folder and its block index, as absolute paths | the database, key `0x1a` (`BlockModeKey`) |
-| The first block file that the node may still write in | the database, key `0x1d` (`LeftForGoodKey`) |
+| The place of the records of each block | the `blocks` table of the database, in the record of the block |
+| Where each transaction of a block starts in its two records | the `txs` table, one record of 12 bytes for each transaction |
+| The id of each transaction | the `ids` table, 32 bytes for each transaction |
+| The node's folder: its `blocks` folder and its block index, as absolute paths | the tag `block-mode` of the database's manifest |
+| The first block file that the node may still write in | the tag `left-for-good` of the manifest |
 | Every index of the chain | the database ([architecture.md](architecture.md), "The database") |
 
 The database holds no transaction: its bytes, and the coins it spends, are read in these files
-(`Haskoin.Store.Database.Bodies`). So is a block that a reorganisation takes back, at any depth: the database
-keeps no copy of a block's records ([shared-files.md](shared-files.md), "A block that the files lost").
+(`Haskoin.Store.Database.Bodies`). The database keeps no copy of a block's records. A reorganisation takes a block
+back by dropping its step, so it reads no file ([architecture.md](architecture.md#a-reorganisation)).
 
 A block record is four bytes of magic, the length of the block, and the block. An undo record is the magic,
 the length, the undo data, and a 32-byte checksum over the hash of the parent block and the undo data.
@@ -59,22 +60,19 @@ the length, the undo data, and a 32-byte checksum over the hash of the parent bl
 | The magic | the magic of the network | a disk magic of its own (`diskMagic`) |
 | The mask | every byte, with the key of `xor.dat` | none, and no `xor.dat` |
 
-## The file of the transactions
+## The records of the transactions
 
-`txs.dat`, beside RocksDB in the database folder, holds one record of 40 bytes, a *slot*, for each transaction
-of each block the store ever connected: where the transaction starts in its block's record (4 bytes, most
-significant first), where its coins start in the block's undo record (4 bytes), then its id (32 bytes). The
-slots of a block follow each other in the block's order, and the block's head (key `0x01`) and its number row
-(`0x1f`) name the slot of its first transaction. A transaction is read with two records, its own and the next
-(where it ends), at 40 times the slot (`Haskoin.Store.Database.TxSlots`). A block with no place in the node's
-files, the genesis block, has all ones in both offsets.
+The `txs` table holds one record of 12 bytes for each transaction of the main chain, in the order of the chain, so
+that the position of a record is the number of its transaction. A record says where the transaction starts in its
+block's record in the node's files (4 bytes), where its coins start in the block's undo record (4 bytes), and the
+number of the transaction's first output (4 bytes). The `blocks` record of each block names the number of its first
+transaction. A transaction is read with two records, its own and the next (where it ends). The `ids` table holds the
+id of each transaction in the same order. The tables are in
+[architecture.md](architecture.md#the-database-a-folder-of-flat-files). A block with no place in the node's files, the
+genesis block, has all ones in both offsets.
 
-The file only grows. A connected block is given fresh slots past every other, and a slot is never written
-again, also when a reorganisation takes its block back or brings it back (it gets fresh slots then), so an
-open view keeps reading the same records. The writer writes a batch's records and syncs them before the RocksDB
-batch that names them; a crash in between leaves records that nothing names, which are skipped. The end of
-the slots is the size of the file, read at the start; a file shorter than the best block names stops the store.
-The bootstrap writes the records of the whole chain and syncs them before it takes its tables in.
+The tables only grow at the end, and a block that a reorganisation takes back drops its records with its step.
+A view keeps reading the records it had.
 
 ## Read, never written
 
@@ -114,15 +112,15 @@ makes later are read too.
 
 The follower finds each new block in the node's files through its watch (`Haskoin.Store.Node.Watch`), reads
 and checks it there ([shared-files.md](shared-files.md), "Finding a block"), and imports it with the places the
-watch found (`importBlockAt` of `Haskoin.Store.Logic`). The places of the block and of its undo record
-(`blockFileOps`) go into the block's batch with everything else it writes. So the database never names the
-places of a block it does not have, and has the places of every block it imported.
+watch found (`importBlockAt` of `Haskoin.Store.Database.Logic`). The places of the block and of its undo record go into its step
+with everything else it writes. So the database never names the places of a block it does not have, and has the
+places of every block it imported.
 
-The genesis block has no undo record, as in the nodes. A reorganisation changes nothing: the records of a
-reverted block stay in the node's files and its places stay in the database. A block imported again gets its
-places again, as the node has them.
+The genesis block has no undo record, as in the nodes. A block taken back in a reorganisation leaves the database
+with its step, and its records stay in the node's files. A block imported again gets its places again, as the node
+has them.
 
-The database records the node's folder (`settleBlockMode`). A start that would read another folder is refused
+The manifest records the node's folder in the tag `block-mode` (`settleBlockMode`). A start that would read another folder is refused
 and nothing changes (`ModeChanged`), since every place belongs to the first folder. Name the recorded folder
 with `--node-blocks` if it is still the node's. A folder that moved or was made again needs a new bootstrap.
 
@@ -169,7 +167,7 @@ writes no file, so no read waits for a write. The node does write them: [shared-
 says what that means for a place the database named.
 
 **The limit of open files.** A descriptor stays open until the store stops: about 11,000 on mainnet, beside the
-table files of the database. The store raises its limit of open files to the most the system allows
+files of the database folder. The store raises its limit of open files to the most the system allows
 (`raiseOpenFiles`). Once its database is open, it counts the node's block and undo files, adds 4 for each
 processor and 64 for other work, and refuses to start if that does not fit under the limit beside the files
 already open (`roomForFolder` of `Haskoin.Store.Settled.Build.Machine`). The message names the limit, the need
@@ -177,12 +175,11 @@ and `LimitNOFILE`.
 
 ## A database of another version
 
-No release converts a database of another version. The header of `Haskoin.Store.Database.Version` lists what
-each version changed.
+No release converts a database of another version.
 
 **The decision.** When the store starts, before anything else opens the
-database, it reads the version that the database records
-(`storedVersion`), and decides (`versionStep`, pure):
+database, it reads the version that the manifest records
+in its tag `store-version` (`storedVersion`), and decides (`versionStep`, pure):
 
 | The database | Without `--replace-old-database` | With it |
 | --- | --- | --- |
@@ -195,11 +192,8 @@ data directory, or, for an older one, start with the setting. A database that a 
 deleted. Once a release has a conversion, it is chosen in the same place, before the replacement: convert if a
 migration exists, else replace if the setting is on, else refuse.
 
-**Reading the version without opening the database.** The store opens its database with the column families of
-its own layout. RocksDB refuses a database that has families it is not given, and an open adds the families
-that are missing. So the version is read with a read-only open of every family RocksDB lists, whatever they
-are, and nothing is written. A read-only open of only some families would delete the table files of the others
-when it closed.
+**Reading the version.** The version is a tag in the manifest, a text file, so the store reads it without opening
+the database, and writes nothing. A folder with no manifest has no database, and the store builds one.
 
 **The replacement** runs in `settleVersion` of `Haskoin.Store.Prepare`, after the marker of a bootstrap cut
 short has been handled:

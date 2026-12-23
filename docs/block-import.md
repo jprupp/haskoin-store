@@ -1,19 +1,20 @@
 # Importing a block in stages
 
 How the store writes a block from its node into its database, and why it does so in four stages. Read it to
-change the import or to understand its cost. The code is `Haskoin.Store.Logic` (`importBlock`, and
-`revertBlock` for the way back) and `Haskoin.Store.Database.Writer` (the read cache and the reads ahead). The
-follower that calls them is in [node.md](node.md).
+change the import or to understand its cost. The code is `Haskoin.Store.Database.Logic` (`importBlockAt`, and
+`takeBack` for the way back) and `Haskoin.Store.Database.Step` (`blockStep`, what a block adds). The follower that
+calls them is in [node.md](node.md). The database itself is in
+[architecture.md](architecture.md#the-database-a-folder-of-flat-files).
 
 ## In short
 
 Written the simple way, a full block takes many seconds while the disk and half the cores sit idle: the time
 goes into tens of thousands of small reads made one at a time. So a block goes through four stages: work out
-what the block alone tells, read what it needs many keys at a time, apply the rules in memory, and write every
-change at once. Balances and spenders change without being read. The store checks no rule of the network: the
-node judged the block, so the indexes read nothing to check it. The cost: a balance that recent blocks changed
-takes a few microseconds more to read, and a block that breaks what the node promises is promised only that it
-is written whole or not at all.
+what the block alone tells, find where the outputs that it spends are, apply the rules in memory, and put all
+the changes on the database at once. Balances and spenders change without being read. The store checks no rule
+of the network: the node judged the block, so the indexes read nothing to check it. The cost: a balance that
+recent blocks changed takes a few microseconds more to read, and a block that breaks what the node promises is
+promised only that it is written whole or not at all.
 
 The database holds the chain and nothing else. The mempool is the pool in Redis
 ([fleet-mempool.md](fleet-mempool.md)), so the import never meets an unconfirmed transaction. When the tip
@@ -28,22 +29,17 @@ The shared words (store, node, the chain, the pool, the tip) are in
 | Word | What it means here |
 | --- | --- |
 | **the rules** | The code that says what a block changes in the database: outputs made and spent, balances, the indexes of addresses. |
-| **batch** | All the changes of one block, collected in memory and then written to RocksDB together: all of them or none. |
-| **stage** | One of the four steps of an import: prepare, read ahead, apply, write. |
-| **multi-get** | One call to RocksDB that reads many keys. |
-| **read ahead** | To read with multi-gets, before the rules run, the keys that the rules will ask for. |
-| **read cache** | What a batch has read from the database, kept in memory until the batch is written. It remembers "not there" too. |
-| **spender** | The transaction and input that spend an output. Each spent output has a key of its own: the place in the chain of its transaction and its number. The value is the place of the spending transaction and the number of its input. |
+| **step** | All the changes of one block to every table of the database, made in memory and then put on the recent layer in one move: all of them or none. |
+| **stage** | One of the four steps of an import: prepare, find, apply, push. |
+| **recent layer** | The newest 100 to 116 steps, held in memory over the files of the database ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)). |
+| **view** | The database as of one block: the files of one manifest and the layer at that block. It does not change. |
+| **spender** | The transaction that spends an output. The `spenders` table has one slot of 8 bytes for each output, by its number, which holds the number of the spending transaction. A slot of all ones is unspent. |
 | **number** | How many transactions come before a transaction in the chain. A block stores the number of its first transaction (`first`). See [architecture.md](architecture.md#the-number-of-a-transaction). |
 | **span** | A run of 65,536 numbers. The history of an address is one row for each span. |
 | **entry** | One transaction in the history of an address: the low bits of its number and the amounts that it paid to the address and spent from it. |
-| **merge record** | A note in RocksDB that says how a value changes ("5,000 more"), not what it becomes. Writing one needs no read. |
-| **merge operator** | The function that RocksDB runs to turn a value and its merge records into the new value. |
-| **compaction** | RocksDB's own tidying of its files, in the background. |
-| **write-ahead log** | The file where RocksDB puts a batch first. A batch that is in it is written. |
-| **memtable** | A table that RocksDB keeps in memory, where new keys go before they reach a file. |
-| **revert** | To take the newest block out of the database again, as a reorganisation needs. |
-| **orphan** | A block that spends an output which the import cannot find. It is refused. |
+| **combine** | The function that joins two records of one key, the older and the newer, into one: for a balance, the sum ("5,000 more"). A block writes how a value changes, not what it becomes, so it reads nothing. |
+| **take back** | To drop the newest block from the database again, as a reorganisation needs. |
+| **orphan** | A block that spends an output which the import cannot find, or that is spent already. It is refused. |
 
 ## The problem
 
@@ -65,89 +61,62 @@ The store works out what the block alone tells, on all cores
 - it works out the address of each output.
 
 The number of the first transaction of the block is the `first` of its parent plus the count of the parent
-(0 for the genesis block). The import reads the head of the parent for it, and gives each transaction its number
-from that, in the order of the block.
+(0 for the genesis block), and the number of its first output follows in the same way. The import gives each
+transaction its number from `first`, in the order of the block.
 
 The size and weight of the block are sums of those lengths. This stage also works out the order of the
 transactions from the hashes: each is applied after those it spends. Bitcoin blocks already come in such an
 order. Bitcoin Cash orders them by hash, so they must be sorted.
 
-### 2. Read ahead
+The store then reads the block's undo record in the node's files. It holds the amount, script and address of
+every output that the block spends, so no unspent output is read from the database.
 
-What a block reads is known before any rule runs: the outputs that it
-spends and does not make itself (`readAheadBlock`). An output that one
-transaction of the block makes and another spends is not in the
-database. The rules find it in the batch.
+### 2. Find
 
-The keys are cut in pieces, and each piece is one multi-get. Eight
-multi-gets run at a time for each core. A multi-get does not hold a core
-while it waits for the disk. So when the disk has to be read, four cores
-have 32 reads in flight, where there was one.
-
-The answers go into the read cache, those that say "not there" too.
+The block spends outputs that it does not make itself. For each, the store finds where it is: the number of the
+transaction that made it, and the number of the output (`findSources`). It looks the id up in the `txids` index,
+confirms it in `ids`, and reads the record in `txs`, in the newest view, on all cores. An output that one
+transaction of the block makes and another spends is not looked for: the rules find it in the block.
 
 ### 3. Apply
 
-The rules run one transaction after another. When they ask the batch for
-an unspent output, the batch looks in three places, in this order:
+The rules run in memory, as a pure function (`blockStep`). It is given the block, the undo record and the places
+found, and returns the step. It reads nothing. Each key comes once in a step: what the block does to it is worked
+out first, with the same sums as the combines of the files.
 
-1. the changes that the batch has made so far;
-2. the read cache;
-3. the database, and then it remembers the answer.
+An input whose output was not found, or whose slot in `spenders` names a spender already, is an orphan.
 
-The changes come first, so the cache can never hide one. A key that was
-not read ahead is read when it is asked for. So reading ahead is never
-needed to be right: it only moves the reads to where they can be done
-together.
+### 4. Push
 
-The database does not change while a batch is open. The block store is
-its only writer, and it writes one batch at a time.
+The step goes on the recent layer in one move (`pushStep`). That is what makes a block all or nothing. A
+reader that holds an earlier view does not see it, and a reader that takes a view later sees all of it. Nothing
+is written to a file by the import: the settler thread folds the oldest steps into the files later, off the path
+of the import, and each fold ends with a new manifest.
 
-### 4. Write
-
-The batch is one write to RocksDB's write-ahead log. That is what makes
-a block all or nothing.
-
-1. The keys and values are serialised on all cores, into buffers of
-   256 KiB. Each key gets a header of 17 bytes, then the key, then the
-   value.
-2. RocksDB is handed one buffer in one call (`writePacked` of the
-   RocksDB binding): some forty calls for a block.
-
-The alternative is one call per key. Each call gives up a core of the program and must win one back, which
-costs most when the store is busy. Only a batch of fewer than 256 keys is handed over key by key.
+The database does not change while a step is made. The follower's thread is the only writer, and it pushes one
+step at a time.
 
 ## Balances and spenders, without a read
 
-A block changes the balance of every address that it pays or spends
-from. It also notes the spender of every output that it spends. Reading
-the balances and the spenders only to write them back was most of the
-reads of a block on a store of mainnet.
+A block changes the balance of every address that it pays or spends from. It also notes the spender of every
+output that it spends. Reading the balances and the spenders only to write them back was most of the reads of a
+block on a store of mainnet.
 
 So the block writes how they change, and reads neither.
 
-- **A balance** gets one merge record with the differences. A block that
-  pays 5,000 satoshis to an address writes: 5,000 more confirmed, one
-  more unspent output, one more transaction. All that a block does to an
-  address is summed into that record.
-- **A history** gets one merge record for each address and span that the block touches: the entries of the
-  block, sorted by number. The writer holds the histories of a batch in a table of two kinds of value, as it
-  does the balances. A row that the batch holds whole takes the entry into its value. Otherwise the entry joins
-  a list of pending entries, written as one merge record, and nothing is read. The entries of one number are
-  summed: a transaction that pays an address twice has one entry.
-- **A spender** is a put of the key of its output, which no other spend
-  touches: there is nothing to read and nothing to merge.
-- **RocksDB works out the balances** when they are read, and when a
-  compaction brings the records and the value together. It uses a merge
-  operator written in C (`Haskoin.Store.Database.Merge`). The operator of a history puts the records in front of
-  the value, and a record is sorted newest first: the numbers of a block are above those of every block before it.
-- **A revert reads.** Taking a block out checks that nothing goes below
-  zero, and deletes a balance that goes back to nothing. It reads the rows of the histories of the spans of the
-  block, one or two for each address, drops the entries at or after the `first` of the block, and writes the
-  rows whole (or deletes a row that is empty). It deletes the `number` row of the block.
+- **A balance** gets one record with the differences. A block that pays 5,000 satoshis to an address writes:
+  5,000 more confirmed, one more unspent output, one more transaction. All that a block does to an address is
+  summed into that record. Joining it with an older one is a sum (`Haskoin.Store.Database.Records`).
+- **A history** gets one record for each address and span that the block touches: the entries of the block,
+  sorted by number. The entries of one number are summed: a transaction that pays an address twice has one
+  entry. Joining a newer row with an older one puts the newer entries in front, since the numbers of a block
+  are above those of every block before it.
+- **A spender** is a fill of the slot of its output, which no other spend touches: there is nothing to read.
+  The slots of the outputs a block makes are empty until a later block spends them.
+- **The balances are worked out** when they are read, from the record in the files and the records of the steps
+  of the layer, and when a fold or a join writes the files anew. The same function does both.
 
-The cost: a reader pays a few microseconds for a key whose merge records are not compacted yet. The formats
-are in the Haddock of `Haskoin.Store.Database.Merge`.
+The cost: a reader pays a few microseconds for a key that the layer holds records of.
 
 ## What the indexes do not check
 
@@ -159,61 +128,52 @@ it that the transactions of a block are valid:
   a transaction of the block itself;
 - no output is spent twice.
 
-An import that checked that itself would read the database for every
-input, and blocks whose inputs mostly spend outputs of the same block would
-look in the database for outputs that are not there. So:
+An import that checked that itself would read the database for every input. So:
 
-- **No spender of the chain is read.** A spender is a put of a key of
-  its own.
-- **An output that the block makes is not read from the database.**
-- **Only a coinbase is looked up in the chain**, in case it is confirmed already (two coinbases of 2010 are
-  duplicates: the later one takes the place of the earlier). A transaction with an input cannot be confirmed
-  twice, since its input is spent.
+- **No spender of the chain is read.** A spender is a fill of a slot of its own.
+- **An output that the block makes is not looked for in the database.**
+- **A coinbase is not looked up in the chain.** Two coinbases of 2010 have the id of an earlier one. A step adds
+  them like any transaction, and a lookup of an id takes the highest number, as the bootstrap does. Those blocks
+  are deep under every bootstrap, so no import meets them.
 
 A block that breaks the assumption is promised one thing: it is written
-whole or not at all. It is still refused whenever the import cannot read
+whole or not at all. It is still refused whenever the import cannot find
 what it needs:
 
-- An input that does not exist, that the chain has spent, or that an
-  earlier transaction of the block spent, is not there to read. The
-  block is an orphan (`Orphan`). For the follower that means that the
-  store's coins are not the node's chain: it stops, and only a new
-  bootstrap mends them ([node.md](node.md), "What stops the store").
-- A transaction that spends one output twice stops the batch when it
-  comes to spend what it just spent. That look is in memory.
+- An input that does not exist, or that the chain or an earlier transaction of the block has spent, gives an
+  orphan (`Orphan`). For the follower that means that the store's coins are not the node's chain: it stops,
+  and only a new bootstrap mends them ([node.md](node.md), "What stops the store").
+- A block whose undo record the node's files do not hold is refused (`BlockNotInFiles`).
 
 ## What stays
 
 Everything that keeps the store's own data right:
 
-- **The unspent outputs that the block spends** are read. Their values,
-  scripts and positions make the balances and the address indexes.
+- **The coins that the block spends** are read, in the undo record. Their values, scripts and positions make the
+  balances and the address indexes.
 - **The order of the transactions**, as in stage 1.
-- **Reverts** check all that they did. A reverted block's transactions
-  leave the database. The move of the fleet tip that abandons the block
-  takes out of the pool what spends its outputs, and the keeper reads
-  its node's mempool again, where the node took them back
-  ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
-- **That the block builds on the best block.** This is about the store's
-  own chain, not about the block.
+- **Taking back** drops a block's step whole. The block's transactions leave the database, and so do the changes
+  to balances and histories. It reads no file, not the node's, so it works also when the node has forgotten the
+  block. The block is kept in memory, with the ids of its transactions, for the views of the fleet until the
+  store stops. The move of the fleet tip that abandons the block takes out of the pool what spends its outputs,
+  and the keeper reads its node's mempool again, where the node took them back
+  ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)). A block more than 100 blocks
+  deep cannot be taken back: the store builds its database again ([architecture.md](architecture.md#a-reorganisation)).
+- **That the block builds on the best block.** This is about the store's own chain, not about the block.
 
 ## The benchmark
 
-`haskoin-store-bench import` builds a database with a million unspent outputs at half a million addresses,
-closes it so RocksDB writes table files, and imports blocks into it as the store does. A block has 3,500
-transactions, 7,000 inputs and 7,000 outputs. Some blocks spend outputs spread over the set. Others are
-chains, where three inputs in four spend an output of the same block, as on mainnet. It prints the time of each
-stage. `haskoin-store-bench merge` measures the cost of reading a balance whose merge records are not
-compacted.
+`haskoin-store-bench import` (`bench/Import.hs`) imports blocks of 3,500 transactions, 7,000 inputs and 7,000
+outputs into a database that already holds a million unspent outputs at half a million addresses, and prints the
+time of each stage. Some blocks spend outputs spread over the set. Others are chains, where three inputs in four
+spend an output of the same block, as on mainnet. `haskoin-store-bench merge` (`bench/Merge.hs`) measures the
+cost of reading a balance that the layer holds records of.
 
 ## Implementation choices
 
-- **Hash tables.** `Haskoin.Store.Database.Table` hashes the bytes that the keys of a batch already hold,
-  instead of using a generic hash.
-- **Serialising the batch.** Each core serialises its share into a few large buffers.
 - **Threads bound to cores.** Each thread starts on a core of its own: work of a few milliseconds split over
   threads gains little if the threads must find a core.
+- **Reads on all cores.** The reads of stage 2 are split over the cores (`onAllCores`).
 
-The specs are `Haskoin.Store.LogicSpec`, `Haskoin.Store.Database.WriterSpec` and
-`Haskoin.Store.Database.MergeSpec` ([testing.md](testing.md)). `Haskoin.Store.Database.HistorySpec` checks the
-rows of the histories and the cut of a revert.
+The specs are `Haskoin.Store.LogicSpec`, `Haskoin.Store.Database.StepSpec` and `Haskoin.Store.Database.CombineSpec`
+([testing.md](testing.md)). `Haskoin.Store.Database.HistorySpec` checks the rows of the histories.

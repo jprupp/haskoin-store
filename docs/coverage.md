@@ -13,7 +13,7 @@ how to measure which lines the tests run. [testing.md](testing.md) says how to r
 - Most rules of the fleet are **sampled**, **checked** in small worlds or
   **tested**: against a real Redis and against real nodes.
 - A few things are held by **neither**, or by a type that no test
-  strains: the sums that the merge operators make in C, the sums of a
+  strains: the sums that the combine functions make, the sums of a
   page that the store reads from several places, and the bound of the
   queue between the link to the node and the mirror.
 - `scripts/coverage.sh` measures which lines the tests run.
@@ -27,7 +27,7 @@ how to measure which lines the tests run. [testing.md](testing.md) says how to r
 | **property** | A statement about public functions that QuickCheck tries on ten random cases at each run of the tests (the default of the suite, in `test/Main.hs`) unless the row says how many, "sampled" in the words of [README.md](README.md). Its edges are tried beside it as examples or as every small case. |
 | **by reading** | Nothing but a person reading the code says it. It is the weakest, and named so that it is not taken for more. |
 | **coverage** | The share of the expressions of a module that the tests run at least once. |
-| **a view** | A RocksDB snapshot of the database at one block ([one-fleet.md](one-fleet.md)). |
+| **a view** | The database at one block: the files of one manifest and the recent layer at that block, which never change ([one-fleet.md](one-fleet.md)). |
 | **doomed** | A view that was let go while a request read it: the last of its readers releases it. |
 | **wrap around** | What a number of fixed width does when it is given more than it holds: it keeps its low bits. 2^32 in 32 bits is 0. |
 
@@ -60,12 +60,12 @@ slow: a step of a release, not part of the gate before a push ([testing.md](test
 | A slow client of `/events` makes the server keep events without bound | tested | `EventsSpec` |
 | **The views of the database** | | |
 | The count of readers of a view goes below zero | type | `Database.Views.Readers`: the count is a `Natural`, made one less only under a match that it is above zero. |
-| A doomed view has no reader left to release it, so that its snapshot is kept for ever | type | `Readers`: a view is `Live` or `Doomed`, and a doomed view holds the number of its readers beyond the first. |
-| A snapshot is released while a request reads it | both | type: a snapshot comes back only from `letGo` of a view with no reader or `leave` of the last reader of a doomed one; property: `ReadersSpec`, random runs of takes, prunes, enters and leaves, and "one view". Tested with RocksDB (`ViewsSpec`). |
+| A doomed view has no reader left to release it, so that the files and layer it holds are kept for ever | type | `Readers`: a view is `Live` or `Doomed`, and a doomed view holds the number of its readers beyond the first. |
+| A held view is released while a request reads it | both | type: a held view comes back only from `letGo` of a view with no reader or `leave` of the last reader of a doomed one; property: `ReadersSpec`, random runs of takes, prunes, enters and leaves, and "one view". Tested with a real folder (`ViewsSpec`). |
 | `enter` counts other than one more, or `leave` other than one less | property | `ReadersSpec`, "one view", and the counts of each run compared with the requests that read |
-| A snapshot is released twice, or never | both | type: each function gives the views and what to release together, in one transaction; property: `ReadersSpec` |
+| A held view is released twice, or never | both | type: each function gives the views and what to release together, in one transaction; property: `ReadersSpec` |
 | A balance with the pool on top is below zero | by reading | every subtraction in `Query.Pooled.applySummary` and `tokenBalance` stops at zero |
-| A sum of the merge operators wraps around | neither | The operators are C (`cbits/`); they add modulo 2^64 on purpose, so that a difference is a sum. That the result is right is tested (`MergeSpec`). |
+| A sum of the combine functions wraps around | neither | The combines (`Haskoin.Store.Database.Records`) add modulo 2^64 on purpose, so that a difference is a sum. That the result is right is tested (`CombineSpec`). |
 | Paging that merges several sources returns too few items | tested | `CommonSpec`. `deOffset` adds the limit and the offset in 32 bits; with the defaults the sum stays far below 2^32. By reading only beyond that. |
 | **The mirror of the node's mempool** | | |
 | A list of the mirror is never emptied | by reading, tested | each list of `Mirror` ends with an event of its own ([mempool-mirror.md](mempool-mirror.md), "What it remembers"); `MirrorSpec`, "what the machine holds", and `MirrorNodeSpec`, nothing held once the store has the node's mempool |
@@ -122,5 +122,5 @@ least one test against the node that it concerns:
 - **The move of the tip** (`advance` of `Haskoin.Store.Fleet.Pool.Decide`)
   is held to the model of the fleet tip in `Haskoin.Store.Fleet.RedisSpec`
   by random steps against a Valkey: sampled only.
-- **Sums of fixed width** (`Word64` balances, the merge operators in C)
+- **Sums of fixed width** (`Word64` balances, the combine functions of `Haskoin.Store.Database.Records`)
   are not held free of wrapping around by any type.
