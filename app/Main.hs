@@ -48,7 +48,7 @@ import Haskoin.Store
     runWebSocket,
     withStore,
   )
-import Haskoin.Store.Check (checkDatabase, databasesOf)
+import Haskoin.Store.Check (checkFolders, databasesOf)
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Database.Version (folderRefusal)
@@ -618,7 +618,7 @@ main = handle startupError $ do
       Just n -> either (throwIO . StartupError . T.pack) (return . Just . (.name)) (networkReader n)
     found <- databasesOf c.dir name
     folders <- either (throwIO . StartupError . T.pack) return found
-    (output, sound) <- checkDatabase folders
+    (output, sound) <- checkFolders folders
     mapM_ putStrLn output
     if sound then exitSuccess else exitWith (ExitFailure 1)
   case (c.tlsCert, c.tlsKey) of
