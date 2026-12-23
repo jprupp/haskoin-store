@@ -193,7 +193,6 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Stats (FolderStats (..), StatsBlock (..), TableFile (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
@@ -2230,8 +2229,6 @@ clientTest env = do
     `shouldBe` [(True, True, True)]
   -- the mempool says how it stands in booleans
   [m.primed | Check {detail = MempoolDetail m} <- health.checks] `shouldSatisfy` ((== 1) . length)
-  -- the database has no check of its own
-  [d | Check {detail = DatabaseDetail d} <- health.checks] `shouldBe` []
   -- the state of the database, typed: the best block of the store, which
   -- is in memory, above the files, and the tables
   stats <- call dbStatsEndpoint GetDbStats

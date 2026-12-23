@@ -44,8 +44,6 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Network
-import Haskoin.Store.Api.Common (jsonAnswer)
-import Haskoin.Store.Api.Docs (OpDoc (..), documented, prose)
 import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (mainBlockTime)
@@ -53,7 +51,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.BlockIndex (readerFolder)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
-import Haskoin.Store.Database.Stats (FolderStats, folderStats, folderStatsJson)
+import Haskoin.Store.Database.Stats (folderStats)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
@@ -63,8 +61,7 @@ import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, 
 import Haskoin.Store.Web.Config (Coalesce, Feeds (..), WebConfig (..), coalesced, newCoalesce)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
-import Warpy.Endpoint (Endpoint (..), get)
-import Warpy.Request (segment)
+import Warpy.Endpoint (Endpoint (..))
 import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
 -- | Handler for @GET \/health@: health of the store. A report of the
@@ -115,23 +112,14 @@ newHealthKept = HealthKept <$> newCoalesce <*> newIORef Nothing
 
 -- | The endpoint of @\/health@ ('Haskoin.Store.Api.Health.getHealth') as the server answers
 -- it: with what the endpoint sends for a health, made already
--- ('handleHealth'). Its documentation is that of the endpoint, without the
--- check @database@, which clients know from the stores before 4.0.0 and
--- this store does not make.
+-- ('handleHealth').
 healthEndpoint :: Endpoint GetHealth Outgoing
 healthEndpoint = case Api.getHealth of
-  e@Endpoint {response = r, answerSamples = samples, description = about} ->
+  e@Endpoint {response = r, answerSamples = samples} ->
     e
       { response = r {send = id, receive = \_ _ _ -> Nothing, streaming = NotAStream},
-        answerSamples = map (r.send . unchecked) samples,
-        description = T.unlines . filter (not . T.isPrefixOf "| `database`") . T.lines <$> about
+        answerSamples = map r.send samples
       }
-  where
-    unchecked :: Health -> Health
-    unchecked h = h {checks = [c | c <- h.checks, not (ofDatabase c.detail)]}
-    ofDatabase = \case
-      DatabaseDetail _ -> True
-      _ -> False
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,
@@ -375,35 +363,13 @@ memberWellBy b = F.memberWell lag (maybe False (<= toInteger b.maxLag) lag)
   where
     lag = blocksLag b
 
--- | The endpoint of @\/dbstats@: the figures of the store's folder
--- ("Haskoin.Store.Database.Stats").
-dbStatsEndpoint :: Endpoint GetDbStats FolderStats
-dbStatsEndpoint =
-  documented
-    OpDoc
-      { summary = "Database Statistics",
-        description =
-          Just . prose $
-            [ "The state of the database of this server, for its operator and for",
-              "monitoring: the block that its files end at, the newer blocks that it",
-              "holds in memory, and the size of each file. Each number is an integer,",
-              "in bytes or a count. `text` says the main ones for people; programs",
-              "should read the numbers, as the wording may change.",
-              "",
-              "The call is cheap enough to poll: it reads the sizes of the files and",
-              "none of their contents."
-            ],
-        tags = ["Network"],
-        operationId = "getDbStats",
-        success = Just "The state of the database.",
-        notFound = Nothing,
-        errors = [],
-        answers = []
-      }
-    $ get "The statistics of the database" (GetDbStats <$ segment "dbstats") (jsonAnswer folderStatsJson)
+-- | The endpoint of @\/dbstats@ ('Haskoin.Store.Api.Health.getDbStats'): the
+-- figures of the store's folder ("Haskoin.Store.Database.Stats").
+dbStatsEndpoint :: Endpoint GetDbStats DbStats
+dbStatsEndpoint = Api.getDbStats
 
 -- | The statistics of the database.
-dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO FolderStats
+dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO DbStats
 dbStats db st _ = withMetrics st (.db) $ folderStats (readerFolder db)
 
 -- | What is wrong with a store whose health fails, for its log: the texts

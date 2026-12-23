@@ -378,7 +378,7 @@ has the Telegraf configuration, how to install the dashboard, and what each pane
 
 `/dbstats` answers the state of the database in JSON: how big its files are, which generation of the folder is
 current, and how many blocks are held in memory. Sizes are in bytes. The `text` is for people and may change
-between versions. This sample has made-up numbers and two of the files:
+between versions. A client reads it as `DbStats` of haskoin-client. This sample has made-up numbers and two of the files:
 
 ```json
 {

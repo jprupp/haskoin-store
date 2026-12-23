@@ -101,7 +101,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   steps held in memory; the fields about column families, memtables,
   compaction, the block cache and write stalls are gone from the answer. A
   client that read them must stop. The fields are in
-  [Monitoring](docs/monitoring.md#database-statistics).
+  [Monitoring](docs/monitoring.md#database-statistics). The answer is the
+  `DbStats` of haskoin-client, with the same JSON and schema.
 
 - **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
   addresses of no key in `addresses` come after the keys, sorted by their
