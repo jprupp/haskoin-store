@@ -896,13 +896,11 @@ data History
     -- entries, newest first; the rest is read only if the join goes below
     -- them
     Head !Word64 ![Entry]
-  | -- | nothing: the join reads the balance of each such member, all in
-    -- one read, and the history of one that has transactions, with one
-    -- seek at its newest row (a loose address)
+  | -- | nothing (a loose address): the join of several members reads the
+    -- balance of each such member, and the history of one that has
+    -- transactions, with one seek at its newest row; that of one address
+    -- reads its history alone
     NoHead
-  | -- | no head, but its number of transactions in the chain, read with
-    -- its balance by the caller: the join reads no balance for it
-    Tallied !Word64
   deriving (Eq, Show)
 
 -- | A member of a join: an address, where it comes from, what the pool
@@ -955,7 +953,7 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- groups at the cost of the entries alone. When every member
 -- is of one address and nothing is left out, each group is one entry, and
 -- the offset passes over whole rows of its history by their counts
--- ('Haskoin.Store.Database.Query.historySkipC').
+-- ('Haskoin.Store.Database.Query.historySkipC'); its balance is not read.
 --
 -- From a number, the head of a member counts only below it, and the
 -- history is read from the row of its span; from a place in the pool, the
@@ -976,11 +974,11 @@ joinSource ::
   [Part n] ->
   [More n] ->
   IO (ConduitT () (Group n) IO ())
-joinSource r start skip parts mores = do
-  counts <- countsOf HashMap.empty parts
-  return $ case (nub (map (.address) parts), mores) of
-    ([_], []) -> alone counts .| grouped
-    _ -> merged counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
+joinSource r start skip parts mores = case (nub (map (.address) parts), mores) of
+  ([_], []) -> return (alone .| grouped)
+  _ -> do
+    counts <- countsOf HashMap.empty parts
+    return (merged counts parts mores .| grouped .| (dropC skip >> awaitForever yield))
   where
     merged counts ps ms =
       mergeDescBounded
@@ -989,11 +987,11 @@ joinSource r start skip parts mores = do
         Nothing
         (concatMap (partStreams counts) ps <> map (moreStream counts) ms)
     -- one address: its postings in memory, then its history, each a group
-    alone counts = do
+    alone = do
       let ps = sortOn (Down . fst) (concatMap postings parts)
       yieldMany (drop skip ps)
       let left = skip - min skip (length ps)
-      sequence_ [s | p <- parts, (_, s) <- chainStream counts left p]
+      sequence_ [s | p <- parts, (_, s) <- chainStream (const True) left p]
     cap = case start of
       FromNumber s -> min s
       _ -> id
@@ -1008,7 +1006,8 @@ joinSource r start skip parts mores = do
     countsOf counts ps = do
       balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- ps]
       return (HashMap.union counts (HashMap.fromList [(b.address, b.txs) | b <- balances]))
-    partStreams counts p = poolStream p <> chainStream counts 0 p
+    partStreams counts p = poolStream p <> chainStream (used counts) 0 p
+    used counts p = maybe False (> 0) (HashMap.lookup p.address counts)
     postings p = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- p.posted, inStart q]
     poolStream p = case postings p of
       [] -> []
@@ -1022,14 +1021,10 @@ joinSource r start skip parts mores = do
     from = case start of
       FromNumber s -> Just s
       _ -> Nothing
-    -- the history of a member in the chain, after so many entries
-    chainStream counts k p = case p.history of
-      NoHead -> case HashMap.lookup p.address counts of
-        Just n | n > 0 -> [(Nothing, history p from k)]
-        _ -> []
-      Tallied n
-        | n > 0 -> [(Nothing, history p from k)]
-        | otherwise -> []
+    -- the history of a member in the chain, after so many entries, given
+    -- which of the members with no head to read
+    chainStream unread k p = case p.history of
+      NoHead -> [(Nothing, history p from k) | unread p]
       Head n es -> case es of
         [] | n > 0 -> error ("No head for the transactions of " <> show p.address)
         [] -> []

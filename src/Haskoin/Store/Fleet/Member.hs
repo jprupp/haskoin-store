@@ -1804,7 +1804,7 @@ data Wallet (n :: Net) = Wallet
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
     -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
-    -- for all its pages
+    -- for all its pages, and the loose addresses only with 'Haskoin.Store.XPub.Tree.Funded'
     coinParts :: ![CoinPart n],
     -- | the loose addresses that a key has, with their place: those below
     -- a cut, members of their key, not loose; and those past a cut that
@@ -2118,11 +2118,10 @@ walletRead m pin r pool p xs loose0 = do
       chainNewest =
         HashMap.fromList
           [(s.balance.address, e.number) | k <- keyReads, pg <- k.pages, s <- pg.slots, e <- take 1 s.entries]
-  looseBals <- Q.getBalances r loose
-  let looseParts =
-        [ Part {address = a, origin = Loose, posted = [], history = Tallied b.txs}
-        | (a, b) <- zip loose looseBals
-        ]
+  -- the join of transactions reads what it needs of the loose addresses by
+  -- itself; only the coins need their balances here
+  looseBals <- if p == T.Funded then Q.getBalances r loose else return []
+  let looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
       coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter

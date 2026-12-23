@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **Blocks asked for with `notx=true` read one id, not all.** The ids of
   all the transactions were read, and all but that of the coinbase left
   out of the answer.
+- **The transactions of one address are read without its balance.** The
+  balance was read first, to know whether the address was used, and then
+  its history from the same place of the table.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background
