@@ -90,10 +90,8 @@
 --
 -- So the peak is that of the scan and the join: at most
 -- @min M (1 GiB + P × 320 MiB)@. For Bitcoin, estimated at 1.4 billion
--- transactions, 3.5 billion outputs, all of them (@B@ = 440 MB; the disk
--- estimate of docs\/bootstrap.md counts other things, and was made apart),
--- and 2.5 billion
--- history rows, on 24 processors:
+-- transactions, 3.5 billion outputs (@B@ = 440 MB; the disk estimate of
+-- docs\/bootstrap.md is a higher one) and 2.5 billion history rows, on 24 processors:
 --
 -- +-----------------+-------------+-----------+--------+--------+
 -- | allowed         | scan, join  | addresses | sort   | coins  |

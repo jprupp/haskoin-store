@@ -376,7 +376,11 @@ const uint8_t *haskoin_store_map_file(const char *path, size_t size)
     }
     memory = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
-    return memory == MAP_FAILED ? NULL : memory;
+    if (memory == MAP_FAILED)
+        return NULL;
+    /* Reads at random places: no pages read around each. Only advice. */
+    (void)madvise(memory, size, MADV_RANDOM);
+    return memory;
 }
 
 void haskoin_store_unmap_file(const uint8_t *bytes, size_t size)

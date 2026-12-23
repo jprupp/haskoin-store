@@ -177,7 +177,7 @@ compares every record, which proves the records of the bootstrap against the ste
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary
-files are largest after the join: some 520 GB on Bitcoin, a rough estimate that was made apart from the 3.5 billion outputs of the memory plan in `Bootstrap.hs` (24 bytes for each of 3.7 billion spends,
+files are largest after the join: some 520 GB on Bitcoin, a rough estimate, higher than the one that the memory plan in `Bootstrap.hs` uses (24 bytes for each of 3.7 billion spends,
 40 for each of 1.3 billion transactions, 68 for each of 4.2 billion
 outputs with an address, 40 for each transaction in the facts of the
 blocks, 8 for each output in the flat file of the spenders). Each later
