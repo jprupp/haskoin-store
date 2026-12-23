@@ -60,7 +60,8 @@ The words that every page shares (store, fleet, the pool, the tip, turn, decisio
 - **fence**: The check, inside the step of each write of the keeper, that the tenure in Redis is still its own.
 - **turn step**, **look**, **move**: The one step of a turn that reports, takes or renews the keeping, and votes; the
   reads before it (no writes); the keeper's step that moves the tip.
-- **follower**: The thread of a store that imports its node's blocks into its database.
+- **follower**: The thread of a store that imports its node's blocks into its database. It is **in sync** when its
+  last walk ended at its node's best block.
 - **hold its requests**: A store that lacks the tip's block makes each request wait until its follower has imported
   it.
 - **unwell**: A store that fails the check `fleet` of `/health`: it is not close to the next block, or it is in
@@ -95,7 +96,11 @@ fleet counts it.
 **Fit for turns** is a different test, of the store's own blocks: it has heard its node's best block since it
 started, and its blocks are within the lag allowed of that block (`memberWell`;
 [concurrency.md](concurrency.md#the-members-own-state)). A store that is not fit takes no turn, so its lease runs
-out. Without this test, a store that started far behind its node could take the keeping of an empty Redis and set
+out. A second condition holds a store back once, after each start: its follower must first have been in sync with
+its node (`noteSynced` of `Haskoin.Store.Fleet.Member`, `turn` of `Haskoin.Store.Fleet`). Until then the store
+reports, votes and keeps nothing, and holds no lease. A store that starts again replays the blocks above what it
+kept, and may be far below what it last reported; a lone store that took the keeping during the replay would move
+the tip back to an old block. Without this test, a store that started far behind its node could take the keeping of an empty Redis and set
 the tip at its old best block, and the next move would go over more blocks than a move can (fifty, `farthest`).
 
 A store that lacks the tip's block **holds its requests** until its follower has imported the block, which is right

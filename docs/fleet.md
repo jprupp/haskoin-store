@@ -239,8 +239,7 @@ curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts
   | bash -s -- --networks btc --outside
 ```
 
-The store reads the node's files where they are: it never writes there, and keeps no copy. Its database records the
-folder at its first start, and a later start on another folder is refused.
+The store reads the node's files where they are: it never writes there, and keeps no copy.
 
 ### What a store of another machine sees
 

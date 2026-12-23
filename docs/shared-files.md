@@ -169,7 +169,7 @@ and the error of the system. So does a folder of Bitcoin without `xor.dat`
 or with a key of the wrong size ([block-files.md](block-files.md), "Opening
 the folder").
 
-The first start records the folder in the database (`BlockModeKey`): the node's blocks folder and block index,
+The first start records the folder in the manifest of the database (the tag `block-mode`): the node's blocks folder and block index,
 as absolute paths. A start that would read another folder is refused with exit code 1 (`ModeChanged`) and
 nothing changes, since every place in the database belongs to the first folder. Name the recorded folder with
 `--node-blocks` if it is still the node's; to read another, build a new database.
@@ -326,7 +326,7 @@ not give, the blocks ahead of the store, and the cursors and floors. So a block 
 whatever the blocks before it since the last flush (`Haskoin.Store.Node.WatchCostSpec`).
 
 **The files from the first not left for good.** The first walk reads every block and undo file from its first
-byte, starting at the first file that may not be left for good (`LeftForGoodKey` of the database). In its
+byte, starting at the first file that may not be left for good (the tag `left-for-good` of the manifest). In its
 first download a node stores blocks as they come, out of order, so a block can lie before its parent in the
 file. A store that bootstrapped starts from the first file of the last 1,025 blocks up to the end of its
 bootstrap, and the follower moves it up as the node flushes and leaves files for good (`recordLeftForGood` of
@@ -425,7 +425,7 @@ checksum of its undo record, with no walk. A durable place that fails that check
 | at its recorded block place, with an undo record that holds the same bytes as the recorded one (twins, "Which undo record") | writes its new places, and says nothing |
 | nowhere | stops following, until a walk finds the files right |
 
-The database holds only the places of a block and of its transactions (`BlockFileKey`, and the records of `txs.dat`, [block-files.md](block-files.md)), so a
+The database holds only the places of a block and of its transactions (the `blocks` and `txs` tables, [block-files.md](block-files.md)), so a
 block that moved needs only its places written again. Until a check passes with no restart of the node in the
 middle, no block is durable.
 
@@ -452,18 +452,13 @@ the Merkle root (`fetchBlock`).
 
 ### A block that the files lost
 
-A revert reads the block and its undo record in the node's files at the places the import recorded, with the
-same checks as any read: the header must hash to the block, and the undo record's checksum over the parent's
-hash must hold. The node keeps both records of every block it connected, on its best chain or off it, so a
-reorganisation of any depth reads them there. The store keeps no copy.
-
-The accepted cost is one sequence of events. A node killed before it flushed forgets its newest blocks, writes
-others over their places, and makes a chain without them. While the node is behind the store, the store waits
-and takes nothing back (`Behind` of `Haskoin.Store.Follow`): the node may be given the same blocks again. Once
-its best chain holds another block at the height of the store's tip, the store must take its block back, and
-the files no longer hold it. The revert changes nothing and fails (`BlockNotInFiles`), and the store stops for
-good (`Gone`), naming its block, the node's block at that height and why. Only a new database mends it: delete
-the store's database and start the store again, which bootstraps or follows from the genesis block.
+The store keeps no copy of a block's records, but it keeps the step of each of its 100 newest blocks in memory. A
+reorganisation takes a block back by dropping its step: it reads no file, so it does not matter that the node
+forgot the block, wrote others over its places, or reindexed ([architecture.md](architecture.md#a-reorganisation)).
+A node killed before it flushed may forget its newest blocks while the store has taken them in. While the node is
+behind the store, the store waits and takes nothing back (`Behind` of `Haskoin.Store.Follow`): the node may be
+given the same blocks again. A reorganisation deeper than 100 blocks needs steps that the store no longer holds,
+so the store builds its database again ([bootstrap.md](bootstrap.md)).
 
 ## What stops the store
 

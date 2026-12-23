@@ -109,7 +109,7 @@ A page lists the words of its own subject. These are the ones they share.
 | **keeper** | The one store of a fleet that writes the pool and moves the tip, and keeps the pool equal to its node's mempool ([keeper.md](keeper.md)). |
 | **the keeping** | The keeper's job. A store's hold on it, from when it takes it to when it gives it up or loses it, is its **tenure**, kept in Redis. |
 | **fleet** | The stores that share one Redis. A store alone is a fleet of one. |
-| **the chain** | The blocks of the node's best chain, in a store's own database (RocksDB), with the blocks themselves in the node's block files, which the store reads and never writes. Nothing else is in them. |
+| **the chain** | The blocks of the node's best chain, in a store's own database (a folder of flat files), with the blocks themselves in the node's block files, which the store reads and never writes. Nothing else is in them. |
 | **mempool** | The transactions that no block has confirmed yet. Each node has one. |
 | **the pool** | The mempool of a fleet: one, in Redis, shared by its stores. |
 | **the tip** | The block that requests are answered from: the keeper's newest block. It is kept in Redis, so every store of a fleet answers from the same block. It is also called the fleet tip. |

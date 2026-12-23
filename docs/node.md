@@ -110,7 +110,8 @@ Each step is decided from fresh answers of the node (`next` of `Haskoin.Store.Fo
 
 1. The node does not have the tip on its best chain (`getblockheader` says `confirmations` -1, or does not
    know the block): ask for the block of the node's best chain at the tip's height (`getblockhash`).
-   - Another block is there: take the tip back, at any depth.
+   - Another block is there: take the tip back, to a depth of a hundred blocks at most (see "A reorganisation too
+     deep" below).
    - No block is there, and the node has the tip off its best chain (it shortened its chain, as with
      `invalidateblock`): take the tip back.
    - No block is there, and the node does not have the tip: the node is behind. Take nothing back and wait for
@@ -121,14 +122,13 @@ Each step is decided from fresh answers of the node (`next` of `Haskoin.Store.Fo
    store asks the node for no block.
 
 The rule: the store takes a block back only when the node says its best chain does not hold it, never because
-the node is behind. It takes back one block at a time, from the node's files alone, and decides again after
+the node is behind. It takes back one block at a time, reading no file of the node, and decides again after
 each. Reorganisations are rare, so the import of a block on the tip, the path that must be fast, pays nothing
 for them.
 
 Each block is checked before it is imported: its bytes must hash to the block asked for, it must have the
 transactions of its Merkle root, and it must build on the tip. A block that does not build on the tip means the
-node moved: the store asks again. The store records the places of the block and its undo record in the batch of
-the import and copies nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store
+node moved: the store asks again. The store records the places of the block and its undo record when it imports the block and copies nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store
 updates its watch of the node's files before each walk, and checks the places of its chain at its first walk,
 after each new session of the link and after the node restarted ([shared-files.md](shared-files.md)).
 
@@ -203,8 +203,8 @@ A gap in the ZeroMQ messages leaves `zmq` true: the mirror reads the node's memp
 for its best block again. While the repair lasts, `dirty` of the check `mempool` shows it for the pool (it
 fails nothing), and the check `blocks` for the chain.
 
-The `ok` of the whole answer is true when no check fails: the node's, the blocks (the database keeps up with
-the node's headers and the best block is recent) and the database (it takes writes), as `Health` of
+The `ok` of the whole answer is true when no check fails: the node's, and the blocks (the database keeps up with
+the node's headers and the best block is recent), as `Health` of
 `Haskoin.Store.Data` has it. Each request of `/health` asks the link to look at the node (a call of
 `getblockchaininfo`) and is answered at once from what the store knows. A node that hangs is reported
 disconnected once the first such call has run out of its 30 seconds.
@@ -229,7 +229,6 @@ lasts meanwhile, and `/health` says why.
 | Cause | Kind | What ends it |
 | --- | --- | --- |
 | The node is behind the store: it does not have the store's tip, and its best chain is shorter, as after a crash before it flushed its files (`Behind`, naming both heights) | `Walked` | The node's next best block, a change of its files, or a new session of the link |
-| A block that the store must take back is no longer in the node's files: the node forgot it in a crash, wrote other blocks over its place, and its best chain holds another block at that height (`Gone`, naming both blocks; [shared-files.md](shared-files.md), "A block that the files lost") | `Lasting` | Nothing: the store keeps no copy of a block, and only a new database mends it |
 | The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | A change of the node's files or of its best block, or a new session of the link |
 | The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record of the block is there, or a block of the store's chain that the node has is not in them | `Walked` | A change of the node's files, the node's next best block, or a new session of the link. The check of the store's chain (`checkChain` of the follower) is then made again until it passes |
 | The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | The node's next best block, or a new session of the link (a change of the rights on a folder shows nowhere else) |
@@ -237,10 +236,19 @@ lasts meanwhile, and `/health` says why.
 | The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, `followerRefuse`) | `Unfollowable` | The next session of the link that finds the node right (`followerAccept`); the follower does not walk until then. A request of `/health` makes the link look at the node again |
 | An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends | `Lasting` | Nothing: only a new bootstrap mends the coins |
 
-A stop of kind `Walked` is cleared by the walk that follows the node again. Only the first two rows come from a
-crash or a reorganisation of the node: the others are faults of the node, of its files or of the store's own
-coins. A walk that fails for another reason (a call the node did not answer, a node going down) is no stop: the
+A stop of kind `Walked` is cleared by the walk that follows the node again. Only the first row comes from a
+crash of the node: the others are faults of the node, of its files or of the store's own coins. A walk that fails for another reason (a call the node did not answer, a node going down) is no stop: the
 follower logs a warning and walks again at the next event.
+
+### A reorganisation too deep
+
+The store takes back its newest blocks from memory, and keeps a hundred of them. A reorganisation whose fork is more
+than a hundred blocks below the highest block that the store has been at since it started is not a stop of the
+follower: the walk ends refused (`TooDeep`), the follower writes a marker of its own (`rebuild`), and the store stops
+as at any stop, leaving its fleet and giving up the keeping if it had it. The program exits with status 75, and
+whatever runs the store starts it again. The next start deletes the database and builds it again from the node's
+files ([bootstrap.md](bootstrap.md)); `/health` answers 503 with the check `preparation` meanwhile. Blocks that
+the store takes back within a hundred need nothing from the node's files.
 
 ## The mempool
 

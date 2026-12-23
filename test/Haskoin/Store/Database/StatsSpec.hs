@@ -6,6 +6,8 @@ import Control.Monad (foldM, forM_)
 import Data.Aeson qualified as A
 import Data.List (sort)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
+import Data.Text.IO qualified as T
 import Haskoin (Net (BtcRegTest), btcRegTest, headerHash)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Database.Folder (Folder (..), FolderOptions (..), withFolder)
@@ -51,6 +53,16 @@ spec = describe "The statistics of the database" $ do
       [f.records | f <- s.files, f.kind == RunTable] `shouldSatisfy` all (== Nothing)
       fileBytes s `shouldBe` sum (map (.bytes) s.files) + directoryBytes s
       roundTrip s
+  it "have a sample in docs/monitoring.md that a client reads" $ do
+    page <- T.readFile "docs/monitoring.md"
+    let (_, section) = T.breakOn "## Database statistics" page
+        (_, fenced) = T.breakOn "```json\n" section
+        sample = T.encodeUtf8 (fst (T.breakOn "```" (T.drop (T.length "```json\n") fenced)))
+    s <- either fail return (A.eitherDecodeStrict sample) :: IO FolderStats
+    map (.table) s.files `shouldBe` ["blocks", "coins"]
+    -- its text and its sums are what the store writes for its numbers
+    A.eitherDecodeStrict sample `shouldBe` Right (A.toJSON s)
+    roundTrip s
   where
     withStats action =
       withSystemTempDirectory "haskoin-store-stats-" $ \tmp -> do

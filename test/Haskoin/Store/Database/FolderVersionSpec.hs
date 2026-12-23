@@ -19,7 +19,7 @@ import System.FilePath ((</>))
 import Test.Hspec
 
 spec :: Spec
-spec = describe "Haskoin.Store.Database.Version" $ do
+spec = describe "the version of the folder" $ do
   describe "versionStep" $ do
     it "keeps no database, one with no version yet and one of the current version, setting or not" $
       forM_ [False, True] $ \replaceOld -> do

@@ -13,8 +13,8 @@ does. The cost: each token balance is written twice, and every store of a fleet 
 
 ## Words used here
 
-The shared words (store, fleet, the chain, the pool) are in [README.md](README.md). Merge records and merge
-operators are in [block-import.md](block-import.md).
+The shared words (store, fleet, the chain, the pool) are in [README.md](README.md). How a block writes a change without reading the
+record ("combine") is in [block-import.md](block-import.md).
 
 | Word | What it means here |
 | --- | --- |
@@ -29,7 +29,7 @@ operators are in [block-import.md](block-import.md).
 | **amount received** | Every fungible token of the category that ever came to the address, counted again each time it comes back. Exact up to 2^64 − 1, then a lower bound ([The amount received](#the-amount-received)). |
 | **holder** | An address that holds some of a category now: fungible tokens or a non-fungible token, confirmed or unconfirmed ([Who is a holder](#who-is-a-holder)). |
 | **past holder** | An address that held a category once and holds none of it now. The store keeps its token balance. |
-| **column family** | A table of its own inside RocksDB. |
+| **table** | One of the sets of records of the database; the tokens are in the table `tokens` ([Database](#database)). |
 | **free**, **spent** | The two ways in which the pool counts an output that holds tokens ([The shared mempool](#the-shared-mempool)). |
 
 ## What changes
@@ -115,14 +115,18 @@ follow it.
 
 ## Database
 
-Four column families hold the tokens:
+The table `tokens` holds the tokens, and only a store of Bitcoin Cash has it. It is a sorted run of keys of 66
+bytes: a kind byte, then 65 bytes. The kind says what the record is:
 
-| Column family | Key | Value |
+| Kind | Key after the kind byte | Value |
 | --- | --- | --- |
-| `tok-bal` | address, category | token balance, with a merge operator of its own ([below](#the-amount-received)) |
-| `holder` | category, address | the same token balance, written with the same merge records; kept, as the one of `tok-bal`, when it falls to nothing |
-| `cat-tx` | category, block position, transaction | nothing; `addr-tx` has no transaction id |
-| `cat-out` | category, block position, outpoint | the output, as `addr-out` |
+| `0x13`, token balance | address (12-byte key), zeros | token balance, joined by its own combine ([below](#the-amount-received)) |
+| `0x14`, holder | category, address bytes themselves | the same token balance, written with the same changes; kept, as the one of kind `0x13`, when it falls to nothing |
+| `0x15`, category transaction | category, number of the transaction (inverted, so newest first) | a marker; `addresses` has no transaction id |
+| `0x16`, category output | category, number of the transaction (inverted), output index | the output, as in `coins` |
+
+The address bytes are in the key of a holder, not their 12-byte key, because the endpoint lists the holders in the
+order of those bytes ([architecture.md](architecture.md#addresses)).
 
 **Each token balance is written twice.** The holders of a category are read through the second key, category then
 address. Writing a balance twice costs little next to scanning every address for a category. The balances of past
@@ -144,19 +148,19 @@ wrapping around to a small number:
    is exact again. After it, the figure ends below the true sum, still a lower bound, and never fails the store.
 
 The number keeps its 64 bits in the database and the API. Every sum of it stops at the ceiling (`addReceived` of
-`Haskoin.Store.Database.Types`): the import of a block, the bootstrap, the pool, and the answer with the pool on
-top. The result does not depend on the order of the merges, because:
+`Haskoin.Store.Database.Records`): the import of a block, the bootstrap, the pool, and the answer with the pool on
+top. The result does not depend on the order of the joins, because:
 
-1. The merge records of the token balances have the format of those of `balance`, and their own merge operator in
-   C (`tokenOperator` of `Haskoin.Store.Database.Merge`), which adds as the one of `balance` does but for the
+1. The records of the token balances have the format of those of a balance, and their own combine
+   (`combineTokens` of `Haskoin.Store.Database.Records`), which adds as the one of a balance does but for the
    amount received.
-2. RocksDB may add merge records in any grouping and order.
-3. No record takes from the amount received: a revert reads the value and writes it whole. So every number added
-   is zero or more.
+2. The database may join records in any grouping, in a fold, a join or a read.
+3. No record takes from the amount received: taking a block back drops its step and writes nothing. So every
+   number added is zero or more.
 4. A sum that stops at a ceiling, of numbers that are zero or more, is the same in any grouping and order: the
    smaller of the true sum and the ceiling.
 
-`Haskoin.Store.Database.MergeSpec` checks it at the ceiling and in every order of writes; `LogicSpec` and
+`Haskoin.Store.Database.CombineSpec` checks it at the ceiling and in every order of writes; `LogicSpec` and
 `Bootstrap.EqualSpec` check the whole supply received three times ([coverage.md](coverage.md)).
 
 ## The shared mempool

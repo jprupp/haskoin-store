@@ -6,7 +6,7 @@ page in step with the code.
 
 ## In short
 
-A store is a few dozen threads, a RocksDB database that one of them writes, and a Redis that every store of a
+A store is a few dozen threads, a database (a folder of flat files and a layer of recent blocks in memory) that one of them writes, and a Redis that every store of a
 fleet (the stores that share one Redis) shares. In Redis are the tip, the block that every store answers from,
 and the pool, the transactions not yet in a block. One store at a time, the keeper, writes the pool and moves
 the tip.
@@ -112,8 +112,8 @@ So the record adds no shared state and no rule beyond the link's below.
 ## The follower
 
 One thread, the follower's, walks the node's chain each time that it is woken
-([node.md](node.md#what-makes-the-store-ask-the-node)). It alone writes the database, through the importer
-(`Haskoin.Store.BlockStore.Import`).
+([node.md](node.md#what-makes-the-store-ask-the-node)). It alone puts blocks on the database, through the importer
+(`Haskoin.Store.BlockStore.Import`). A thread of the folder, the settler, folds the oldest steps into the files and joins them when the folder says that one is due.
 
 | State | Who writes it | Rule |
 | --- | --- | --- |
@@ -155,14 +155,16 @@ The block files are the node's; nothing in the store writes them.
 
 | State | Machine | Rule |
 | --- | --- | --- |
-| the chain in the database, with the places of each block in the node's files | the importer, one RocksDB batch per block | single owner: the follower's thread |
+| the recent layer of the database, with the places of each block in the node's files | the importer, one step for each block | single owner: the follower's thread |
+| the files of the database and their manifest | the settler thread, at each fold or join (`maintain`) | single owner: the settler. It is woken by each push, and a new manifest is one rename |
 | the open files of the reader of the node's files | `Haskoin.Store.BlockFiles`, one `IORef` | one `atomicModifyIORef'` per change |
 
 Any thread may open a block file. Two threads that open one at once keep one open file between them, and the
 other is closed.
 
-A reader of the database never sees half a block: a batch is one write, and the web server reads through a
-snapshot that the follower's thread takes right after the write (`noteBest`).
+A reader of the database never sees half a block: a step is one push on the layer, and the web server reads through
+a view that the follower's thread takes right after the push (`noteBest`). A view holds the files of one manifest
+and one value of the layer, both immutable, so a fold or a later block changes nothing it reads.
 
 A reader of the block files takes no lock. It reads at a place that the database gave it, and the node may
 write other bytes there after a crash, so a block leaves the reader only if its header has the hash asked for
@@ -421,7 +423,7 @@ The web server answers each request in a thread of its own. What those threads s
    sync. After the check it waits for any of these to differ, or for the
    moment at which the best block's age passes its limit (`ageDeadline`; [block-gaps.md](block-gaps.md)). A
    change during a check runs it again; nothing else wakes it. `/health` itself works out its answer when asked,
-   from the store's own best block in RocksDB and everything else that it reads, in memory, in one STM
+   from the store's own best block in the view and everything else that it reads, in memory, in one STM
    transaction (`gatherHealth`).
 2. The reader of the fleet's events writes it, at the time Redis gave the event. `/health` reads it for `age`
    of its check `mempool`.
