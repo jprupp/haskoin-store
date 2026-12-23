@@ -88,6 +88,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **The transactions of one address are read without its balance.** The
   balance was read first, to know whether the address was used, and then
   its history from the same place of the table.
+- **Lists of several addresses take less work**: the text of an address is
+  made at most twice on a page, addresses that the mempool does not hold are
+  answered without asking Redis, and blocks are read without their
+  transaction ids where the answer does not need them. The answer of
+  `/block/best` is encoded once for each new block.
+- **The web server spreads its connections over the cores**, and a long
+  request runs on a thread of its own, so it does not hold up the short ones.
+  The store ends in time also when a client stops reading over TLS. The
+  compression and the `HEAD` answers are our own: no `wai-extra`.
+- **`/health` waits at most 2 seconds for Redis**, then says that it did not
+  answer.
+- **Less memory, and a shorter start.** The heap grows in smaller steps
+  (`-A8m`, not `-A64m`) and gives memory back sooner (`-Fd1`). What the
+  start read is collected once, before the first request. Two small files,
+  `checked` and `layer`, save a restart the work of checking the node's
+  files and reading the newest blocks again.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background
