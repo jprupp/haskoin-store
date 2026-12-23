@@ -59,6 +59,7 @@ module Haskoin.Store.Bootstrap.Tokens
     noTokens,
     joinTokens,
     txTokens,
+    blockSpends,
     chainTokens,
 
     -- * Into the database
@@ -70,6 +71,7 @@ module Haskoin.Store.Bootstrap.Tokens
 where
 
 import Control.Exception (throwIO)
+import Control.Monad (forM)
 import Data.ByteString (ByteString)
 import Data.Bytewise (decode)
 import Data.Map.Strict (Map)
@@ -100,6 +102,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
+import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), scriptTokens)
 import Haskoin.Store.Database.Records
@@ -124,6 +127,7 @@ import Haskoin.Store.Database.Types
   )
 import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.Prepared (prevOuts)
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 
@@ -187,28 +191,42 @@ txTokens net unspent block tx spent acc
 tokensIn :: TokenData -> TokBalVal
 tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
--- | The tokens of the transactions of a block, given its undo data (the
--- outputs that each transaction but the coinbase spends) and whether an
--- output of the block is unspent, by its position among the outputs of
--- the block.
+-- | The outputs that each transaction of a block spends, in its order,
+-- from its undo record: none for the coinbase. 'Left' when they are not
+-- all there, which the import refuses too
+-- ('Haskoin.Store.Prepared.BlockNotInFiles'): no undo record for a block
+-- that spends, a record that does not decode, or one with more or fewer
+-- transactions or coins than the block spends.
+blockSpends :: Network n -> Block n -> Maybe ByteString -> Either String [[Utxo]]
+blockSpends net block = \case
+  Nothing
+    | all (null . prevOuts) block.txs -> Right (map (const []) block.txs)
+    | otherwise -> Left "the block spends outputs, and has no undo record"
+  Just bytes -> do
+    lists <- either (Left . show) Right (decodeUndo net bytes)
+    if map length ([] : lists) == map (length . prevOuts) block.txs
+      then Right ([] : lists)
+      else Left "its undo record does not have the outputs that the block spends"
+
+-- | The tokens of the transactions of a block, each with the outputs that
+-- it spends ('blockSpends'), and whether an output of the block is
+-- unspent, by its position among the outputs of the block.
 blockTokens ::
-  (KnownNetwork n) => Network n -> BlockHeight -> Block n -> [[Utxo]] -> (Word64 -> Bool) -> Tokens n -> Tokens n
-blockTokens net height block undo unspent start = go start 0 (zip [0 ..] block.txs) ([] : undo)
+  (KnownNetwork n) => Network n -> BlockHeight -> [(Tx n, [Utxo])] -> (Word64 -> Bool) -> Tokens n -> Tokens n
+blockTokens net height txs unspent start = go start 0 (zip [0 ..] txs)
   where
-    go acc _ [] _ = acc
-    go acc first ((position, tx) : rest) spends =
-      let (these, later) = case spends of
-            s : more -> (s, more)
-            [] -> ([], [])
-          ref = BlockRef {height, position}
-          acc' = txTokens net (\i -> unspent (first + i)) ref tx (map (.output) these) acc
-       in acc' `seq` go acc' (first + fromIntegral (length tx.outputs)) rest later
+    go acc _ [] = acc
+    go acc first ((position, (tx, spends)) : rest) =
+      let ref = BlockRef {height, position}
+          acc' = txTokens net (\i -> unspent (first + i)) ref tx (map (.output) spends) acc
+       in acc' `seq` go acc' (first + fromIntegral (length tx.outputs)) rest
 
 -- | The tokens of the chain up to the end height of the table of blocks,
 -- read from the block and undo files, so many blocks at once: see the
 -- head of the module. Takes the bits of the unspent outputs that the join
 -- left. Nothing is read on a network without tokens. Throws an
--- 'IOError' for a block or an undo record that cannot be read.
+-- 'IOError' for a block or an undo record that cannot be read, or an undo
+-- record that is missing or short ('blockSpends').
 chainTokens :: (KnownNetwork n) => Int -> BlockReader n -> Blocks -> BlockHeight -> ByteString -> IO (Tokens n)
 chainTokens atOnce folder blocks end bits
   | folder.network.chain /= BitcoinCash || first == 0 || first > end = pure noTokens
@@ -228,15 +246,11 @@ chainTokens atOnce folder blocks end bits
       Just entry -> do
         raw <- readBlockBytes folder entry.block >>= maybe (failed height "the block is not whole in its file") pure
         block <- either (failed height) pure (decode raw)
-        undo <- case entry.undo of
-          Nothing -> pure []
-          Just place -> do
-            record <- readUndoData folder place block.header.prev
-            either (failed height) pure $ do
-              bytes <- record
-              either (Left . show) Right (decodeUndo folder.network bytes)
+        undo <- forM entry.undo $ \place ->
+          readUndoData folder place block.header.prev >>= either (failed height) pure
+        spends <- either (failed height) pure (blockSpends folder.network block undo)
         let unspent i = isUnspent bits (entry.firstOutput + i)
-        pure $! blockTokens folder.network height block undo unspent acc
+        pure $! blockTokens folder.network height (zip block.txs spends) unspent acc
     failed :: BlockHeight -> String -> IO a
     failed height why = throwIO (userError ("the tokens of block " <> show height <> ": " <> why))
 
@@ -269,8 +283,8 @@ firstTokenHeight net = case net.name of
 -- each address, by its key and by its bytes ('TokBalOf', 'HolderOf'),
 -- the transactions of each category ('CatTxOf') and its unspent outputs
 -- ('CatOutOf'), the transactions by tx number. Takes the keyed hash of the
--- folder's seed and the number of the first transaction of each height.
--- 'Left' for a place outside the chain.
+-- folder's seed, and the number of the first transaction of each height,
+-- then the count of the chain. 'Left' for a place outside the chain.
 tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> VS.Vector Word64 -> Tokens n -> Either String [(ByteString, ByteString)]
 tokenRecords keyed firsts tokens = do
   txs <- sequence [(\n -> (tokensKey (CatTxOf c n), catTxMarker)) <$> numberOf ref.block | (c, ref) <- Set.toList tokens.txs]
@@ -283,7 +297,5 @@ tokenRecords keyed firsts tokens = do
   pure (Map.toList (Map.fromList (txs <> outs <> balances)))
   where
     numberOf = \case
-      BlockRef {height, position} -> case firsts VS.!? fromIntegral height of
-        Just first -> Right (fromIntegral (first + fromIntegral position))
-        Nothing -> Left ("a token place at height " <> show height <> ", outside the chain")
+      BlockRef {height, position} -> placeNumber firsts height position
       _ -> Left "a token place in the mempool"

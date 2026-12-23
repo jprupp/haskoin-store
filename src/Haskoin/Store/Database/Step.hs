@@ -62,7 +62,6 @@ module Haskoin.Store.Database.Step
   )
 where
 
-import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -71,6 +70,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (isJust)
 import Data.Set qualified as S
+import Data.Vector.Unboxed qualified as U
 import Data.Word (Word32, Word64)
 import Haskoin
   ( Address,
@@ -122,6 +122,7 @@ import Haskoin.Store.Database.Records
     rowKey,
     spanOf,
     tokensKey,
+    txNumber32,
     txidKey,
   )
 import Haskoin.Store.Database.Schema
@@ -204,15 +205,22 @@ blockStep inp pb node = do
       firstOuts = scanl (+) 0 outCounts
       outputCount = sum outCounts
       numbers = [txNumber (inp.first + fromIntegral i) | i <- [0 .. count - 1]]
+      -- by position in the block, for the outputs that the block spends itself
+      outCountV = U.fromList outCounts
+      firstOutV = U.fromList firstOuts
+      numberV = U.fromList numbers
       ours = M.fromList [(p.txid, i) | (i, p) <- zip [0 :: Int ..] txs]
       local o = do
         i <- M.lookup o.hash ours
-        if fromIntegral o.index < outCounts !! i
+        outs <- outCountV U.!? i
+        firstOut <- firstOutV U.!? i
+        number <- numberV U.!? i
+        if fromIntegral o.index < outs
           then
             Just
               Source
-                { number = numbers !! i,
-                  output = inp.firstOutput + fromIntegral (firstOuts !! i) + fromIntegral o.index
+                { number,
+                  output = inp.firstOutput + fromIntegral firstOut + fromIntegral o.index
                 }
           else Nothing
       locate o = maybe (inp.source o) Just (local o)
@@ -293,11 +301,12 @@ undoCoins net txs = \case
       | length lists + 1 == length txs -> Right ([] : lists)
     _ -> Left BlockNotInFiles
 
--- | A tx number in the 4 bytes that the tables keep: an error past 2^32 -
--- 1, which no chain will reach for a long time.
+-- | A tx number in the 4 bytes that the tables keep: an error past
+-- 2^32 - 2 (the largest that fits), which no chain will reach for a long
+-- time.
 txNumber :: Word64 -> Word32
 txNumber n
-  | n `shiftR` 32 /= 0 = error ("tx number " <> show n <> " does not fit in 4 bytes")
+  | Left why <- txNumber32 n = error why
   | otherwise = fromIntegral n
 
 -- | The fee of a transaction: what it spends less what it pays, 0 if it

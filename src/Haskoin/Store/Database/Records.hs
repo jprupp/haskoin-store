@@ -97,6 +97,7 @@ module Haskoin.Store.Database.Records
     txidKey,
     txidKeyOfIndex,
     decodeTxId,
+    txNumber32,
     encodeTxNumber,
     decodeTxNumber,
     encodeSpender,
@@ -500,6 +501,13 @@ decodeTxId :: ByteString -> Either String TxHash
 decodeTxId bytes
   | BS.length bytes /= 32 = Left ("a txid of " <> show (BS.length bytes) <> " bytes")
   | otherwise = decode bytes
+
+-- | A tx number in the 4 bytes that the tables keep. 'Left' above 2^32 -
+-- 2: 2^32 - 1 in the slot of an output says that nothing spends it.
+txNumber32 :: Word64 -> Either String Word32
+txNumber32 n
+  | n > 0xfffffffe = Left ("the tx number " <> show n <> " does not fit in the 4 bytes of the tables")
+  | otherwise = Right (fromIntegral n)
 
 -- | The payload of the index @txids@: a tx number in 4 bytes, most
 -- significant first.

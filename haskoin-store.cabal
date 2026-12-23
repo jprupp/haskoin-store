@@ -85,7 +85,9 @@ library
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Blocks
       Haskoin.Store.Bootstrap.Coins
+      Haskoin.Store.Bootstrap.KeyBuckets
       Haskoin.Store.Bootstrap.Node
+      Haskoin.Store.Bootstrap.Numbers
       Haskoin.Store.Bootstrap.Rows
       Haskoin.Store.Bootstrap.Survey
       Haskoin.Store.Bootstrap.Table
@@ -426,6 +428,9 @@ test-suite spec
       Haskoin.Store.BlockReadSpec
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.EqualSpec
+      Haskoin.Store.Bootstrap.KeyBucketsSpec
+      Haskoin.Store.Bootstrap.MemorySpec
+      Haskoin.Store.Bootstrap.RowsSpec
       Haskoin.Store.Bootstrap.TableSpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CommandLineSpec

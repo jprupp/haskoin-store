@@ -78,6 +78,7 @@ module Haskoin.Store.Bootstrap.Coins
     addrOutRowBytes,
     bucketsFor,
     loadAtOnce,
+    extractAtOnce,
     extractCoins,
 
     -- * The table files
@@ -85,9 +86,11 @@ module Haskoin.Store.Bootstrap.Coins
 
     -- * Into a sediment folder
     coinRecordsOf,
+    coinTaskBytes,
 
     -- * Records
     CoinRecord (..),
+    CoinsError (..),
     decodeCoins,
     bucketOf,
     isCoin,
@@ -130,8 +133,10 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
+import Haskoin.Store.Bootstrap.KeyBuckets (KeyBuckets, withKeyWriter)
+import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.Bootstrap.Table (TableOptions, tablePut, withTable)
+import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, tablePut, withTable)
 import Haskoin.Store.Database.Records (addressKey, encodeCoin)
 import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.NodeFiles (Place (..))
@@ -148,7 +153,7 @@ import Haskoin.Store.Settled.Kernel.Coins
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords (addressKinds, addressRoute, compactAddress)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeFile, removePathForcibly)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
@@ -250,6 +255,20 @@ bucketsFor unspent = max 1 (min 4096 (unspent `div` 400000 + 1))
 -- that as values. 512 MiB each.
 loadAtOnce :: Int -> Int -> Int
 loadAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
+
+-- | How many block files 'extractCoins' works on at once in this many
+-- bytes, less the bits of the unspent outputs, on this many cores: 192
+-- MiB for each. That is a block file of 128 MiB, a fourth of one read
+-- ahead (@loadedAhead@), and 32 MiB for the coins found in it.
+extractAtOnce ::
+  -- | the cores
+  Int ->
+  -- | the memory, in bytes
+  Int ->
+  -- | the bytes of the bits of the unspent outputs
+  Int ->
+  Int
+extractAtOnce cores memory bits = max 1 (min cores ((memory - bits) `div` (192 * 1024 * 1024)))
 
 -- | The folder of the bucket files, under the folder of the temporary
 -- files.
@@ -376,6 +395,9 @@ data Extracted = Extracted
 extractCoins ::
   -- | tasks at once
   Int ->
+  -- | the loads of block files in memory at once at most, those being
+  -- worked on included (see @loadedAhead@): the plan of the build sets it
+  Int ->
   -- | the block files, which are those of the places of the table
   BlockReader n ->
   Blocks ->
@@ -389,7 +411,7 @@ extractCoins ::
   Int ->
   (Int -> Int -> IO ()) ->
   IO Extracted
-extractCoins atOnce node blocks txsPath bits build buckets report = do
+extractCoins atOnce ahead node blocks txsPath bits build buckets report = do
   removePathForcibly (coinsFolder build)
   createDirectoryIfMissing True (coinsFolder build)
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
@@ -407,7 +429,7 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
       load arena (file, _) =
         readStartWith unmaskPiece arena (node.path </> fileName BlockFile file) maxBound
       unmaskPiece piece offset size = when masked (unmaskInPlace node.key offset piece size)
-  parts <- loadedAhead atOnce load byFile $ \(_, inFile) bytes -> do
+  parts <- loadedAhead atOnce ahead load byFile $ \(_, inFile) bytes -> do
     !part <- fileCoins node txsPath bits build buckets locks inFile bytes
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count (length byFile)
@@ -440,15 +462,15 @@ data Part = Part
 --
 -- The loads run on threads of their own, as many as the tasks, ahead of
 -- the tasks: a task never waits for the drive while a core is free, and
--- a read never holds a task. At most twice as many loads as tasks are in
--- memory at once, those being worked on included. The bytes are memory of
+-- a read never holds a task. At most @ahead@ loads are in memory at once,
+-- those being worked on included. The bytes are memory of
 -- an arena, freed when their task ends, however it ends: a task must
 -- keep no slice of them, so it evaluates what it gives.
-loadedAhead :: Int -> (Arena -> a -> IO (Ptr Word8, Int)) -> [a] -> (a -> ByteString -> IO b) -> IO [b]
-loadedAhead atOnce load items task = withArena $ \arena -> do
+loadedAhead :: Int -> Int -> (Arena -> a -> IO (Ptr Word8, Int)) -> [a] -> (a -> ByteString -> IO b) -> IO [b]
+loadedAhead atOnce ahead load items task = withArena $ \arena -> do
   waiting <- newIORef items
   ready <- newChan
-  room <- newQSem (2 * tasks)
+  room <- newQSem (max 1 ahead)
   let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); item : rest -> (rest, Just item))
       loader =
         next >>= \case
@@ -486,7 +508,7 @@ fileCoins ::
   IO Extracted
 fileCoins node txsPath bits build buckets locks entries bytes = do
   -- The places of the transactions of each block, through a descriptor
-  -- and into memory that is taken once: see 'loadedAhead' for why not
+  -- and into memory that is taken once: see @loadedAhead@ for why not
   -- through a handle
   let most = maximum (0 : [8 * fromIntegral entry.txCount | (_, entry) <- entries])
   part <- withFd txsPath ReadOnly $ \txs -> withMemory most $ \memory ->
@@ -676,7 +698,8 @@ keyValues bytes
 -- of its address, its tx number and its index
 -- ('Haskoin.Store.Database.Records.coinKey'), as the steps of the blocks
 -- leave them. Gives the count of the coins of the buckets, those without
--- an address too.
+-- an address too. A task holds the bytes of its bucket and the two
+-- buffers of its writer ('coinTaskBytes').
 coinRecordsOf ::
   forall n.
   (KnownNetwork n) =>
@@ -684,29 +707,39 @@ coinRecordsOf ::
   Network n ->
   -- | the keyed hash of the folder's seed
   (ByteString -> ByteString) ->
-  -- | the number of the first transaction of each height
+  -- | the number of the first transaction of each height, then the count
+  -- of the chain
   VS.Vector Word64 ->
   -- | the folder of the temporary files
   FilePath ->
   -- | the buckets of the coins
   Int ->
   -- | where the records go
-  ([(ByteString, ByteString)] -> IO ()) ->
+  KeyBuckets ->
   IO Int
-coinRecordsOf atOnce _ keyed firsts build buckets put =
+coinRecordsOf atOnce _ keyed firsts build buckets out =
   fmap sum . pooled atOnce [0 .. buckets - 1] $ \bucket -> do
-    there <- doesFileExist (bucketPath build bucket)
-    bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
-    coins <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
-    records <- either (const (throwIO (BadBucket bucket))) pure (sequence [r | c <- coins, Just r <- [record c]])
-    put records
-    pure (length coins)
+    let path = bucketPath build bucket
+    there <- doesFileExist path
+    size <- if there then fromIntegral <$> getFileSize path else pure 0
+    withMemory size $ \memory -> do
+      when (size > 0) $ withFd path ReadOnly $ \fd -> readAt path fd 0 memory size
+      -- The writer copies what it is given: nothing keeps these bytes
+      bytes <- unsafePackCStringLen (castPtr memory, size)
+      withKeyWriter out $ \put -> do
+        let go !count at
+              | at == B.length bytes = pure count
+              | otherwise = case decodeCoins (recordAt bytes at) of
+                  Just [c] -> record path put c >> go (count + 1 :: Int) (at + 56 + B.length c.script)
+                  _ -> throwIO (BadBucket bucket)
+        go 0 0
   where
-    record c = do
-      address :: Address n <- eitherToMaybe (scriptToAddressBS c.script)
-      let number = firsts VS.!? fromIntegral c.height
-          index = B.foldl' (\i x -> i * 256 + fromIntegral x) (0 :: Word32) (B.drop 32 c.key)
-      pure $ case number of
-        Just first ->
-          Right (R.coinKey (addressKey keyed address) (fromIntegral (first + fromIntegral c.position)) index, encodeCoin address c.value c.script)
-        Nothing -> Left ()
+    record path put c = forM_ (scriptToAddressBS c.script) $ \(address :: Address n) -> do
+      number <- either (throwIO . TableError path) pure (placeNumber firsts c.height c.position)
+      put (R.coinKey (addressKey keyed address) number (be32At c.key 32)) (encodeCoin address c.value c.script)
+
+-- | The memory, in bytes, that a task of 'coinRecordsOf' is planned with:
+-- a bucket of 40 MB, the two buffers of its writer, and room for a bucket
+-- above the average.
+coinTaskBytes :: Int
+coinTaskBytes = 64 * 1024 * 1024

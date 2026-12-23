@@ -9,8 +9,10 @@ import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (decode, encode, getBE, putBE, runGet, runPut)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Text (Text)
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin
   ( Address (..),
@@ -18,12 +20,19 @@ import Haskoin
     OutPoint (..),
     bchRegTest,
     btcRegTest,
+    scriptToAddressBS,
   )
 import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
 import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.KeyBuckets (drainKeyBuckets, newKeyBuckets)
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
+import Haskoin.Store.Bootstrap.Table (TableError (..))
 import Haskoin.Store.Data (BlockRef (..))
+import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.Database.Types (AddrOutKey (..), OutVal (..), UnspentVal (..))
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
@@ -49,8 +58,45 @@ encodeCoin c =
     <> word32BE (fromIntegral (B.length c.script))
     <> byteString c.script
 
+-- | The records of @coins@ that 'coinRecordsOf' gives for the coins of one
+-- bucket file of these bytes, and its count, for a chain of 1, 3 and 2
+-- transactions.
+recordsOf :: B.ByteString -> IO (Int, [(B.ByteString, B.ByteString)])
+recordsOf bytes =
+  withSystemTempDirectory "haskoin-store-coin-records" $ \dir -> do
+    -- the names of the buckets are those of 'extractCoins'
+    createDirectoryIfMissing True (dir </> "coins")
+    B.writeFile (dir </> "coins" </> "0000") bytes
+    out <- newKeyBuckets dir "records" 20 2
+    count <- coinRecordsOf 2 btcRegTest hashOf (VS.fromList [0, 1, 4, 6]) dir 1 out
+    given <- newIORef []
+    _ <- drainKeyBuckets out (\key value -> modifyIORef' given ((key, value) :))
+    (,) count . reverse <$> readIORef given
+
+-- | Stands for the keyed hash: 16 bytes of the address, its hash first.
+hashOf :: B.ByteString -> B.ByteString
+hashOf = B.take 16 . B.drop 1
+
 spec :: Spec
 spec = do
+  describe "the records of the run of coins" $ do
+    let paying n = B.pack ([0x76, 0xa9, 0x14] <> replicate 20 n <> [0x88, 0xac])
+        coinAt index height position = CoinRecord (B.replicate 32 5 <> runPut (putBE (index :: Word32))) height position 70
+        address n = either error id (scriptToAddressBS (paying n)) :: Address 'BtcRegTest
+        keyOf n = R.coinKey (R.addressKey hashOf (address n))
+    it "have the address, the tx number and the index as their key, and leave out a coin with no address" $ do
+      let coins = [coinAt 9 2 1 (paying 200), coinAt 1 1 2 (paying 3), coinAt 0 1 0 "\x51", coinAt 0 1 2 (paying 3)]
+      recordsOf (encoded coins)
+        `shouldReturn` ( 4,
+                         [ (keyOf 3 3 0, R.encodeCoin (address 3) 70 (paying 3)),
+                           (keyOf 3 3 1, R.encodeCoin (address 3) 70 (paying 3)),
+                           (keyOf 200 5 9, R.encodeCoin (address 200) 70 (paying 200))
+                         ]
+                       )
+      recordsOf "" `shouldReturn` (0, [])
+    it "are refused for a place outside the chain, and for a bucket that ends inside a coin" $ do
+      recordsOf (encoded [coinAt 0 1 3 (paying 3)]) `shouldThrow` (\(TableError _ why) -> why == "a place outside its block")
+      recordsOf (B.dropEnd 1 (encoded [coinAt 0 1 0 (paying 3)])) `shouldThrow` (== BadBucket 0)
   describe "the records of the coins" $ do
     prop "read back as they were written" $
       forAll (listOf coin) $
