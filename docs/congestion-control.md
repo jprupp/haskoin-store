@@ -61,14 +61,9 @@ probes while nothing is admitted. After a step of the controller in which no lon
 the probes and the controller stop, and wait for the next long request to take a slot or wait for one: an event,
 not a timer.
 
-It rises when the cores have more to do than they can. A thread that waits for the disk in a safe foreign call is
-not in the queue, so it does not raise it. The pauses of GHC's collector are taken out: they stop idle cores as
-much as busy ones, and fewer slots would not shorten them.
-
-It also rises when one core has more to do than it can while others are idle. Each connection is held on one core,
-the cores in turn, because a thread that moves to another core for each request finds cold caches there. So the
-requests of one core's connections can compute at the same time and wait for each other. That does not cut the
-limit, since a cut needs the cores at 90% too; the limit only does not grow in that step.
+It rises only when the cores have more to do than they can. A thread that waits for the disk in a safe foreign
+call is not in the queue, so it does not raise it. The pauses of GHC's collector are taken out: they stop idle
+cores as much as busy ones, and fewer slots would not shorten them.
 
 Every half second the controller takes the 90th percentile of the lateness, weighted by time so that every
 capability counts alike. That is the delay.

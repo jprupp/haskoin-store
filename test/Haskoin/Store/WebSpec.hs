@@ -2,7 +2,7 @@
 
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (forkIO, getNumCapabilities, myThreadId, threadCapability)
+import Control.Concurrent (forkIO, myThreadId, threadCapability)
 import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
@@ -938,22 +938,20 @@ spec = do
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
   describe "the connections of the web server" $
-    it "are held on the cores in turn" $
+    -- a long request that computes on a thread held on its core reads as
+    -- congestion, and the limit on long requests stops growing
+    it "are not held on a core" $
       bracket loopback close $ \sock -> do
         port <- portOf sock
-        cores <- getNumCapabilities
-        ran <- newIORef []
+        held <- newIORef Nothing
         let app _ respond = do
-              on <- threadCapability =<< myThreadId
-              modifyIORef' ran (on :)
+              (_, locked) <- threadCapability =<< myThreadId
+              writeIORef held (Just locked)
               respond (responseLBS status200 [] "ok")
-        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ ->
-          -- a manager of its own makes each request on a new connection
-          forM_ [0 .. cores] $ \_ -> do
-            manager <- newManager defaultManagerSettings
-            get' manager port "/" `shouldReturn` (200, "ok")
-        -- the core of each thread, and whether it is held there
-        reverse <$> readIORef ran `shouldReturn` [(i `mod` cores, True) | i <- [0 .. cores]]
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ -> do
+          manager <- newManager defaultManagerSettings
+          get' manager port "/" `shouldReturn` (200, "ok")
+        readIORef held `shouldReturn` Just False
   describe "the protection of a transaction posted" $ do
     let posted query =
           either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)
