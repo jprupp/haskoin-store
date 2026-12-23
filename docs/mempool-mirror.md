@@ -347,7 +347,7 @@ shows `synced`. A store is `restoring` while the first count is above the second
 the same way, with `fleet:restarts` and `fleet:refilled`, and makes the check `fleet` say `rebuilding`. A
 store whose view of the pool in memory is fresh answers `/health` from the counts in that view, at most one second
 old ([design/pool-view-cache.md](design/pool-view-cache.md)). Any other reads them from Redis for that answer, and a
-Redis that cannot be read then makes both flags `true`. A client that must not miss a transaction should check
+Redis that cannot be read then, or does not answer within two seconds, makes both flags `true`. A client that must not miss a transaction should check
 `/health` before it reads the pool, and again a second or more after: a move can come between the check and the
 read, and the answer can be that old.
 

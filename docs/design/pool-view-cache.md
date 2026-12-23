@@ -186,7 +186,9 @@ Redis checks the pin, the test of the addresses of a key too, and then gets `gon
 right for its version whatever the floor is, so a request that needs nothing else ends without asking. The replay
 must not take the same view again, or it would spend its three tries at once.
 
-`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis.
+`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis, once for all
+the requests of the moment. A request that comes during a read waits for the next one, and no request waits longer than
+two seconds for Redis in all: without an answer by then, it counts the pool as short.
 
 ## Why it is right
 

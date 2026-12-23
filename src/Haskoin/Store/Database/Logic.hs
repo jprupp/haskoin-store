@@ -210,7 +210,7 @@ importBlockTimed r b node places = do
       switched <-
         if isGenesis node
           then return Nothing
-          else fasterBlocksHeight r.net (mainBlockTime (C.getBlocksAtHeight c) (C.getBlock c)) (node.height - 1)
+          else fasterBlocksHeight r.net (mainBlockTime (C.getBlocksAtHeight c) (C.getBlockHead c)) (node.height - 1)
       return (blockSubsidy r.net switched node.height)
 
 -- | Where each output that a block spends and does not make is, read in a

@@ -11,10 +11,12 @@
 -- The handler of @\/health@ ("Haskoin.Store.Api.Health") and the checks that
 -- it answers from, and @\/dbstats@.
 --
--- A check is made in two steps: 'gatherHealth' reads what the store keeps
--- into a t'HealthReport', one record of haskoin-client for each check, and
--- 'reportHealth' judges them with haskoin-client's functions
--- ('Haskoin.Store.Data.nodeCheck' and the others) into the answer. The
+-- A check is made in three steps: 'healthInputs' reads what the store keeps
+-- into a t'HealthInputs', 'reportOf' makes a t'HealthReport' of it, one
+-- record of haskoin-client for each check, and 'reportHealth' judges them
+-- with haskoin-client's functions ('Haskoin.Store.Data.nodeCheck' and the
+-- others) into the answer. The answer is kept, and a request that reads the
+-- same inputs again gets it as it is ('healthAnswer'). The
 -- web server's own loop reads the report too: whether the member of the
 -- fleet may take its turns depends on the record of the blocks alone
 -- ('memberWellBy'), and when to look again on the age of the best header.
@@ -22,6 +24,10 @@ module Haskoin.Store.Web.Health
   ( handleHealth,
     HealthKept,
     newHealthKept,
+    healthAnswer,
+    HealthInputs (..),
+    healthInputs,
+    reportOf,
     healthEndpoint,
     HealthReport (..),
     gatherHealth,
@@ -38,17 +44,22 @@ import Control.Concurrent.STM (STM, TVar, atomically, readTVar)
 import Control.Exception (evaluate, throwIO)
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
 import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time.Clock.POSIX (getPOSIXTime)
-import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight, headerHash)
+import Data.Time.Clock.System (SystemTime (..), getSystemTime)
+import Data.Word (Word32)
+import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight)
 import Haskoin.Network
 import Haskoin.Store.Api.Health qualified as Api
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
+import Haskoin.Store.Codec (encodeSmall)
 import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.BlockIndex (readerFolder)
+import Haskoin.Store.Database.Folder (newestStep)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Stats (folderStats)
@@ -58,9 +69,10 @@ import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberS
 import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
-import Haskoin.Store.Web.Config (Coalesce, Feeds (..), WebConfig (..), coalesced, newCoalesce)
+import Haskoin.Store.Web.Config (Feeds (..), OwnBest (..), WebConfig (..))
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
+import Sediment (StepId (..))
 import Warpy.Endpoint (Endpoint (..))
 import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
@@ -69,10 +81,8 @@ import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..
 -- the server, with the store, and has no t'Pinned'.
 --
 -- The answer is what the endpoint sends for the health found, status,
--- headers and body ('healthEndpoint'): the requests of one moment share
--- one read of the checks ('coalesced'), and a read that finds what the
--- one before found, within the same second, sends the same bytes, made
--- once (type t'Haskoin.Store.Web.Health.HealthKept').
+-- headers and body ('healthEndpoint'), made once for as long as what it is
+-- made of stays the same ('healthAnswer').
 handleHealth ::
   WebConfig n ->
   Feeds n ->
@@ -81,37 +91,45 @@ handleHealth ::
   GetHealth ->
   IO Outgoing
 handleHealth cfg feeds kept st _ =
-  withMetrics st (.health) $
-    coalesced kept.once $ do
-      -- a store that follows a node looks at it, without waiting: what the
-      -- look finds is in the answers of the next requests
-      cfg.store.nodeHealth.asked
-      report <- gatherHealth cfg feeds ((.health) <$> st.pricing)
-      readIORef kept.last >>= \case
-        Just (r, out) | r == report -> return out
-        _ -> do
-          out <- whole (Api.getHealth.response.send (reportHealth report))
-          writeIORef kept.last (Just (report, out))
-          return out
+  withMetrics st (.health) $ do
+    -- a store that follows a node looks at it, without waiting: what the
+    -- look finds is in the answers of the next requests
+    cfg.store.nodeHealth.asked
+    healthAnswer cfg feeds ((.health) <$> st.pricing) kept =<< secondNow
+
+-- | The answer of @\/health@ at a second: the last one made, if the
+-- t'HealthInputs' that it was made of are now as they were then, and else a
+-- new one, which is kept. The inputs are read for each request, so no
+-- answer is older than its request.
+healthAnswer :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> HealthKept -> Int64 -> IO Outgoing
+healthAnswer cfg feeds priced (HealthKept kept) now = do
+  inputs <- healthInputs cfg feeds priced now
+  readIORef kept >>= \case
+    Just (was, out) | was == inputs -> return out
+    _ -> do
+      out <- whole (Api.getHealth.response.send (reportHealth (reportOf cfg inputs)))
+      writeIORef kept (Just (inputs, out))
+      return out
   where
     -- the answer with its body made, to send as it is from then on
     whole out = case out.body of
       Bytes bs -> evaluate (L.fromStrict (L.toStrict bs)) >>= \made -> return out {body = Bytes made}
       _ -> return out
 
--- | The answer of @\/health@ that the last read of the checks made, with
--- the report that it is of, and the reads that requests at the same
--- moment share.
-data HealthKept = HealthKept
-  { once :: !(Coalesce Outgoing),
-    last :: !(IORef (Maybe (HealthReport, Outgoing)))
-  }
+-- | The last answer of @\/health@ that was made, with what it was made of.
+newtype HealthKept = HealthKept (IORef (Maybe (HealthInputs, Outgoing)))
 
 newHealthKept :: IO HealthKept
-newHealthKept = HealthKept <$> newCoalesce <*> newIORef Nothing
+newHealthKept = HealthKept <$> newIORef Nothing
 
--- | The endpoint of @\/health@ ('Haskoin.Store.Api.Health.getHealth') as the server answers
--- it: with what the endpoint sends for a health, made already
+-- | The second that the clock is nearest to, since 1970.
+secondNow :: IO Int64
+secondNow = do
+  t <- getSystemTime
+  return (if t.systemNanoseconds >= 500000000 then t.systemSeconds + 1 else t.systemSeconds)
+
+-- | The endpoint of @\/health@ ('Haskoin.Store.Api.Health.getHealth') as
+-- the server answers it: with what the endpoint sends for a health, made already
 -- ('handleHealth').
 healthEndpoint :: Endpoint GetHealth Outgoing
 healthEndpoint = case Api.getHealth of
@@ -135,34 +153,121 @@ data HealthReport = HealthReport
   }
   deriving (Eq, Show)
 
--- | Read every check, now, from what the store keeps, with when the newest
--- transaction entered the pool and the state of the price service: what a
--- request of @\/health@ answers ('handleHealth'), and what the health
--- check of the web server logs.
+-- | All that a report of the health is made of, but the settings of the
+-- server, which do not change while it runs ('reportOf'). Two reports of
+-- equal inputs are the same, and an input that is not here cannot be in a
+-- report.
+data HealthInputs = HealthInputs
+  { -- | the clock, in seconds: the @time@ of the check @service@, and what
+    -- every age is counted to. So an answer is kept for a second at most
+    now :: !Int64,
+    -- | the store's own best block: each import and each block taken back
+    own :: !OwnBest,
+    -- | the link to the node and the follower: each change of either
+    node :: !NodeHealth,
+    -- | the height and the time of the node's best block, and when the store
+    -- first heard of it: each block that the node says
+    heard :: !(Maybe (BlockHeight, Word32, Int64)),
+    -- | the height that the follower walked from: the start and the end of a
+    -- reorganisation
+    walked :: !(Maybe BlockHeight),
+    -- | the mirror of the node's mempool: each change of its counts and its
+    -- state
+    mirror :: !MirrorHealth,
+    -- | the transactions that the mirror waits for
+    pending :: !Int,
+    -- | when the newest transaction entered the pool: each event of one
+    newest :: !(Maybe Int64),
+    -- | whether the pool is short of what a reorganisation took out of it:
+    -- the news of the pool, or Redis
+    restoring :: !Bool,
+    -- | how the store stands with its fleet: its turns as a member, the
+    -- mirror, and the restarts of the pool, from the same source as
+    -- @restoring@
+    fleet :: !(Maybe FleetHealth),
+    -- | the prices: each request to the price service
+    pricing :: !(Maybe PriceHealth)
+  }
+  deriving (Eq, Show)
+
+-- | Read every check, now: what the health check of the web server logs.
+gatherHealth :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> IO HealthReport
+gatherHealth cfg feeds priced = reportOf cfg <$> (healthInputs cfg feeds priced =<< secondNow)
+
+-- | Read what a report is made of, at a second, from what the store keeps,
+-- with when the newest transaction entered the pool and the state of the
+-- price service: for a request of @\/health@ ('healthAnswer'), and for the
+-- health check of the web server ('gatherHealth').
 --
--- The checks ask neither the node nor Redis. Redis is not reported: a store
+-- The node is not asked. Redis is asked one thing, and only when the store
+-- has no fresh view of the pool (below). Redis is not reported: a store
 -- runs only while it has Redis, and stops when it loses it. The database is
--- not either: a store that cannot write its blocks stops too. How the store stands with its node and with the mempool of its node are what
--- the parts that take them from the node say now (the record
--- @HealthReads@ of "Haskoin.Store.NodeHealth"): a stop of the follower
--- fails the health at once.
+-- not either: a store that cannot write its blocks stops too. How the store
+-- stands with its node and with the mempool of its node are what the parts
+-- that take them from the node say now (the record @HealthReads@ of
+-- "Haskoin.Store.NodeHealth"): a stop of the follower fails the health at
+-- once.
 --
 -- = One moment
 --
 -- What the store keeps in memory is read in one STM transaction: the
--- link to the node, its best block, the walk of the follower, the mirror, the transactions it waits for, the newest
+-- newest step of its folder, the link to the node, its best block, the walk
+-- of the follower, the mirror, the transactions it waits for, the newest
 -- transaction of the pool, the fleet and the prices. They are of one
 -- moment, so a report cannot say that the node is up and give the best
 -- block of before it went down, nor a lag between a height and the best
 -- block of another moment.
 --
--- One read is not of that moment: the store's own best block, from its
--- database, which no STM transaction can hold. It is read first, and the
--- follower may import a block in the moment before the rest is read: the
--- report then gives the store a block less than it has: its height of a
--- moment earlier. What the node, Redis and the fleet's other stores
--- have now is not read at all: the report is what this store knew of
--- them.
+-- What it says of the store's own best block is kept with the hash of that
+-- block (@best@ of t'Feeds'). When the newest step is of another block, it
+-- is read from a view of the database, which no STM transaction can hold,
+-- and then the rest is read again: the follower may import a block between
+-- the two, and the report then gives the store a block less than it has,
+-- its height of a moment earlier. It carries the hash of the block that it
+-- gives, so the next request sees that the step is another.
+--
+-- What the node, Redis and the fleet's other stores have now is not read at
+-- all: the report is what this store knew of them.
+--
+-- = Whether the pool is short
+--
+-- That a reorganisation or a restart took transactions out of the pool that
+-- are not back yet comes from the view of the pool in memory while that is
+-- fresh, at most one second old, else from Redis
+-- ('Haskoin.Store.Fleet.Member.memberShortfall'). A Redis that cannot be
+-- read then, or does not answer in time, cannot say that the pool is whole:
+-- it counts as short both ways. A store with no fleet has no pool, and
+-- nothing to restore or rebuild.
+healthInputs :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> Int64 -> IO HealthInputs
+healthInputs cfg feeds priced now = do
+  (restoring, restarted) <- case cfg.store.fleet of
+    Nothing -> return (False, False)
+    Just m ->
+      either (const (True, True)) (\c -> (shortByReorganisation c, shortByRestart c))
+        <$> tryAny (memberShortfall m)
+  let moment = do
+        newestBlock <- newestStep (readerFolder cfg.store.db)
+        node <- h.node
+        heard <- fmap (\(b, seen) -> (b.height, b.header.timestamp, seen)) <$> h.nodeBest
+        walked <- h.walkedFrom
+        mirror <- h.mempool
+        pending <- h.pending
+        newest <- readTVar feeds.newestTx
+        fleet <- traverse (fleetHealth mirror restarted) cfg.store.fleet
+        pricing <- traverse readTVar priced
+        return ((.hash) <$> newestBlock, \own -> HealthInputs {..})
+  (newestBlock, inputsWith) <- atomically moment
+  readIORef feeds.best >>= \case
+    Just own | Just own.step == newestBlock -> return (inputsWith own)
+    _ -> do
+      own <- withSnapshotReader cfg.store.db (ownBest cfg.store.net)
+      writeIORef feeds.best (Just own)
+      (_, inputsNow) <- atomically moment
+      return (inputsNow own)
+  where
+    h = cfg.store.nodeHealth
+
+-- | The report of what was read.
 --
 -- = The check of the blocks
 --
@@ -188,99 +293,56 @@ data HealthReport = HealthReport
 -- else follows the chain ('blockTimeoutAt'): by the network, and by the
 -- interval of the block that the store waits for, which on Bitcoin Cash
 -- is one minute once the chain up to the store's best block has switched
--- to one-minute blocks. Where it switched is found from the times of the
--- headers ('Haskoin.Network.fasterBlocksHeight'): nothing on Bitcoin, some
--- eleven reads before the switch and two hundred after it. That is too
--- much for each request, so it is kept with the hash of the best block it
--- was found for (@switched@ of t'Feeds'), and found again only when the
--- best block is another: once for each new block, by the check that the
--- web server runs at it. A reorganisation needs no care: the chain up to
--- a block is fixed by the block's hash, so what was found for a hash is
--- right whenever that hash is the best block again. The reads are of one
--- snapshot of the database, with the best block that they start from: a
--- reorganisation of the moment cannot take the block from under them.
+-- to one-minute blocks ('switchedAt').
 --
 -- = The check of the mempool
 --
 -- The mirror's state, whether the pool is short of what a reorganisation
--- took out of it, from the view of the pool in memory while that is
--- fresh, else from Redis
--- ('Haskoin.Store.Fleet.Member.memberShortfall'), the transactions of the
--- node's mempool that it asked for and has not taken in, and the age of the newest transaction
--- of the pool or of the best header, whichever is newer, with their
--- maximums. The newest transaction is the last that the
--- events of the fleet said entered the pool, at the time that Redis added
--- that event (@feedEvents@).
-gatherHealth :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> IO HealthReport
-gatherHealth cfg feeds priced = do
-  now <- round <$> getPOSIXTime
-  (own, switched) <- withSnapshotReader cfg.store.db $ \db -> do
-    best <- ownBest db
-    found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
-    return (best, found)
-  -- whether the pool is short of what a reorganisation or a restart took
-  -- out of it: from the view of the pool in memory while that is fresh, at
-  -- most one second old, else from Redis now, in one round trip. A Redis
-  -- that cannot be read then cannot say that the pool is whole: short both
-  -- ways. A store with no fleet has no pool, and nothing to
-  -- restore or rebuild.
-  (restoring, restarted) <- case cfg.store.fleet of
-    Nothing -> return (False, False)
-    Just m ->
-      either (const (True, True)) (\c -> (shortByReorganisation c, shortByRestart c))
-        <$> tryAny (memberShortfall m)
-  let h = cfg.store.nodeHealth
-  (node, heard, walked, mirror, pending, newest, fleet, pricing) <-
-    atomically $
-      (,,,,,,,)
-        <$> h.node
-        <*> h.nodeBest
-        <*> h.walkedFrom
-        <*> h.mempool
-        <*> h.pending
-        <*> readTVar feeds.newestTx
-        -- the mempool once more, in the same transaction, for whether the
-        -- pool fills again
-        <*> traverse (\m -> h.mempool >>= \mirror -> fleetHealth mirror restarted m) cfg.store.fleet
-        <*> traverse readTVar priced
-  -- when the best block counts from: its time, or when the store first
-  -- heard of it if that is earlier ('headerSince': a block's time may be
-  -- up to two hours ahead of the clock); before the store has heard its
-  -- node's best block, its own best block, by its time
-  let since = case heard of
-        Just (b, seen) -> headerSince now b.header.timestamp (Just seen)
-        Nothing -> headerSince now own.header.timestamp Nothing
-      blocks =
-        BlocksHealth
-          { headers = (.height) . fst <$> heard,
-            blocks = maybe own.height (max own.height) walked,
-            maxLag = fromIntegral cfg.maxLaggingBlocks,
-            age = ageSince now since,
-            -- no limit is Nothing (-1 on the wire)
-            maxAge = blockTimeoutAt cfg.limits cfg.store.net switched own.height
-          }
-      mempool =
-        MempoolHealth
-          { synced = mirror.synced,
-            primed = mirror.primed,
-            restoring,
-            dirty = mirror.dirty,
-            known = mirror.known,
-            held = mirror.held,
-            pending = fromIntegral pending,
-            maxPending = fromIntegral maxPendingTxs,
-            age = ageSince now (maybe since (max since) newest),
-            maxAge = fromIntegral cfg.limits.txTimeout
-          }
-      -- the price service is reported, and never fails the check
-      prices = priceAges now <$> pricing
-      service =
-        ServiceHealth
-          { version = T.pack cfg.version,
-            net = T.pack cfg.store.net.name,
-            time = fromIntegral now
-          }
-  return HealthReport {..}
+-- took out of it, the transactions of the node's mempool that it asked for
+-- and has not taken in, and the age of the newest transaction of the pool
+-- or of the best header, whichever is newer, with their maximums. The
+-- newest transaction is the last that the events of the fleet said entered
+-- the pool, at the time that Redis added that event (@feedEvents@).
+reportOf :: WebConfig n -> HealthInputs -> HealthReport
+reportOf cfg HealthInputs {..} = HealthReport {..}
+  where
+    -- when the best block counts from: its time, or when the store first
+    -- heard of it if that is earlier ('headerSince': a block's time may be
+    -- up to two hours ahead of the clock); before the store has heard its
+    -- node's best block, its own best block, by its time
+    since = case heard of
+      Just (_, time, seen) -> headerSince now time (Just seen)
+      Nothing -> headerSince now own.time Nothing
+    blocks =
+      BlocksHealth
+        { headers = (\(height, _, _) -> height) <$> heard,
+          blocks = maybe own.height (max own.height) walked,
+          maxLag = fromIntegral cfg.maxLaggingBlocks,
+          age = ageSince now since,
+          -- no limit is Nothing (-1 on the wire)
+          maxAge = blockTimeoutAt cfg.limits cfg.store.net own.switched own.height
+        }
+    mempool =
+      MempoolHealth
+        { synced = mirror.synced,
+          primed = mirror.primed,
+          restoring,
+          dirty = mirror.dirty,
+          known = mirror.known,
+          held = mirror.held,
+          pending = fromIntegral pending,
+          maxPending = fromIntegral maxPendingTxs,
+          age = ageSince now (maybe since (max since) newest),
+          maxAge = fromIntegral cfg.limits.txTimeout
+        }
+    -- the price service is reported, and never fails the check
+    prices = priceAges now <$> pricing
+    service =
+      ServiceHealth
+        { version = T.pack cfg.version,
+          net = T.pack cfg.store.net.name,
+          time = fromIntegral now
+        }
 
 -- | The answer of @\/health@ from a report: each check judged by
 -- haskoin-client, in the order of the report.
@@ -295,36 +357,29 @@ reportHealth r =
       <> map fleetCheck (maybeToList r.fleet)
       <> map pricesCheck (maybeToList r.prices)
 
+-- | What the check of the blocks says of the store's own best block, from a
+-- reader of one view: a reorganisation of the moment cannot take the block
+-- from under it. A database without one, or without the block of its best
+-- hash, is a corrupt one.
+ownBest :: Network n -> DatabaseReader n -> IO OwnBest
+ownBest net db = do
+  hash <- Q.getBestBlock db >>= maybe (throwIO (userError "The database of the store has no best block")) return
+  b <- Q.getBlockHead db hash >>= maybe (throwIO (userError "The store lacks its best block")) return
+  switched <- switchedAt net (Q.getBlocksAtHeight db) (Q.getBlockHead db) b.height
+  return OwnBest {step = encodeSmall hash, height = b.height, time = b.header.timestamp, switched}
+
 -- | The height at which the chain up to a block switched to one-minute
--- blocks, if it has ('Haskoin.Network.fasterBlocksHeight'), from the
--- blocks at a height and the data of a block, as 'mainBlockTime' reads
--- them. Kept in a cell with the hash of the block it was found for, and
--- read again only for a block that is not the one kept: the cell is
--- @switched@ of t'Feeds'. A network that never switches reads nothing.
+-- blocks, if it has ('Haskoin.Network.fasterBlocksHeight'), from the blocks
+-- at a height and the head of a block, as 'mainBlockTime' reads them, and
+-- the height of the block. Nothing is read on Bitcoin, some eleven heads
+-- before the switch and two hundred after it.
 switchedAt ::
-  IORef (Maybe (BlockHash, Maybe BlockHeight)) ->
   Network n ->
   (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe (BlockData n))) ->
-  BlockData n ->
+  (BlockHash -> IO (Maybe BlockHead)) ->
+  BlockHeight ->
   IO (Maybe BlockHeight)
-switchedAt cell net blocksAt blockOf best =
-  readIORef cell >>= \case
-    Just (hash, found) | hash == here -> return found
-    _ -> do
-      found <- fasterBlocksHeight net (mainBlockTime blocksAt blockOf) best.height
-      writeIORef cell (Just (here, found))
-      return found
-  where
-    here = headerHash best.header
-
--- | The store's own best block, in its database as it is now. A database
--- without one, or without the block of its best hash, is a corrupt one.
-ownBest :: DatabaseReader n -> IO (BlockData n)
-ownBest db =
-  Q.getBestBlock db >>= \case
-    Nothing -> throwIO (userError "The database of the store has no best block")
-    Just h -> Q.getBlock db h >>= maybe (throwIO (userError "The store lacks its best block")) return
+switchedAt net blocksAt headOf = fasterBlocksHeight net (mainBlockTime blocksAt headOf)
 
 -- | How the store stands with its fleet: whether its shared mempool fills
 -- again after it was emptied, as the keeper's mirror says
