@@ -389,16 +389,6 @@ buildWorld bed = do
   settle bed
   return w
 
--- | The chain of the bed as it is, whose coins are the bank.
-newWorld :: Bed 'BtcRegTest -> IO World
-newWorld bed = do
-  start <- coins bed
-  bank <- newIORef [Coin u.outpoint u.value.get | u <- start]
-  stock <- newIORef Map.empty
-  tags <- newIORef Map.empty
-  blocks <- newIORef Map.empty
-  return World {bed, bank, stock, tags, blocks}
-
 --------------------------------------------------------------------------------
 -- The requests
 --------------------------------------------------------------------------------
