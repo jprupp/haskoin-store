@@ -135,7 +135,8 @@ data StoreMetrics = StoreMetrics
     blockReadUnspents :: !StatTiming,
     -- | making its step, in memory (@store.block_apply@)
     blockApply :: !StatTiming,
-    -- | putting the step on the recent layer (@store.block_write@)
+    -- | putting the step on the recent layer, with the wait for a fold when it
+    -- is full (@store.block_write@)
     blockWrite :: !StatTiming,
     -- | the same times of the latest block, as gauges that keep their value
     -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,

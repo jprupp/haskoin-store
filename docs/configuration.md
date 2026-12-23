@@ -184,11 +184,14 @@ These two options set the limits of its checks:
 
 The store keeps its chain in a folder of flat files, written once and never
 changed, that a small manifest names (the library
-[sediment](https://github.com/jprupp/sediment)). It has no block cache, memtable or background job to size, so there is no
-option for them. It holds the newest blocks in memory (100 to 116 of them; the
-design estimates about 300 MB for them on Bitcoin) and the heights of the
-blocks; the rest is read from the files, and the system's page cache keeps
-what is read often. Leave memory free for that cache.
+[sediment](https://github.com/jprupp/sediment)). It has no block cache,
+memtable or background job to size, so there is no option for them. It holds
+the newest blocks in memory (100 to 116 of them at the tip; the design
+estimates about 300 MB for them on Bitcoin) and the heights of the blocks. A
+store that catches up holds more while it writes to its files, and never more
+than 232, twice that memory: the import waits then. The rest is read from the
+files, and the system's page cache keeps what is read often. Leave memory free
+for that cache.
 
 The files that it opens are those of the folder, and the node's block and
 undo files, which the reader of the node's files keeps open once it has read

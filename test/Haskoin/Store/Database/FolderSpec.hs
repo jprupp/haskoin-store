@@ -2,15 +2,21 @@
 -- the blocks, the places of the blocks that moved in the node's files, and
 -- the taking back of a block. The folds are run here, not waited for. A
 -- crash is the folder closed and opened again: closing writes nothing, so
--- the steps that were not folded are lost.
+-- the steps that were not folded are lost. And the wait of a push while the
+-- layer is full, with the folds held back by the lock that they run under.
 module Haskoin.Store.Database.FolderSpec (spec) where
 
+import Control.Concurrent.Async (Async, ExceptionInLinkedThread (..), asyncThreadId, wait, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, withMVar)
 import Control.Concurrent.STM (readTVarIO)
-import Control.Monad (foldM, forM_)
+import Control.Exception (fromException)
+import Control.Monad (foldM, forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B8
+import Data.List (isPrefixOf, isSuffixOf)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
+import GHC.Conc (BlockReason (BlockedOnSTM), ThreadStatus (ThreadBlocked))
 import Haskoin (BlockHash, Net (BtcRegTest), btcRegTest, headerHash)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Database.BlockIndex
@@ -29,13 +35,19 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), readerOf)
 import Haskoin.Store.Database.Schema (mendedTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
 import Haskoin.Store.Exception (bracket)
+import Haskoin.Store.Integration.Backoff (blockedWithin)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepared (ImportException (..))
 import Haskoin.Store.TestBlocks (nextBlock)
 import Sediment (Step (..), StepId (..))
 import Sediment qualified as S
+import Sediment.Handle (Published (..), Sediment (..))
+import Sediment.Recent qualified as Recent
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
+import System.IO (IOMode (ReadWriteMode), withBinaryFile)
+import System.Timeout (timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -211,7 +223,37 @@ spec = describe "The changes of the folder" $ do
           C.getBlocksAtHeight held.chain b.height `shouldReturn` [hashOf b]
         withHeld folder r.net r.spanBits r.metrics $ \now ->
           C.getBlocksAtHeight now.chain b.height `shouldReturn` [hashOf b]
+  describe "with a layer that is full" $ do
+    it "wait before the next step, and go on after a fold" $
+      withDir $ \dir -> withFolder dir False small $ \folder -> do
+        let pushes = forM_ [0 .. 19] $ \n -> pushStep folder (bare n []) `shouldReturn` Right ()
+        importing folder pushes $ \importer -> do
+          timeout ending (wait importer) `shouldReturn` Just ()
+          bracket (S.current folder.sediment) S.release (return . S.viewStep) `shouldReturn` Just (bare 19 []).id
+    it "take a block back, and put another, while no fold can run" $
+      withDir $ \dir -> withReader dir $ \folder r ->
+        withMVar folder.sediment.upkeep $ \() -> do
+          -- the genesis block is a step too
+          parent <- grow r (full - 2) (genesisNode btcRegTest)
+          tip <- grow r 1 parent
+          timeout ending (back r (hashOf tip)) `shouldReturn` Just (Right ())
+          again <- timeout ending (grow r 1 parent)
+          fmap hashOf again `shouldBe` Just (hashOf tip)
+    it "stop, with the damaged file, when the fold that they wait for finds one" $
+      withDir $ \dir -> do
+        let imports = withReader dir $ \folder r -> do
+              tip <- grow r 6 (genesisNode btcRegTest)
+              _ <- fold folder
+              withMVar folder.sediment.upkeep $ \() -> damage dir
+              importing folder (void (grow r 20 tip)) wait
+            damaged (ExceptionInLinkedThread _ e) = case fromException e of
+              Just (FoldFailed (S.FileDamaged _)) -> True
+              _ -> False
+        timeout ending imports `shouldThrow` damaged
   where
+    -- Sixty seconds: a wait that never ends fails the test, on a slow
+    -- machine too.
+    ending = 60000000
     withDir f = withSystemTempDirectory "haskoin-store-changes-" (f . (</> "folder"))
     -- two blocks kept, and a fold due at each block above them
     small = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
@@ -234,6 +276,30 @@ bare height tags =
       records = [],
       tags
     }
+
+-- | The most steps that the layer holds with two kept and a fold at each
+-- one above them.
+full :: Int
+full = 6
+
+-- | Import in a thread of its own while no fold can run, until it waits
+-- with a full layer. Then let the folds run, and run an action with it.
+importing :: Folder -> IO () -> (Async () -> IO a) -> IO a
+importing folder imports action = do
+  start <- newEmptyMVar
+  withAsync (takeMVar start >> imports) $ \importer -> do
+    withMVar folder.sediment.upkeep $ \() -> do
+      putMVar start ()
+      blockedWithin 10 [BlockedOnSTM] (asyncThreadId importer) `shouldReturn` Just (ThreadBlocked BlockedOnSTM)
+      fmap (Recent.held . (.layer)) <$> readTVarIO folder.sediment.published `shouldReturn` Just full
+    action importer
+
+-- | Write over the start of the files of the addresses.
+damage :: FilePath -> IO ()
+damage dir = do
+  files <- filter (\f -> "addresses" `isPrefixOf` f && ".run" `isSuffixOf` f) <$> listDirectory dir
+  files `shouldSatisfy` (not . null)
+  forM_ files $ \f -> withBinaryFile (dir </> f) ReadWriteMode (`B8.hPut` "damaged")
 
 -- | A tag of the newest view of the folder.
 tagNow :: Folder -> ByteString -> IO (Maybe ByteString)

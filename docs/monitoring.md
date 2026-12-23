@@ -307,14 +307,15 @@ The metrics of the block store:
 | `store.block_prefetch` | timing | Reading the block's undo record and finding the outputs that it spends |
 | `store.block_read_unspents` | timing | Of those: finding the outputs that the block spends |
 | `store.block_apply` | timing | The rules, in memory |
-| `store.block_write` | timing | Putting the step of the block on the recent layer |
+| `store.block_write` | timing | Putting the step of the block on the recent layer, with the wait for a fold when the layer is full (232 blocks) |
 | `store.last_block_ms`, `store.last_block_prepare_ms`, `store.last_block_prefetch_ms`, `store.last_block_apply_ms`, `store.last_block_write_ms` | gauge | The same times of the latest block, kept until the next one, so that a chart averaging seconds shows them right at any zoom |
 | `store.block_pool`, `store.block_tip` | timing | Sent by the keeper alone, once for each move of the fleet tip: milliseconds from the end of the import of a block until the shared mempool is in step with the keeper's node again, and of those, until the keeper moved the fleet tip to the block. `store.block` does not count them ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after a block") |
 | `store.last_block_pool_ms`, `store.last_block_tip_ms` | gauge | The same times of the latest block, kept until the next one |
 | `store.mempool_lost` | counter | Gaps in the node's messages of the mempool (`sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node) that the store saw, the start of each subscription left out. Each makes the store read the node's mempool again; many say that the store reads its ZeroMQ socket too slowly |
 
 A slow `store.block_prefetch` is the disk, and `store.block_read_unspents` says whether it
-waited for the unspent outputs; the other stages are mostly CPU.
+waited for the unspent outputs. A slow `store.block_write` is an import that waits for a fold or a join: the disk
+too, in a store that catches up. The other stages are mostly CPU.
 
 The metrics of the fleet's cache ([xpub-indexing.md](xpub-indexing.md)). Each counter is raised at the member's
 turn by what it counted since the last, and each gauge is set then.
@@ -424,8 +425,9 @@ Read it in this order:
    the blocks in memory into the files, and at each join of a small file of new changes (`recent`) into its
    large one.
 3. **The blocks in memory.** `layer-steps` counts them and `layer-bytes` is what they take: 100 to 116 blocks
-   once the chain is that long. A number that keeps growing says that folds do not happen. `kept-steps` of them
-   stay at each fold: a reorganisation deeper than that needs a rebuild.
+   at the tip, once the chain is that long. There are more while a fold or a join runs and the store catches up, and
+   never more than 232: the import then waits for the next fold. A number that stays at 232 says that the folds are
+   slower than the import. `kept-steps` of them stay at each fold: a reorganisation deeper than that needs a rebuild.
 
 `best` is the newest block of the store and `settled` the newest one in the files; each is `null` until there is
 one. `records` is `null` for a `run`, which does not count them.
@@ -434,8 +436,8 @@ one. `records` is `null` for a `run`, which does not count them.
 
 The resident memory of the store is its GHC heap, the newest blocks of the database and the page cache that the system gives its files.
 
-- **The database** holds the newest blocks in memory (100 to 116) and reads the rest from its files, which the
-  system's page cache keeps: memory that the heap leaves free goes to that cache
+- **The database** holds the newest blocks in memory (100 to 116 at the tip, never more than 232) and reads the
+  rest from its files, which the system's page cache keeps: memory that the heap leaves free goes to that cache
   ([Configuration](configuration.md#database)). `/dbstats` shows the steps held
   ([Database statistics](#database-statistics)).
 - **The heap** gives memory back to the system as soon as it no longer needs it. The executable is built with

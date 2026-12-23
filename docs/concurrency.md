@@ -155,7 +155,7 @@ The block files are the node's; nothing in the store writes them.
 
 | State | Machine | Rule |
 | --- | --- | --- |
-| the recent layer of the database, with the places of each block in the node's files | the importer, one step for each block | single owner: the follower's thread |
+| the recent layer of the database, with the places of each block in the node's files | the importer, one step for each block; the settler takes the oldest at a fold | single owner: the follower's thread. It waits in STM, with no lock held, while the layer holds 232 steps |
 | the files of the database and their manifest | the settler thread, at each fold or join (`maintain`) | single owner: the settler. It is woken by each push, and a new manifest is one rename |
 | the open files of the reader of the node's files | `Haskoin.Store.BlockFiles`, one `IORef` | one `atomicModifyIORef'` per change |
 
@@ -165,6 +165,11 @@ other is closed.
 A reader of the database never sees half a block: a step is one push on the layer, and the web server reads through
 a view that the follower's thread takes right after the push (`noteBest`). A view holds the files of one manifest
 and one value of the layer, both immutable, so a fold or a later block changes nothing it reads.
+
+The importer waits for the settler, and the settler never waits for the importer: with a full layer a fold is due
+or running, and the push that filled the layer woke the settler. Taking a block back waits for no fold, so a
+reorganisation makes room by itself. The settler's thread is linked to the main one: when a fold fails, or finds a
+damaged file, the store stops, which ends the wait of the importer.
 
 A reader of the block files takes no lock. It reads at a place that the database gave it, and the node may
 write other bytes there after a crash, so a block leaves the reader only if its header has the hash asked for

@@ -214,12 +214,14 @@ files that make up the database now. A new manifest is written beside the old on
 rename is the only commit. The files are made by the library `sediment`; the store gives it the tables below and the
 rules that join records (`Haskoin.Store.Database.Schema`, the bytes of every record in `Haskoin.Store.Database.Records`).
 
-The newest 100 to 116 blocks are not in the files yet. Each block that the store imports is one **step**: what that
-block adds to every table. The steps not yet on disk are the **recent layer**, an immutable value in memory. Every 16
-blocks, a **fold** moves the oldest steps to the files and writes a new manifest. A **join** now and then rewrites the
-files of a table as one. The store folds and joins in a thread of its own, when the import tells it that there is a
-new block (an event, not a clock). A **view** is the files of one manifest and the layer at one step. It never
-changes, and a request reads one view.
+The newest blocks are not in the files yet: 100 to 116 at the tip. Each block that the store imports is one **step**:
+what that block adds to every table. The steps not yet on disk are the **recent layer**, an immutable value in memory.
+Every 16 blocks, a **fold** moves the oldest steps to the files and writes a new manifest. A **join** now and then
+rewrites the files of a table as one. The store folds and joins in a thread of its own, when the import tells it that
+there is a new block (an event, not a clock). A store that catches up may import faster than that thread writes. So
+the layer has a bound, 232 blocks, twice those that make a fold due: the import waits there until a fold has taken
+some. A **view** is the files of one manifest and the layer at one step. It never changes, and a request reads one
+view.
 
 | Table | What it is | Its key or index |
 | --- | --- | --- |
@@ -499,7 +501,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
   exact gap, and keeps a tree of the balances of their addresses in the Redis that the stores of a fleet share.
   Any store answers at once.
 - **Bounded resources.** API limits stop one request from monopolising the server, slow event clients are dropped,
-  and the recent layer is bounded: 100 to 116 blocks in memory.
+  and the recent layer is bounded: 100 to 116 blocks in memory at the tip, and never more than 232.
 - **Operable.** A health endpoint that tells a load balancer when an instance is behind, StatsD metrics for
   everything, configuration through flags or environment variables, and nothing to configure at all for a store
   beside its node.
@@ -520,7 +522,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
 | Redis on every install | One more server, even for one store on a laptop | One design for one store or many, so one design to test |
 | A store that loses Redis stops | A restart, by systemd or whatever runs it | No code that keeps a store half alive; the node refills the pool |
 | No copy of any block, and a layer of 100 blocks | A reorganisation deeper than 100 blocks makes the store build its database again | A block is taken back with no file read, and an import writes no log and no undo |
-| The newest blocks only in memory | After a crash the store replays up to 116 blocks from the node's files before it takes part in the fleet | One commit for each fold, not for each block; nothing to repair on disk |
+| The newest blocks only in memory | After a crash the store replays the blocks of the layer, 116 at most at the tip and 232 in a catch-up, from the node's files before it takes part in the fleet | One commit for each fold, not for each block; nothing to repair on disk |
 | No resumption of a bootstrap | A bootstrap killed at 90 % starts again | No progress records, no recovery paths to test |
 
 ## Where the code is
