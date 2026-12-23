@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A transaction's record is read once for its body and its spenders.** A
   confirmed transaction asked for by its id read the same record of
   `txs.dat` twice.
+- **Blocks asked for with `notx=true` read one id, not all.** The ids of
+  all the transactions were read, and all but that of the coinbase left
+  out of the answer.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background
