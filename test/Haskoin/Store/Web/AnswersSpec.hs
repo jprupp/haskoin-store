@@ -24,16 +24,17 @@ import Codec.Compression.GZip qualified as GZip
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (newTVarIO, readTVar)
 import Control.Monad (forM, forM_, unless, when)
+import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (putBE, runPut)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sort, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -84,6 +85,8 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTestLog)
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
+import Haskoin.Store.Web (WebConfig (..), hugeItems)
+import Haskoin.Store.Web.State (WebLimits (..))
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
@@ -108,8 +111,9 @@ writeVariable = "HASKOIN_STORE_WRITE_ANSWERS"
 
 spec :: Spec
 spec =
-  describe "the answers of the web server to address and key requests" . sequential . aroundAll withRedis $
+  describe "the answers of the web server to address and key requests" . sequential . aroundAll withRedis $ do
     it "are, byte for byte, the stored answers" (`withBed` answersTest)
+    it "are the same for a huge list, begun again in a turn" (`withBed` hugeTest)
 
 --------------------------------------------------------------------------------
 -- The world
@@ -1025,11 +1029,57 @@ describeDiff old new =
     at = length (takeWhile id (BL.zipWith (==) old new))
     nearby b = tshow (T.decodeUtf8Lenient (BL.toStrict (BL.take 60 (BL.drop (fromIntegral (max 0 (at - 20))) b))))
 
+-- | An address with one output more than a list answered in a slot may have,
+-- and one with as many as it may: a server that admits requests answers
+-- the first from a second view, in a turn, and the second from its first.
+-- Both answers are those of a server with no admission control, which has
+-- no turns and answers everything from its first view.
+hugeTest :: Bed 'BtcRegTest -> IO ()
+hugeTest bed = do
+  coin <- coins bed >>= maybe (fail "No coins") return . listToMaybe
+  stock <- newIORef Map.empty
+  bank <- newIORef []
+  tags <- newIORef Map.empty
+  blocks <- newIORef Map.empty
+  scripts <- mapM (scriptOf bed) [L 1, L 2]
+  let outs = concat (zipWith replicate [hugeItems + 1, hugeItems] scripts)
+      tx = Tx 1 [TxIn coin.outpoint "" (Sequence maxBound)] (map (TxOut (Satoshi 1000)) outs) [] (LockTime 0)
+  mineAt World {bed, bank, stock, tags, blocks} (stamp 1 3600) [tx]
+  names <- mapM (fmap (addrToText) . addressOf bed) [L 1, L 2]
+  let paths = [p | a <- names, p <- ["/address/" <> a <> "/unspent?limit=0", "/address/unspent?limit=0&addresses=" <> a]]
+      asked most = do
+        views <- newIORef (0 :: Int)
+        let change c =
+              c
+                { limits = c.limits {maxRequests = most},
+                  wrapReads = \reads' -> reads' <$ modifyIORef' views (+ 1)
+                }
+        withBedWebWith change bed $ \server ->
+          forM paths $ \p -> do
+            writeIORef views 0
+            answer <- ask server p
+            (answer,) <$> readIORef views
+  plain <- asked 0
+  limited <- asked 32
+  let entries (_, _, body) = length <$> (A.decode body :: Maybe [A.Value])
+  map (entries . fst) plain `shouldBe` map Just [hugeItems + 1, hugeItems + 1, hugeItems, hugeItems]
+  map snd plain `shouldBe` [1, 1, 1, 1]
+  map snd limited `shouldBe` [2, 2, 1, 1]
+  zipWith (\(a, _) (b, _) -> a == b) plain limited `shouldBe` replicate 4 True
+
 -- | A web server of a store made of the bed: its database and member a,
 -- with a node that is always well. Its members take no turn of their own:
 -- the fleet tip moves only when the test moves it.
 withBedWeb :: Bed 'BtcRegTest -> (Server -> IO a) -> IO a
-withBedWeb bed go = withTestLog $ \logger _ -> do
+withBedWeb = withBedWebWith id
+
+-- | 'withBedWeb', with a change to the configuration of the server.
+withBedWebWith ::
+  (WebConfig 'BtcRegTest -> WebConfig 'BtcRegTest) ->
+  Bed 'BtcRegTest ->
+  (Server -> IO a) ->
+  IO a
+withBedWebWith change bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
   withPublisher $ \pub -> do
     let store =
@@ -1043,7 +1093,7 @@ withBedWeb bed go = withTestLog $ \logger _ -> do
               mirror = Nothing
             }
     listening $ \(sock, server) ->
-      withAsync (runWebSocket (webConfig logger store) sock) $ \a -> link a >> go server
+      withAsync (runWebSocket (change (webConfig logger store)) sock) $ \a -> link a >> go server
   where
     wellNode heard =
       HealthReads

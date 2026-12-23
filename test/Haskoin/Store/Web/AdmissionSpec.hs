@@ -7,9 +7,9 @@ module Haskoin.Store.Web.AdmissionSpec (spec) where
 
 import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, orElse, readTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (forM, replicateM)
+import Control.Monad (forM, forM_, replicateM)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
 import Haskoin.Store.Integration.Backoff (pollWithin)
@@ -290,6 +290,198 @@ spec = describe "the limit on the requests answered at once" $ do
       mapM_ (\(g, t) -> move 4 >> putMVar g () >> wait t) (zip gates ts)
       (.refused) <$> load a `shouldReturn` Refusals 0 0 0
 
+  describe "the turns of the huge lists" $ do
+    it "answers no more huge lists at once than there are turns, in the order that they came" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 2 4 10)
+      gates <- replicateM 6 newEmptyMVar
+      begun <- newTVarIO ([] :: [Int])
+      let hasBegun is = timeout 10000000 (atomically (readTVar begun >>= check . (== is))) `shouldReturn` Just ()
+      ts <- forM (zip [1 ..] gates) $ \(i, g) -> do
+        t <- async (turned a (return . Left) (Right () <$ (atomically (modifyTVar' begun (<> [i])) >> takeMVar g)))
+        settleTurns a (min 2 i) 0 (max 0 (i - 2))
+        hasBegun [1 .. min 2 i]
+        return t
+      -- each that ends lets the first in line in, and no other
+      forM_ (zip3 [1 :: Int ..] gates ts) $ \(i, g, t) -> do
+        putMVar g ()
+        wait t `shouldReturn` Right ()
+        settleTurns a (min 2 (6 - i)) 0 (max 0 (4 - i))
+        hasBegun [1 .. min 6 (i + 2)]
+      (.refused) <$> load a `shouldReturn` Refusals 0 0 0
+
+    it "keeps the turns and the slots apart" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      gate <- newEmptyMVar
+      huge <- replicateM 2 (async (turned a (return . Left) (Right () <$ readMVar gate)))
+      settleTurns a 1 0 1
+      -- the one slot is free while the turn is taken and a request waits
+      admitted a (return . Left) (return (Right ())) `shouldReturn` Right ()
+      slot <- async (admitted a (return . Left) (Right () <$ readMVar gate))
+      settle a 1 0
+      settleTurns a 1 0 1
+      putMVar gate ()
+      mapM wait (slot : huge) `shouldReturn` replicate 3 (Right ())
+
+    it "lets a request wait for a turn longer than for a slot, and not for ever" $ do
+      (clock, move) <- handClock
+      a <- newAdmissionWith clock (lists 1 0 10)
+      gate <- newEmptyMVar
+      held <- async (turned a (return . Left) (Right () <$ takeMVar gate))
+      settleTurns a 1 0 0
+      late <- async (turned a (return . Left) (return (Right ())))
+      settleTurns a 1 0 1
+      -- a slot is waited for ten seconds, a turn thirty
+      move 29999 >> sweep a
+      settleTurns a 1 0 1
+      move 1 >> sweep a
+      wait late `shouldReturn` Left WaitedTooLong
+      settleTurns a 1 0 0
+      (.refused) <$> load a `shouldReturn` Refusals {full = 0, waited = 1, shed = 0}
+      putMVar gate ()
+      wait held `shouldReturn` Right ()
+
+    it "refuses a huge list that finds the line for a turn full" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 1)
+      gate <- newEmptyMVar
+      ts <- replicateM 2 (async (turned a (return . Left) (Right () <$ readMVar gate)))
+      settleTurns a 1 0 1
+      turned a (return . Left) (return (Right ())) `shouldReturn` Left LineFull
+      (.refused) <$> load a `shouldReturn` Refusals {full = 1, waited = 0, shed = 0}
+      putMVar gate ()
+      mapM wait ts `shouldReturn` replicate 2 (Right ())
+
+    it "passes the turn of a slow reader on once it is old, and lets its answer go on" $ do
+      (clock, move) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      slowGate <- newEmptyMVar
+      gate <- newEmptyMVar
+      slow <- async (turned a (return . Left) (Right "slow" <$ takeMVar slowGate))
+      settleTurns a 1 0 0
+      -- as long as nobody waits, the turn is kept, however old
+      move 20000 >> sweep a
+      settleTurns a 1 0 0
+      next <- async (turned a (return . Left) (Right ("next" :: String) <$ takeMVar gate))
+      settleTurns a 1 0 1
+      sweep a
+      settleTurns a 1 1 0
+      third <- async (turned a (return . Left) (return (Right "third")))
+      settleTurns a 1 1 1
+      -- a turn is counted from when it was given
+      move 4999 >> sweep a
+      settleTurns a 1 1 1
+      -- the end of the slow answer gives back its place, and no turn
+      putMVar slowGate ()
+      wait slow `shouldReturn` Right ("slow" :: String)
+      settleTurns a 1 0 1
+      putMVar gate ()
+      mapM wait [next, third] `shouldReturn` [Right "next", Right "third"]
+      settleTurns a 0 0 0
+
+    it "passes no turn on while every place is taken" $ do
+      (clock, move) <- handClock
+      a <- newAdmissionWith clock (lists 1 1 10)
+      firstGate <- newEmptyMVar
+      gate <- newEmptyMVar
+      first <- async (turned a (return . Left) (Right () <$ takeMVar firstGate))
+      settleTurns a 1 0 0
+      behind <- forM [1, 2] $ \i -> do
+        t <- async (turned a (return . Left) (Right () <$ readMVar gate))
+        settleTurns a 1 0 i
+        return t
+      move 5000 >> sweep a
+      settleTurns a 1 1 1
+      -- the second is old too, and the only place is the first's
+      move 5000 >> sweep a
+      settleTurns a 1 1 1
+      -- which it gives back
+      putMVar firstGate ()
+      wait first `shouldReturn` Right ()
+      sweep a
+      settleTurns a 1 1 0
+      putMVar gate ()
+      mapM wait behind `shouldReturn` replicate 2 (Right ())
+      settleTurns a 0 0 0
+
+    it "gives the turn back when the request fails, and the line forgets one that is stopped" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      r <- try (turned a (const (return ())) (throwIO (ErrorCall "broken")))
+      r `shouldBe` Left (ErrorCall "broken")
+      settleTurns a 0 0 0
+      gate <- newEmptyMVar
+      held <- async (turned a (const (return ())) (takeMVar gate))
+      settleTurns a 1 0 0
+      stopped <- async (turned a (const (return ())) (return ()))
+      settleTurns a 1 0 1
+      behind <- async (turned a (const (return False)) (return True))
+      settleTurns a 1 0 2
+      cancel stopped
+      settleTurns a 1 0 1
+      -- one that is stopped in its turn passes it on
+      cancel held
+      wait behind `shouldReturn` True
+      settleTurns a 0 0 0
+
+    it "answers a request that needs a turn again, once its slot is given back" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      tries <- newIORef []
+      let answer turn = do
+            l <- load a
+            modifyIORef' tries (<> [(turn, l.busy, l.turns)])
+            if turn then return "answered" else throwIO NeedsTurn
+          enter turn = (if turn then turned a else admitted a) (return . show)
+      orTurned a (\turn -> enter turn (answer turn)) `shouldReturn` "answered"
+      readIORef tries `shouldReturn` [(False, 1, 0), (True, 0, 1)]
+      -- any other exception is the request's own
+      r <- try (orTurned a (\_ -> throwIO (ErrorCall "broken")))
+      r `shouldBe` (Left (ErrorCall "broken") :: Either ErrorCall ())
+
+    it "takes no turns without a ceiling, and answers once" $ do
+      a <- newAdmission (lists 1 0 0) {ceiling = 0}
+      tries <- newIORef []
+      orTurned a $ \turn -> do
+        modifyIORef' tries (<> [turn])
+        turned a (const (return ())) ((.turns) <$> load a >>= (`shouldBe` 0))
+      readIORef tries `shouldReturn` [True]
+
+    it "keeps the controller awake while a request waits for a turn" $ do
+      (clock, _) <- handClock
+      a <- newAdmissionWith clock (lists 1 4 10)
+      let awake = atomically ((True <$ awaitLong a) `orElse` return False)
+      gate <- newEmptyMVar
+      held <- async (turned a (const (return ())) (takeMVar gate))
+      settleTurns a 1 0 0
+      awake `shouldReturn` False
+      next <- async (turned a (const (return ())) (return ()))
+      settleTurns a 1 0 1
+      awake `shouldReturn` True
+      putMVar gate ()
+      mapM_ wait [held, next]
+      awake `shouldReturn` False
+
+-- | One slot, and so many turns, places for answers whose turn lapsed, and
+-- requests in line for a turn, who may wait 30 seconds; a turn is kept five
+-- seconds from the others.
+lists :: Int -> Int -> Int -> Settings
+lists turns places askers =
+  (fixed 1 10)
+    { huge = Turns {atOnce = turns, places = places, askers = askers, longest = 30000000, keep = 5000000}
+    }
+
+-- | Wait until so many huge lists hold a turn, so many go on after theirs
+-- lapsed, and so many wait for one.
+settleTurns :: Admission -> Int -> Int -> Int -> IO ()
+settleTurns a turns lapsed asking =
+  timeout 10000000 (atomically (loadNow a >>= check . (== (turns, lapsed, asking)) . now)) >>= \case
+    Just () -> return ()
+    Nothing -> load a >>= \l -> expectationFailure ("the turns did not settle: " <> show (now l))
+  where
+    now l = (l.turns, l.lapsed, l.asking)
+
 -- | A fixed limit of so many slots, with room for so many in line, who may
 -- wait ten seconds.
 fixed :: Int -> Int -> Settings
@@ -299,7 +491,8 @@ fixed n room =
       floor = n,
       target = 25000,
       room = room,
-      patience = 10000000
+      patience = 10000000,
+      huge = Turns {atOnce = 1, places = 0, askers = 0, longest = 0, keep = 0}
     }
 
 -- | A clock that moves only when told to, by so many milliseconds.

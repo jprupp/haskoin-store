@@ -417,6 +417,12 @@ data WebMetrics = WebMetrics
     -- | the round trip that the controller sees, in microseconds
     capRoundTrip :: !StatGauge,
     capOverloaded :: !StatGauge,
+    -- | huge lists that hold a turn
+    capTurns :: !StatGauge,
+    -- | huge lists that go on after their turn lapsed
+    capTurnsLapsed :: !StatGauge,
+    -- | requests for huge lists that wait for a turn
+    capTurnsWaiting :: !StatGauge,
     capSojourn :: !StatTiming,
     refusedFull :: !StatCounter,
     refusedWaited :: !StatCounter,
@@ -497,6 +503,9 @@ createMetrics s = do
   capUsed <- g "cap.used"
   capRoundTrip <- g "cap.round_trip_us"
   capOverloaded <- g "cap.overloaded"
+  capTurns <- g "cap.turns"
+  capTurnsLapsed <- g "cap.turns_lapsed"
+  capTurnsWaiting <- g "cap.turns_waiting"
   capSojourn <- newStatTiming s "web.cap.sojourn" 1
   refusedFull <- newStatCounter s "web.cap.refused_full" 1
   refusedWaited <- newStatCounter s "web.cap.refused_waited" 1
