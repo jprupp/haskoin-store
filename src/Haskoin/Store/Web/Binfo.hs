@@ -332,7 +332,7 @@ binfoUnspents st p r =
         min_conf = saturate r.confirmations
     mapM_ derivableOr400 keys
     -- the confirmations are counted at the block of the request
-    height <- (.height) <$> requestBlock p
+    height <- requestHeight p
     let mn u = min_conf > u.confirmations
     bus <-
       withResult (p.query.walletCoins keys (HashSet.toList addrs)) $ \c ->
@@ -1299,14 +1299,13 @@ binfoPubKeyHash st hex =
     binfoAddressHash st addr
 
 -- | The height of the block of the request, the fleet tip
--- ('requestBlock').
+-- ('requestHeight').
 binfoBlockCount :: WebState n -> Pinned n -> () -> IO Word32
-binfoBlockCount st p _ = withMetrics st (.binfoQgetblockcount) $ (.height) <$> requestBlock p
+binfoBlockCount st p _ = withMetrics st (.binfoQgetblockcount) $ requestHeight p
 
 -- | The hash of the block of the request.
 binfoLatestHash :: WebState n -> Pinned n -> () -> IO H.BlockHash
-binfoLatestHash st p _ =
-  withMetrics st (.binfoQlatesthash) $ H.headerHash . (.header) <$> requestBlock p
+binfoLatestHash st p _ = withMetrics st (.binfoQlatesthash) $ return p.block
 
 -- | The subsidy of the block after that of the request, in coins
 -- ('Haskoin.Store.Common.nextSubsidy'): a tenth of that of a block of ten
@@ -1315,6 +1314,5 @@ binfoLatestHash st p _ =
 binfoSubsidy :: (KnownNetwork n) => WebState n -> Pinned n -> () -> IO Double
 binfoSubsidy st p _ =
   withMetrics st (.binfoQbcperblock) $ do
-    b <- requestBlock p
-    paid <- C.nextSubsidy st.net p.query b.height
+    paid <- C.nextSubsidy st.net p.query =<< requestHeight p
     return ((/ (100 * 1000 * 1000)) (fromIntegral paid))

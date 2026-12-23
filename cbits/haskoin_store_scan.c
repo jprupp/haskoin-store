@@ -968,12 +968,16 @@ static void scan_tx(struct cursor *c, const uint8_t *block,
     }
 }
 
-int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
-                             uint8_t id[HASH])
+/*
+ * Scans the transaction that these bytes start with, read alone, and gives
+ * the status of the scan: HASKOIN_STORE_SCAN_TRUNCATED when it does not
+ * end in them. On a network without SegWit ("witness" is 0), the flags of
+ * the extended format are ones that no node of it knows.
+ */
+static uint32_t scan_alone(const uint8_t *bytes, uint32_t size, int witness,
+                           struct haskoin_store_scan_tx *tx,
+                           struct waiting_tx *waiting)
 {
-    /* The places of a scan are numbers of 32 bits */
-    if (size > UINT32_MAX)
-        return 0;
     struct refusal refusal = {HASKOIN_STORE_SCAN_OK, 0};
     struct cursor c = {bytes,
                        bytes + size,
@@ -981,14 +985,42 @@ int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
                        HASKOIN_STORE_SCAN_TRUNCATED,
                        HASKOIN_STORE_SCAN_BAD_SIZE,
                        &refusal};
+    uint64_t amount = 0;
+    scan_tx(&c, bytes, tx, &amount, NULL, waiting);
+    if (ok(&c) && !witness && tx->base_size != tx->size)
+        return HASKOIN_STORE_SCAN_BAD_FLAGS;
+    return refusal.status;
+}
+
+int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
+                             uint8_t id[HASH])
+{
+    /* The places of a scan are numbers of 32 bits */
+    if (size > UINT32_MAX)
+        return 0;
     struct haskoin_store_scan_tx tx;
     struct waiting_tx waiting;
-    uint64_t amount = 0;
-    scan_tx(&c, bytes, &tx, &amount, NULL, &waiting);
-    if (!ok(&c) || c.at != c.end || (!witness && tx.base_size != tx.size))
+    if (scan_alone(bytes, (uint32_t)size, witness, &tx, &waiting) !=
+            HASKOIN_STORE_SCAN_OK ||
+        tx.size != size)
         return 0;
     haskoin_sha256d_ranges(id, waiting.message.ranges, waiting.message.count);
     return 1;
+}
+
+uint32_t haskoin_store_scan_tx_size(const uint8_t *bytes, size_t size,
+                                    int witness, uint32_t *tx_size)
+{
+    /* The places of a scan are numbers of 32 bits, and no transaction
+     * needs more */
+    if (size > UINT32_MAX)
+        size = UINT32_MAX;
+    struct haskoin_store_scan_tx tx;
+    struct waiting_tx waiting;
+    uint32_t status = scan_alone(bytes, (uint32_t)size, witness, &tx, &waiting);
+    if (status == HASKOIN_STORE_SCAN_OK)
+        *tx_size = tx.size;
+    return status;
 }
 
 /* ---- The merkle root ---- */

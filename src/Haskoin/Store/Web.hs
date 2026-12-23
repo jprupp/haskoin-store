@@ -1,4 +1,3 @@
-{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
@@ -111,6 +110,9 @@ module Haskoin.Store.Web
     readBlockLimit,
     Cost (..),
     protectAsked,
+    asksLittle,
+    heldAddresses,
+    heldTxs,
     AfterMove (..),
     afterMove,
     answeredAgain,
@@ -135,11 +137,6 @@ module Haskoin.Store.Web
     rawBlock,
     rawHex,
 
-    -- * The Date header
-    Dated,
-    newDatedAt,
-    dateNowAt,
-
     -- * Reports
     onChangeWith,
 
@@ -149,13 +146,11 @@ module Haskoin.Store.Web
     rerunOnWith,
 
     -- * Logging
-    logIt,
-    logItWith,
     ailments,
   )
 where
 
-import Control.Concurrent (ThreadId, forkIOWithUnmask, getNumCapabilities, killThread, myThreadId, threadDelay)
+import Control.Concurrent (ThreadId, forkOnWithUnmask, getNumCapabilities, killThread, myThreadId, threadDelay)
 import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.STM
@@ -166,15 +161,17 @@ import Control.Concurrent.STM
     modifyTVar',
     newTQueueIO,
     newTVarIO,
+    orElse,
     readTQueue,
     readTVar,
     readTVarIO,
+    registerDelay,
     retry,
     stateTVar,
     writeTQueue,
     writeTVar,
   )
-import Control.Exception (Exception, SomeException, catch, evaluate, fromException, mask_, throwIO, try)
+import Control.Exception (Exception, SomeException, catch, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
 import Control.Monad (forM, forM_, forever, unless, when)
 import Data.Bifunctor (bimap)
@@ -187,19 +184,15 @@ import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Time.Clock.System (SystemTime (..), getSystemTime, systemToUTCTime)
-import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Block qualified as H
 import Haskoin.Network (KnownNetwork, Net)
 import Haskoin.Store.Api.Addresses qualified as Api
@@ -226,7 +219,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
+import Haskoin.Store.Exception (bracket, bracket_, finally, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
@@ -245,9 +238,7 @@ import Haskoin.Store.Fleet.PoolView (PoolView (..))
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log
-  ( LogLevel (..),
-    Logger (..),
-    logDebug,
+  ( Logger (..),
     logError,
     logInfo,
     logWarn,
@@ -265,6 +256,7 @@ import Haskoin.Store.Web.Admission
     Settings (..),
     Turns (..),
     admitted,
+    apart,
     loadNow,
     newAdmission,
     orTurned,
@@ -276,6 +268,7 @@ import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
 import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
 import Haskoin.Store.Web.Events
+import Haskoin.Store.Web.Finish (finishing, fmtReq, newFinishing)
 import Haskoin.Store.Web.Health
 import Haskoin.Store.Web.Mempool
 import Haskoin.Store.Web.Publish qualified as Publish
@@ -290,23 +283,13 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
-    methodGet,
-    methodHead,
-    status429,
-    status503,
-    statusIsClientError,
-    statusIsServerError,
+    hContentType,
   )
-import Network.Socket (SockAddr (SockAddrUnix), Socket)
+import Network.Socket (Socket)
 import Network.Wai
   ( Application,
-    Middleware,
     Request (..),
     ResponseReceived,
-    mapResponseHeaders,
-    responseBuilder,
-    responseStatus,
-    responseToStream,
   )
 import Network.Wai.Handler.Warp
   ( defaultSettings,
@@ -330,13 +313,10 @@ import Network.WebSockets.Connection.PingPong
     defaultPingPongOptions,
     withPingPong,
   )
-import Numeric (showFFloat)
 import System.Metrics.StatsD
 -- Nothing of it is used: the import is what keeps its version bound (package.yaml)
 import System.TimeManager ()
 import System.Timeout (timeout)
-import Warpy.Compression qualified as Compression
-import Warpy.Cors qualified as Cors
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error qualified as Warpy
 import Warpy.OpenApi qualified as OpenApi
@@ -368,18 +348,21 @@ runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
 
 -- | Run the web server with a function of Warp that serves an application
 -- with the settings given. The application is made by warpy-server of the
--- endpoint values of haskoin-client (@webRoutes@), behind the middleware for
--- logs, the date, compression, the header that lets any origin make
--- requests, and the counts of answers. The settings are Warp's defaults,
--- with connections that end with the server (@ownedConnections@) and the
--- timeout of a silent connection of the configuration (@idleTimeout@):
--- build on them, and do not start from 'defaultSettings'.
+-- endpoint values of haskoin-client (@webRoutes@), with the logs, the counts
+-- of answers, the compression and the headers of every answer around it
+-- ("Haskoin.Store.Web.Finish"). The settings are Warp's defaults,
+-- with connections that are held on the cores in turn and end with the
+-- server (@ownedConnections@), and the timeout of a silent connection of
+-- the configuration (@idleTimeout@): build on them, and do not start from
+-- 'defaultSettings'.
 serveWeb :: (KnownNetwork n) => WebConfig n -> (Warp.Settings -> Application -> IO ()) -> IO ()
 serveWeb = withWebApplication
 
--- | Run Warp with settings whose connections end when it ends: each
--- connection that is still open then has its thread killed, which closes
--- the connection.
+-- | Run Warp with settings whose connections are held on the cores in
+-- turn, and end when it ends: each connection that is still open then has
+-- its thread killed, which closes the connection.
+--
+-- = Connections that end with the server
 --
 -- Warp forks a thread for each connection, and stopping Warp stops its
 -- loop that accepts them and nothing else: a connection goes on until its
@@ -390,28 +373,57 @@ serveWeb = withWebApplication
 -- So each thread of a connection is forked here ('setFork'), and kept in
 -- a set while it runs. The parent adds it, under a mask, before the
 -- thread may start, so a thread is never running unseen; the thread takes
--- itself out as it ends. Killing a thread returns once the thread has the
--- exception, which is out of any call that it was in, so nothing of the
--- server is used after this returns. Warp's graceful shutdown waits for
--- the connections, and a stream of events does not end.
+-- itself out as it ends. This returns once the set is empty: a thread that
+-- is killed has cleanups to run, and may have to stop another that answers
+-- for it ('apart'), and the store that it reads must not be closed before.
+-- Warp's graceful shutdown waits for the connections to end by themselves,
+-- and a stream of events does not.
 --
--- The threads are not held on a core ('Control.Concurrent.forkOn'), though
--- GHC then often moves a connection to another core between two requests.
--- One long request that computes on a held thread can put the delay that
--- the congestion control reads over its target while other cores are idle,
--- and the limit on long requests does not grow meanwhile
--- ("Haskoin.Store.Web.Congestion").
+-- The threads that are still there after a second are killed again, and so
+-- on each second, since Warp's own cleanup may wait for the client. Over
+-- TLS it says goodbye, which waits for ever if the client has stopped
+-- reading and the socket is full, and then gives the client 5 seconds to
+-- close too. Each kill ends one such wait. It does not cut short what the
+-- store gives back, a view, a slot or a thread apart: those cleanups cannot
+-- be interrupted ("Haskoin.Store.Exception"). A limit on the wait, in place
+-- of the kills, would return with a thread that may still read the store.
+--
+-- Over HTTP\/2 that holds for the thread of the connection alone. The
+-- library has told the threads that answer its requests to stop by then,
+-- and does not wait for them.
+--
+-- = Held on the cores in turn
+--
+-- The thread of each connection starts on the next core and stays there
+-- ('forkOnWithUnmask'). When a request arrives, GHC's manager of input and
+-- output wakes the thread on its core, and the core then has two threads
+-- to run. GHC gives one that is not held to a core that has none, and
+-- wakes that core for it. So a connection that is not held runs nearly
+-- each request on another core, and pays for one more wake of a thread of
+-- the system.
+--
+-- The price: a request waits for whatever else computes on its core, and
+-- cannot go to an idle one. So nothing may compute for long on the thread
+-- of a connection: long work runs 'apart', on a thread that is not held.
 ownedConnections :: (Warp.Settings -> IO a) -> IO a
 ownedConnections run = do
   live <- newTVarIO (Set.empty :: Set ThreadId)
+  started <- newIORef (0 :: Int)
   let fork :: ((forall b. IO b -> IO b) -> IO ()) -> IO ()
       fork io = mask_ $ do
         added <- newEmptyMVar
+        core <- atomicModifyIORef' started (\count -> (count + 1, count))
         let gone = myThreadId >>= \me -> atomically (modifyTVar' live (Set.delete me))
-        t <- forkIOWithUnmask $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
+        t <- forkOnWithUnmask core $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
         atomically (modifyTVar' live (Set.insert t))
         putMVar added ()
-  run (setFork fork defaultSettings) `finally` (readTVarIO live >>= mapM_ killThread)
+      -- it runs where no exception gets in ('finally'), a 'timeout' neither
+      end = do
+        readTVarIO live >>= mapM_ killThread
+        late <- registerDelay 1000000
+        ended <- atomically $ (True <$ (readTVar live >>= check . Set.null)) `orElse` (False <$ (readTVar late >>= check))
+        unless ended end
+  run (setFork fork defaultSettings) `finally` end
 
 -- | The fewest long requests answered at once for each core: the floor of
 -- the limit that adapts ("Haskoin.Store.Web.Admission"), where it starts,
@@ -494,7 +506,7 @@ admissionSettings cores most idle =
     atOnce = max 1 (min most (hugeTurnsPerCore * cores))
 
 -- | The seconds that a request may take before the log warns of it, five
--- ('logIt').
+-- ("Haskoin.Store.Web.Finish").
 slowRequest :: Word32
 slowRequest = 5
 
@@ -573,17 +585,23 @@ withWebApplication config serve = do
       -- fleet tip, and a long one in a slot of the admission controller,
       -- or told that the server is full. One that finds its list huge
       -- ('unlessHuge') gives its slot and its view back, and is answered
-      -- from the start in a turn ('orTurned').
+      -- from the start in a turn ('orTurned'). The slot is asked for by the
+      -- thread of the connection, which also makes and sends the answer if
+      -- the request asks for little (@little@ of t'Meta'). Any other long
+      -- answer, and each one in a turn, is made and sent by a thread apart
+      -- ('apart').
       aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
-          -- a report of the store's own state: no pinned state
-          Light -> do
-            handled <- newIORef False
-            next (Ctx st Nothing (return ()) handled False req)
+          -- a report of the store's own state: no pinned state, and
+          -- nothing that would have it answered again
+          Light -> next (Ctx st Nothing (return ()) False req)
           Short -> scopedW False
           Long -> orTurned admission $ \turn ->
-            within (if turn then turned admission else admitted admission) (scopedW turn)
+            let stays = not turn && maybe False (`asksLittle` req) meta.little
+             in within
+                  (if turn then turned admission else admitted admission)
+                  (if stays then scopedW turn else apart (scopedW turn))
         where
           -- a long request, let in by a slot or by a turn
           within ::
@@ -653,7 +671,7 @@ withWebApplication config serve = do
               Just Nothing -> behindW
               Just (Just tip) -> do
                 handled <- newIORef False
-                let inFleet p confirm = next (Ctx st (Just p) confirm handled turn req)
+                let inFleet p confirm = next (Ctx st (Just p) (confirm >> writeIORef handled True) turn req)
                     -- a read found the state moved: the request is answered
                     -- again, unless it has begun its answer ('afterMove')
                     moved :: (Exception e) => e -> IO ResponseReceived -> IO ResponseReceived -> IO ResponseReceived
@@ -685,7 +703,7 @@ withWebApplication config serve = do
                 W.maxFormBytes = maxFormBytes config.limits,
                 -- and read a body as a form when its type said so, in any
                 -- method
-                W.readsForm = \_ ct -> ct == Just "application/x-www-form-urlencoded",
+                W.readsForm = const isForm,
                 -- a capture that does not parse is the route's parameter,
                 -- after its unknown parameters, and answered 404
                 W.badCapture = W.RefusedByRoute,
@@ -703,7 +721,7 @@ withWebApplication config serve = do
   -- how many new best blocks the store published, for the health check to
   -- run at each
   newBlock <- newTVarIO (0 :: Int)
-  date <- newDated
+  around <- newFinishing config.logger config.accessLog slowRequest metrics
   -- every loop runs under 'supervised', which logs a failure and starts the
   -- loop again
   let supervise = supervised config.logger
@@ -713,21 +731,11 @@ withWebApplication config serve = do
         withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
           withAsync (feedEvents config feeds) $ \a3 ->
             link a3 >> do
-              let logged = logIt config.logger config.accessLog slowRequest
-                  -- a WebSocket goes to its route at once, before the log
-                  -- and the rest
-                  app req
+              -- a WebSocket goes to its route at once, without the log and
+              -- the rest
+              let app req
                     | isWebSocketsReq req = warpyApp req
-                    | otherwise =
-                        ( logged
-                            . dated date
-                            . Cors.anyOrigin
-                            . headed
-                            . compressed
-                            . counted metrics
-                        )
-                          warpyApp
-                          req
+                    | otherwise = finishing around warpyApp req
               ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
   where
     priceUpdater pricing ticker' =
@@ -796,77 +804,6 @@ withWebApplication config serve = do
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
         _ -> return ()
-    -- answers are compressed with zstd for a client that says it reads
-    -- it, and with gzip for one that reads only that: JSON shrinks several
-    -- times over, and zstd takes a quarter of the time of gzip on a long
-    -- answer. The middleware also puts @Vary: Accept-Encoding@ on every
-    -- answer whose form depends on what the client reads, so that a cache
-    -- between the client and the server does not give a compressed answer
-    -- to a client that cannot read it; nothing else here touches @Vary@.
-    -- The events are left alone: a stream that stays open for hours, of
-    -- small events, which would hold a compressor (1.4 MB with zstd) for
-    -- each client and save little.
-    compressed =
-      either (error . T.unpack) id $
-        Compression.compressing
-          Compression.defaultCompression {Compression.exempt = \req -> pathInfo req == ["events"]}
-
--- | Give every response the @Date@ header from the store's own clock
--- (@dateNow@), so that Warp does not add its own.
---
--- Warp keeps the date in a value that it makes again once a second and
--- does not compute until a response needs it: the first response of the
--- second computes it, and the others wait for it. When that thread is
--- stopped in the middle, at the end of its time slice on a busy core,
--- every response waits until it runs again. This date is made whole by the
--- first response of each second, which then keeps it for the others
--- (@dateNow@): no response waits for another thread. A thread of its own
--- that made it would wake an idle store twice a second for no response.
-dated :: IORef Dated -> Middleware
-dated ref app req respond =
-  app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
-
--- | Answer a @HEAD@ as the @GET@ of the same address, with its status and
--- headers and an empty body. A body in pieces is dropped unread, so what
--- it would have fetched is not fetched.
-headed :: Middleware
-headed app req respond
-  | req.requestMethod == methodHead =
-      app req {requestMethod = methodGet} $ \res ->
-        let (status, headers, _) = responseToStream res
-         in respond (responseBuilder status headers mempty)
-  | otherwise = app req respond
-
--- | The @Date@ header of now, to keep for @dateNow@.
-newDated :: IO (IORef Dated)
-newDated = getSystemTime >>= newDatedAt
-
--- | @newDated@ at a time given: what a test tells it.
-newDatedAt :: SystemTime -> IO (IORef Dated)
-newDatedAt t = evaluate (datedAt t) >>= newIORef
-
--- | The time now as the @Date@ header of HTTP has it: the header kept, if
--- it is of this second, or made whole and kept. Two responses at the start
--- of a second may each make it; both make the same.
-dateNow :: IORef Dated -> IO C.ByteString
-dateNow ref = getSystemTime >>= dateNowAt ref
-
--- | @dateNow@ at a time given: what a test tells it.
-dateNowAt :: IORef Dated -> SystemTime -> IO C.ByteString
-dateNowAt ref now = do
-  Dated kept header <- readIORef ref
-  if systemSeconds now == kept
-    then return header
-    else do
-      d@(Dated _ made) <- evaluate (datedAt now)
-      writeIORef ref d
-      return made
-
--- | The @Date@ header of a time, computed whole.
-datedAt :: SystemTime -> Dated
-datedAt t = Dated (systemSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" utc)
-  where
-    utc = systemToUTCTime t
 
 -- | Report how full the server is to StatsD, in all and the slots and turns
 -- that each long route holds, when it changes, and at most once in each period
@@ -1185,83 +1122,6 @@ ageDeadline b = case b.maxAge of
   where
     us limit = (toInteger limit - toInteger b.age + 1) * 1000000
 
--- | Middleware that logs every request with its response status. Only an
--- error of the server is logged as one: a request that the server could
--- not answer although nothing was wrong with it (500).
---
--- A request that the client got wrong (400, 404) is the client's error,
--- and a public server gets them all day. A 503 is the server saying that
--- it is not ready, which its health check and its fleet already report.
--- Both are logged for debugging, as successes are; logged as errors they
--- hid the ones that are.
---
--- A request that took a number of seconds or more to answer gets a
--- warning, with how long it took: @slowRequest@ in a store, less in a
--- test of it. That is the one thing
--- about a single request that says something of the server: a query that
--- reads far more than it should, or a database that has become slow. The
--- time runs until the last byte of the response is handed to the
--- connection. A long answer is sent while it is read
--- ("Haskoin.Store.Web.Pieces"), so the time that its status took to make
--- says little: the reads that matter come after it. The price is that a
--- client on a slow line, or a proxy that reads slowly, can make a request
--- slow too. A response cut short, by the client leaving or by a failure,
--- is logged with what it took until then. The stream of events, whose
--- response never ends, is left out.
---
--- With the access log on, every request is logged as information instead
--- of for debugging, with the address of the client and the time it took.
--- It is off by default: a public server has a proxy in front that keeps
--- such a log, and knows the address of the client, where the server sees
--- that of the proxy unless the proxy passes it on in @X-Forwarded-For@.
--- It is for a server that is run without one. A client on a Unix socket
--- ("Haskoin.Store.Web.Listen") has no address and shows as @unix@.
-logIt :: Logger -> Bool -> Word32 -> Middleware
-logIt = logItWith getMonotonicTimeNSec
-
--- | 'logIt' with the clock it reads, in nanoseconds: a test moves it
--- instead of waiting.
-logItWith :: IO Word64 -> Logger -> Bool -> Word32 -> Middleware
-logItWith clock logger access slow app req respond = do
-  start <- clock
-  app req $ \res -> do
-    sent <- respond res `onException` report start res True
-    report start res False
-    return sent
-  where
-    report start res cut = do
-      took <- subtract start <$> clock
-      let s = responseStatus res
-          msg = fmtReq req <> ": " <> fmtStatus s <> if cut then ", cut short" else ""
-          seconds = T.pack (showFFloat (Just 1) (fromIntegral took / 1e9 :: Double) "")
-          millis = T.pack (showFFloat (Just 1) (fromIntegral took / 1e6 :: Double) "")
-          client = case lookup "X-Forwarded-For" (requestHeaders req) of
-            Just given -> T.strip (T.takeWhile (/= ',') (T.decodeUtf8Lenient given))
-            Nothing -> case remoteHost req of
-              -- a client on a Unix socket has no address
-              SockAddrUnix _ -> "unix"
-              a -> T.pack (show a)
-      if
-        | statusIsServerError s && s /= status503 -> logError logger msg
-        | access -> logInfo logger (client <> " " <> msg <> ", " <> millis <> " ms")
-        | logger.level <= LevelDebug -> logDebug logger msg
-        | otherwise -> return ()
-      when (took >= fromIntegral slow * 1_000_000_000 && pathInfo req /= ["events"]) $
-        logWarn logger ("Slow request, " <> seconds <> " seconds: " <> msg)
-
--- | Describe a request for logs.
-fmtReq :: Request -> Text
-fmtReq req =
-  let m = requestMethod req
-      v = httpVersion req
-      p = rawPathInfo req
-      q = rawQueryString req
-   in T.decodeUtf8 (m <> " " <> p <> q <> " " <> T.encodeUtf8 (T.pack (show v)))
-
--- | Describe a response status for logs.
-fmtStatus :: Status -> Text
-fmtStatus s = T.pack (show (statusCode s)) <> " " <> T.decodeUtf8Lenient (statusMessage s)
-
 -- | What a request to a route may cost the server, roughly. A 'Light' or
 -- 'Short' route is answered at once; only so many 'Long' ones run at once
 -- ("Haskoin.Store.Web.Admission"), and the next ones wait their turn.
@@ -1276,6 +1136,9 @@ fmtStatus s = T.pack (show (statusCode s)) <> " " <> T.decodeUtf8Lenient (status
 -- of a transaction is 'Short', and long with @protect=true@, which reads
 -- as many transactions and balances as the transaction has inputs and
 -- addresses.
+--
+-- The cost says how a request is admitted. Which thread then answers a
+-- long one does depend on the request ('asksLittle').
 data Cost
   = -- | answered from memory alone, like a health check
     Light
@@ -1331,29 +1194,27 @@ withPinned ::
   Once (Publish.Decision n) ->
   (Pinned n -> IO () -> IO a) ->
   IO (Maybe a)
-withPinned config m view tip o action = case decodeSmall tip of
-  Left _ -> return Nothing
-  Right block ->
-    answeringFrom m view tip $ \pin r pool confirm -> do
-      given <-
-        config.wrapReads
-          Reads
-            { pool,
-              proofs =
-                ProofReads
-                  { ids = memberProofIds m,
-                    proof = fmap (fmap proofValue) . memberProof m
-                  }
-            }
-      query <- fleetQuery m pin r given.pool
-      action
-        Pinned
-          { block,
-            query,
-            proofs = given.proofs,
-            effect = o
+withPinned config m view tip o action =
+  answeringFrom m view tip $ \block pin r pool confirm -> do
+    given <-
+      config.wrapReads
+        Reads
+          { pool,
+            proofs =
+              ProofReads
+                { ids = memberProofIds m,
+                  proof = fmap (fmap proofValue) . memberProof m
+                }
           }
-        confirm
+    query <- fleetQuery m pin r given.pool
+    action
+      Pinned
+        { block,
+          query,
+          proofs = given.proofs,
+          effect = o
+        }
+      confirm
 
 -- | The pinned state of a request to a route that reads one: every route
 -- but the light ones, which 'W.around' answers without one. A route that
@@ -1432,7 +1293,7 @@ data AfterMove
   deriving stock (Eq, Show)
 
 -- | What a request does after a move ('AfterMove'), from whether its
--- answer has begun (the flag @handled@ of @Ctx@, set when the handler
+-- answer has begun (@answered@ of @Ctx@ notes it, when the handler
 -- has its answer, or the first piece of an answer in pieces) and how many
 -- more times it may be answered. Both moves go through it, so that no
 -- move can have a request answered twice on one connection.
@@ -1454,7 +1315,12 @@ data Meta = Meta
     -- | when a request to a route that is not 'Long' is long all the
     -- same, told from its raw query string before its parameters are read
     -- (@POST \/transactions?protect=true@): see 'Cost'
-    longWhen :: !(Maybe (Request -> Bool))
+    longWhen :: !(Maybe (Request -> Bool)),
+    -- | the parameters that list what a request to a 'Long' route names,
+    -- each with the most that it may name, if the thread of the connection
+    -- answers one that asks for little ('asksLittle'); 'Nothing' if a
+    -- thread apart answers them all
+    little :: !(Maybe [(C.ByteString, Int)])
   }
 
 -- | The cost of a request to a route: that of the route, or 'Long' when
@@ -1470,20 +1336,66 @@ costOf meta req = case meta.longWhen of
 protectAsked :: Request -> Bool
 protectAsked req = ("protect", Just "true") `elem` queryString req
 
+-- | Whether a long request asks for so little that the thread of its
+-- connection, which is held on a core, may answer it: it has each of these
+-- parameters once, with no more items than the number beside it, and it
+-- skips nothing (@offset@), since what is skipped is read too.
+--
+-- The answer may still be long: a few addresses can have a huge list. Its
+-- first pages are then read here, and the rest in a turn, on a thread
+-- apart ('unlessHuge').
+--
+-- It is told from the query alone. So a request that brings a form is not
+-- little, whatever its query says: the body can name anything, and is yet
+-- to be read.
+asksLittle :: [(C.ByteString, Int)] -> Request -> Bool
+asksLittle lists req =
+  not (isForm (lookup hContentType (requestHeaders req)))
+    && isNothing (lookup "offset" query)
+    && all few lists
+  where
+    query = queryString req
+    few (name, most) = case [value | (key, value) <- query, key == name] of
+      [Just items] -> C.count ',' items < most
+      _ -> False
+
+-- | The most addresses that a request may name and be answered on the
+-- thread of its connection ('asksLittle').
+heldAddresses :: Int
+heldAddresses = 100
+
+-- | The most transactions that a request may name and be answered on the
+-- thread of its connection ('asksLittle'): those of a list too short to be
+-- shared with other cores ('fewestShared'). Staying on that thread is there
+-- to save the wake of another core, which is little beside the work of a
+-- longer list, and which sharing does anyway.
+--
+-- It is far below 'heldAddresses' because a transaction can be large, and
+-- a list of them is read, encoded and compressed whole, as one piece: 100
+-- of 100 kB each are 20 MB of hexadecimal.
+heldTxs :: Int
+heldTxs = fewestShared - 1
+
+-- | Whether a request with this content type brings a form, whose fields are
+-- parameters like those of its query.
+isForm :: Maybe C.ByteString -> Bool
+isForm = (== Just "application/x-www-form-urlencoded")
+
 -- | What 'W.around' gives the handler of a route of warpy: the settings of
 -- the server, the state that it answers from (for a route that is not
 -- light), with the t'Once' through which a write does its effect, made
 -- once for the request and kept when it is answered again, what to run
--- once it has answered to confirm that the tip did not move under it, the
--- flag that says that it has answered, whether it may answer a huge list,
--- and the request, which the log of an error names.
+-- once it has answered, whether it may answer a huge list, and the request,
+-- which the log of an error names.
 data Ctx (n :: Net) = Ctx
   { state :: WebState n,
     -- | the state that the request answers from; 'Nothing' for a report of
     -- the store's own state (a route that is light), which reads none
     pinned :: Maybe (Pinned n),
-    confirm :: IO (),
-    handled :: IORef Bool,
+    -- | what to run once the handler has its answer, before it is sent:
+    -- confirm that the tip did not move under it, and note that it has one
+    -- ('afterMove'). Nothing for a route that is light
+    answered :: IO (),
     -- | whether the request has a turn, and may answer a huge list
     -- ('unlessHuge')
     turn :: Bool,
@@ -1539,20 +1451,6 @@ unlessHuge most turn = \case
           where
             n = before + length xs
 
--- | Count the errors that the routes of warpy answer: a 429 is refused,
--- another 4xx a client error, a 5xx a server error. The 503 of @\/health@ is an answer, not an error.
-counted :: Maybe WebMetrics -> Middleware
-counted Nothing app req respond = app req respond
-counted (Just m) app req respond = app req $ \res -> do
-  let s = responseStatus res
-  unless (pathInfo req == ["health"] && s == status503) $
-    if
-      | s == status429 -> incrementCounter m.refused 1
-      | statusIsClientError s -> incrementCounter m.clientErrors 1
-      | statusIsServerError s -> incrementCounter m.serverErrors 1
-      | otherwise -> return ()
-  respond res
-
 -- | Run the handler of a route of warpy: an error of the store thrown on to
 -- be answered, any other logged with the request and answered as a
 -- 'ServerError'; and once it has answered, the tip confirmed and the
@@ -1560,16 +1458,14 @@ counted (Just m) app req respond = app req $ \res -> do
 guardW :: Ctx n -> IO a -> IO a
 guardW ctx act =
   tryAny act >>= \case
-    Right x -> answered >> return x
+    Right x -> ctx.answered >> return x
     Left e
       | answeredAgain e -> throwIO e
-      | isJust (caughtError e) -> answered >> throwIO e
+      | isJust (caughtError e) -> ctx.answered >> throwIO e
       | otherwise -> do
           logError ctx.state.logger $ fmtReq ctx.request <> ": " <> T.pack (show e)
-          answered
+          ctx.answered
           throwIO ServerError
-  where
-    answered = ctx.confirm >> writeIORef ctx.handled True
 
 -- | 'guardW' for an answer in pieces, whose first piece is read before the
 -- status is sent: the request has answered once that piece is read.
@@ -1610,6 +1506,11 @@ withAction a r = r {W.action = a}
 -- gets the request parsed, and answers from the state that 'W.around'
 -- gives it; answers in pages are read up to so many pages ahead.
 --
+-- A long route is answered on a thread apart, unless it is one of those
+-- marked @asking@, with the parameters that list what a request names: the
+-- thread of the connection answers a request to them that asks for little
+-- ('asksLittle').
+--
 -- A route is of one of three kinds, chosen here:
 --
 -- * __a read__ (@short@, @long@, @streamed@, @inTurns@, @listed@): it
@@ -1633,9 +1534,9 @@ webRoutes config feeds healthKept st n =
     short Api.getTx handleTx,
     short Api.getTxRaw handleTxRaw,
     write protectAsked Api.postTx publishTx,
-    inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
+    asking [] $ inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
     short Api.getAddrBalance handleAddrBalance,
-    inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
+    asking [] $ inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
     longList Api.getAddrTokens handleAddrTokens,
     longList Api.getTokenHolders handleTokenHolders,
     longList (Api.getTokenUnspent lims) handleTokenUnspent,
@@ -1652,16 +1553,16 @@ webRoutes config feeds healthKept st n =
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    streamed Long (.tx) Api.getTxs handleTxs,
-    streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    asking [("txids", heldTxs)] $ streamed Long (.tx) Api.getTxs handleTxs,
+    asking [("txids", heldTxs)] $ streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
     listed (.txBlock) Api.getTxsBlock handleTxsBlock,
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
+    asking [("addresses", heldAddresses)] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
-    longList Api.getAddrsBalance handleAddrsBalance,
-    inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
+    asking [("addresses", heldAddresses)] $ longList Api.getAddrsBalance handleAddrsBalance,
+    asking [("addresses", heldAddresses)] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light dbStatsEndpoint (dbStats config.store.db),
@@ -1710,13 +1611,17 @@ webRoutes config feeds healthKept st n =
     -- a report of the store's own state, answered at once, with no pinned
     -- state ('handleHealth', 'dbStats', given what they read of the store)
     light :: Warpy.Endpoint i o -> (WebState n -> i -> IO o) -> W.Route (Ctx n) Meta
-    light e h = W.withMeta (Meta Light Nothing False Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    light e h = W.withMeta (Meta Light Nothing False Nothing Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    -- a long route of which the thread of the connection answers a request
+    -- that asks for little, by the parameters that list what it names
+    asking :: [(C.ByteString, Int)] -> W.Route c Meta -> W.Route c Meta
+    asking lists r = r {W.meta = r.meta {little = Just lists}}
     -- routes of a whole answer from the pinned state, by their cost
     short, long :: Warpy.Endpoint i o -> (WebState n -> Pinned n -> i -> IO o) -> W.Route (Ctx n) Meta
     short = whole Short Nothing
     long = whole Long Nothing
     whole c l e h =
-      W.withMeta (Meta c Nothing False l) $
+      W.withMeta (Meta c Nothing False l Nothing) $
         W.serveWith e (\ctx i -> guardW ctx (pinnedOf ctx >>= \p -> h ctx.state p i))
     -- a route that writes: its handler does its effect through the t'Once'
     -- of its t'Pinned', and a request answered again does it no more; it
@@ -1736,7 +1641,7 @@ webRoutes config feeds healthKept st n =
       (WebState n -> Pinned n -> i -> IO (Stream o)) ->
       W.Route (Ctx n) Meta
     streamed c df e h =
-      W.withMeta (Meta c (Just df) False Nothing) $
+      W.withMeta (Meta c (Just df) False Nothing Nothing) $
         W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
     -- routes of a stream that may be a huge list, then answered in a turn
     inTurns ::
@@ -1745,7 +1650,7 @@ webRoutes config feeds healthKept st n =
       (WebState n -> Pinned n -> i -> IO (Stream o)) ->
       W.Route (Ctx n) Meta
     inTurns df e h =
-      W.withMeta (Meta Long (Just df) False Nothing) $
+      W.withMeta (Meta Long (Just df) False Nothing Nothing) $
         W.serveWith e $ \ctx i ->
           guardStream ctx $
             pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
@@ -1767,7 +1672,7 @@ webRoutes config feeds healthKept st n =
     -- transactions), or in hexadecimal, as the request chooses; warpy sets
     -- the content type of each
     binfoBlockRoute =
-      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing) $
+      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing Nothing) $
         W.serveWith
           Api.getBinfoBlock
           ( \ctx i ->
@@ -1779,12 +1684,12 @@ webRoutes config feeds healthKept st n =
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
       let e = Api.getEvents
-       in W.withMeta (Meta Light Nothing True Nothing) (W.serveWith e (eventLines config feeds))
+       in W.withMeta (Meta Light Nothing True Nothing Nothing) (W.serveWith e (eventLines config feeds))
     -- the events over a WebSocket, refused before it opens
     -- ('serveEventsSocket')
     eventsSocketRoute =
       let e = Api.eventsSocket
-       in W.withMeta (Meta Light Nothing True Nothing) $
+       in W.withMeta (Meta Light Nothing True Nothing Nothing) $
             withAction
               ( W.Socket $ \ctx inc ->
                   (\r -> return (serveEventsSocket config feeds ctx.state ctx.request (eventsOpenWith config feeds r)))
@@ -1870,7 +1775,7 @@ eventsOpenWith config feeds r =
         watch <- newTVarIO everything
         let run [] = return (Right (start, watch))
             run (cmd : rest) =
-              command own.net (chainRead own.db).maxGap (watching config) watch cmd >>= \case
+              command own.net (chainRead own.db).maxGap (apart . watching config) watch cmd >>= \case
                 Left why -> return (Left (UserError why))
                 Right () -> run rest
         run cmds

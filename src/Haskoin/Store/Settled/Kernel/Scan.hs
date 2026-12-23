@@ -10,7 +10,7 @@
 -- refusals of a block, and the structures of the C header, for
 -- "Haskoin.Store.Settled.Kernel.ScanRecords", the binding of the scan of
 -- the bootstrap. Also the mask of the files of the node, taken off in
--- place, and the id of a transaction that is read alone.
+-- place, and the id and the size of a transaction.
 --
 -- == The foreign calls
 --
@@ -19,8 +19,9 @@
 -- time: the garbage collector must stop every capability before it runs,
 -- so every thread of the program would wait at each collection for it to
 -- end. A @safe@ call gives the capability back first, for about a tenth
--- of a microsecond more. The call for an id is @unsafe@ for the bytes of
--- most transactions, which are few, and @safe@ for the others.
+-- of a microsecond more. The calls for an id and for a size are @unsafe@
+-- for the bytes of most transactions, which are few, and @safe@ for the
+-- others.
 --
 -- During a @safe@ call the collector can run, and it moves the memory
 -- that is not pinned. The buffer given to the kernel is pinned memory:
@@ -37,8 +38,9 @@ module Haskoin.Store.Settled.Kernel.Scan
     unmask,
     unmaskInPlace,
 
-    -- * The id of a transaction
+    -- * One transaction
     idOfTx,
+    sizeOfTx,
 
     -- * The structures of the kernel
     -- $structures
@@ -55,7 +57,7 @@ import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
@@ -305,9 +307,35 @@ idOfTx :: Bool -> ByteString -> Maybe TxHash
 idOfTx segWit bytes = unsafeDupablePerformIO $
   unsafeUseAsCStringLen bytes $ \(start, size) ->
     allocaBytes 32 $ \out ->
-      (if size <= 16384 then c_txIdSmall else c_txId) (castPtr start) (fromIntegral size) (if segWit then 1 else 0) out >>= \case
+      (if size <= unsafeMost then c_txIdSmall else c_txId) (castPtr start) (fromIntegral size) (witnessFlag segWit) out >>= \case
         0 -> pure Nothing
         _ -> Just <$> peekHash out
+
+-- | The size of the transaction that these bytes start with, for a block
+-- cut into its transactions: no transaction is built. 'Truncated' if it
+-- does not end in them, so that more bytes may have the rest; any other
+-- refusal says why they start with no transaction. The flag, and what is
+-- refused, are those of 'idOfTx'.
+sizeOfTx :: Bool -> ByteString -> Either Refusal Int
+sizeOfTx segWit bytes = case scanned c_txSizeSmall (BS.take unsafeMost bytes) of
+  -- a long transaction: scanned again, from its start, in all the bytes
+  Left Truncated | BS.length bytes > unsafeMost -> scanned c_txSize bytes
+  found -> found
+  where
+    scanned scan part = unsafeDupablePerformIO $
+      unsafeUseAsCStringLen part $ \(start, size) ->
+        alloca $ \out ->
+          scan (castPtr start) (fromIntegral size) (witnessFlag segWit) out >>= \case
+            0 -> Right . fromIntegral <$> peek out
+            status -> pure (Left (refusalOf status))
+
+-- | The most bytes that an @unsafe@ call is given.
+unsafeMost :: Int
+unsafeMost = 16384
+
+-- | Whether the network has SegWit, as the kernel takes it.
+witnessFlag :: Bool -> CInt
+witnessFlag segWit = if segWit then 1 else 0
 
 -- | The 8 bytes of a key. "Haskoin.Store.NodeFiles" keeps them abstract, and masks
 -- with them: a mask of zeros is the key.
@@ -326,3 +354,11 @@ foreign import ccall unsafe "haskoin_store_scan_tx_id"
 
 foreign import ccall safe "haskoin_store_scan_tx_id"
   c_txId :: Ptr Word8 -> CSize -> CInt -> Ptr Word8 -> IO CInt
+
+-- | @haskoin_store_scan_tx_size@: the size of the transaction that bytes
+-- start with, or the refusal.
+foreign import ccall unsafe "haskoin_store_scan_tx_size"
+  c_txSizeSmall :: Ptr Word8 -> CSize -> CInt -> Ptr Word32 -> IO Word32
+
+foreign import ccall safe "haskoin_store_scan_tx_size"
+  c_txSize :: Ptr Word8 -> CSize -> CInt -> Ptr Word32 -> IO Word32

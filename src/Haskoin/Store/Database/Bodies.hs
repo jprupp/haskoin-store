@@ -41,7 +41,7 @@ module Haskoin.Store.Database.Bodies
     chainTxsWith,
     chainTx,
     chainTxHere,
-    chainTxBytesWith,
+    chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
   )
@@ -148,18 +148,18 @@ chainTxHere :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO 
 chainTxHere r h ref = withChain r $ \c ->
   eitherToMaybe <$> readTx r c False h ref (placedAt c ref) (return . txOf)
 
--- | What an action makes of the bytes of each of some transactions, in the
--- format of the network and without their coins, for those that the chain
--- has, found and shared as 'chainTxsWith' does.
-chainTxBytesWith :: (KnownNetwork n) => DatabaseReader n -> (ByteString -> IO b) -> [TxHash] -> IO [(TxHash, b)]
-chainTxBytesWith r finish hs = withChain r $ \c ->
+-- | The bytes of each of some transactions, in the format of the network
+-- and without their coins, for those that the chain has, by their ids and
+-- in their order, found and shared as 'chainTxsWith' does.
+chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO [(TxHash, ByteString)]
+chainTxBytes r hs = withChain r $ \c ->
   concat <$> shared r.fan Grain {least = 24, size = 8} (someBytes c) hs
   where
     someBytes c ids = do
       txs <- findTxs c ids
       forM txs $ \(h, t) ->
         readTx r c True h t.ref (return t) (return . Right . (.bytes)) >>= \case
-          Right bytes -> (h,) <$> finish bytes
+          Right bytes -> return (h, bytes)
           Left e -> throwIO (BodyMissing h t.ref e)
 
 -- | What the node's files hold of a transaction of the chain.

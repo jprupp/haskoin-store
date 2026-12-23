@@ -34,11 +34,15 @@
 -- ready, each of which runs for up to GHC's timeslice of 20 ms; when the
 -- manager itself is in that queue rather than waiting in epoll, its turn
 -- comes first. So the lateness is the length of that queue in time, as a
--- request that the network woke finds it. It rises only when the
--- capabilities have more to do than they can, whatever the requests cost;
--- a thread that waits for the disk in a safe foreign call is not in the
--- queue and does not raise it; and it is what a health check, or any short
--- request, waits before it runs.
+-- request that the network woke finds it: a connection is held on its
+-- capability as the probes are ('Haskoin.Store.Web.ownedConnections'), so
+-- what a probe waits is what a health check, or any short request, waits
+-- before it runs. It rises when the capabilities have more to do than they
+-- can, whatever the requests cost, and also when a held thread computes
+-- for long while others are idle, which is why long requests are answered
+-- on threads that are not held ('Haskoin.Store.Web.Admission.apart'). A
+-- thread that waits for the disk in a safe foreign call is not in the
+-- queue and does not raise it.
 --
 -- = Without the pauses of the collector
 --

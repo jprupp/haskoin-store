@@ -24,7 +24,7 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
-import Data.ByteString.Builder qualified as Builder
+import Data.ByteString.Lazy qualified as L
 import Data.Bytewise.Json (fromEncoding)
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
@@ -55,7 +55,7 @@ import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
 import Warpy (Stream, streamEncoded, streamOf)
-import Warpy.Json (Json (encode))
+import Warpy.Json (Json (encode), decodeJson)
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
 handleTx :: (KnownNetwork n) => WebState n -> Pinned n -> GetTx -> IO (Transaction n)
@@ -65,8 +65,8 @@ handleTx st p (GetTx txid) =
 
 -- | Handler for @GET \/transactions?txids=…@: several transactions. The
 -- client names them, so they are all read before the answer begins. Each of
--- a list that is shared between cores is encoded where it is read
--- ('getTransactionsWith').
+-- a list that is shared between cores is encoded where it is read, and only
+-- its JSON is kept ('getTransactionsWith').
 --
 -- A list too short to be shared goes out as one body. Encoded as it is
 -- read it would go out as a stream ('encodedList'), and the compressor
@@ -82,9 +82,21 @@ handleTxs st p (GetTxs txids) = do
   checkNamed st "txids" (length txids)
   if length ids < fewestShared
     then streamOf . catMaybes <$> C.getTransactions p.query ids
-    else encodedList <$> p.query.getTransactionsWith (strictBytes . fromEncoding . transactionJson.encode) ids
+    else encodedList valueOf <$> p.query.getTransactionsWith jsonOf ids
   where
     ids = nubOrd txids
+    jsonOf t = sizedBytes (jsonRoom t) (fromEncoding (transactionJson.encode t))
+    valueOf json =
+      either (error . ("The JSON of a transaction does not decode: " <>) . T.unpack) id $
+        decodeJson transactionJson (L.fromStrict json)
+
+-- | About the most bytes that the JSON of a transaction takes: its own
+-- bytes in hexadecimal, and the names, numbers, ids and addresses of the
+-- transaction, of each input and of each output. All 12,575 transactions of
+-- the blocks that this was fitted to take less; a long script that an input
+-- spends, or the data of a token, can take more ('sizedBytes').
+jsonRoom :: Transaction n -> Int
+jsonRoom t = 2 * fromIntegral t.size + 300 + 330 * length t.inputs + 200 * length t.outputs
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
@@ -100,6 +112,7 @@ handleTxRaw _ p (GetTxRaw txid) =
 
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
 -- them, so they are all read before the answer begins, as 'handleTxs' does.
+-- Their bytes go out as they are read, as in 'handleTxsBlockRaw'.
 handleTxsRaw ::
   (KnownChain n) =>
   WebState n ->
@@ -108,8 +121,8 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  found <- p.query.getTxBytesWith (strictBytes . quotedHex) (nubOrd txids)
-  return (streamEncoded [return [serialEncodedAs "transaction" (Builder.byteString json) bytes | (bytes, json) <- found]])
+  found <- p.query.getManyTxBytes (nubOrd txids)
+  return (streamEncoded [return (map (serialEncoded "transaction") (catMaybes found))])
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.

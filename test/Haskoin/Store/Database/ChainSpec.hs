@@ -10,16 +10,17 @@
 module Haskoin.Store.Database.ChainSpec (spec, withStore, importPlain, heightBytes) where
 
 import Conduit (runConduit, sinkList, (.|))
-import Control.Exception (try)
+import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (Serial, encode, putBE, runPut)
+import Data.Either (isLeft)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub, sortOn)
+import Data.List (nub, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust, isJust, listToMaybe)
@@ -44,6 +45,7 @@ import Haskoin
     btcRegTest,
     buildMerkleRoot,
     encodeTokenPrefix,
+    fasterBlocksHeight,
     finalSequence,
     genesisBlock,
     headerHash,
@@ -62,7 +64,7 @@ import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
-import Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom)
+import Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, timed)
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
@@ -123,6 +125,24 @@ spec = describe "The reads of a view of the sediment folder" $ do
       forAll (choose (0, length blocks + 2)) $ \k -> forAll (choose (0, length blocks)) $ \back ->
         let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
          in ioProperty (subsidyReads (setFasterBlocksTime time bchRegTest) blocks back)
+  it "give the times of the main chain, which say where it switched to one-minute blocks, and read nothing for them" $
+    property . withMaxSuccess 10 $
+      forAll ((,,) <$> listOf1 (choose (1, 3000)) <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> ioProperty $ do
+        let times = scanl (+) 1000000 steps
+            heights = [0 .. fromIntegral (length steps)]
+            time = 1000000 + k * 600 + extra
+            net = setFasterBlocksTime time bchRegTest
+        (view, reads') <- counted (blocksView [0])
+        let chain = C.chainWith net keyedHash 3 Nothing [] view (timed times)
+        found <- mapM (fasterBlocksHeight net (C.getBlockTime chain)) heights
+        above <- try @IOException (C.getBlockTime chain (fromIntegral (length times)))
+        asked <- reads'
+        return $
+          conjoin
+            [ same "switch of the chain up to each block" [firstMedianAtOrAfter time (take (fromIntegral h + 1) times) | h <- heights] found,
+              counterexample "a time above the best block" (isLeft above),
+              same "reads" [] asked
+            ]
   it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
     let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
         arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
@@ -194,6 +214,18 @@ spec = describe "The reads of a view of the sediment folder" $ do
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
         Success {} -> return ()
         failure -> expectationFailure (output failure)
+
+-- | The first height of the times given at which the median time past of
+-- the block (of it and the ten before) is at or after a time, or none: the
+-- height at which a chain of Bitcoin Cash switched to one-minute blocks.
+firstMedianAtOrAfter :: Word32 -> [Word32] -> Maybe Word32
+firstMedianAtOrAfter time times =
+  listToMaybe
+    [ fromIntegral h
+    | h <- [0 .. length times - 1],
+      let window = take (min h 10 + 1) (drop (h - min h 10) times),
+      sort window !! (length window `div` 2) >= time
+    ]
 
 -- | A chain of Bitcoin Cash where one category goes to nine holders: three
 -- of each address type that a script gives (pay to public key hash, pay to
@@ -342,7 +374,7 @@ settledReads opts plain folder r = do
       let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
       tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
       _ <- reads'
-      raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
+      raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
       ((tds, raw),) <$> reads'
     NR.Live _ -> fail "a live reader for one view"
   byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
@@ -434,7 +466,9 @@ leftReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
   part <- C.txIdsFrom chain b 1 2
   best <- C.getBestBlock chain
   atHeight <- C.getBlocksAtHeight chain mainHead.height
+  heights <- mapM (C.getBlockHeight chain) [tip, hash]
   gone <- C.getBlockHead chain {C.left = []} hash
+  goneHeight <- C.getBlockHeight chain {C.left = []} hash
   refused <- try (sequence (C.txIdPages chain {C.left = []} b 2))
   return $
     conjoin
@@ -445,7 +479,9 @@ leftReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
         same "part" (take 2 (drop 1 ids)) (if length ids > 2 then part else take 2 (drop 1 ids)),
         same "best block" (Just tip) best,
         same "blocks at the height" [tip, hash] atHeight,
+        same "heights of both" (replicate 2 (Just mainHead.height)) heights,
         same "head of a block that is not kept" Nothing gone,
+        same "height of a block that is not kept" Nothing goneHeight,
         same "ids of a block that is not kept" (Left (C.LeftBlockUnknown hash)) refused
       ]
 

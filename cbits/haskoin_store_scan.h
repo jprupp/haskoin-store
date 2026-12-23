@@ -51,8 +51,9 @@
  * haskoin_store_scan_records is the scan of the bootstrap: it reads each
  * block with its undo record, which has the outputs that the block
  * spends, and fills six arrays with what the database is built from. See
- * "The scan with records" below. haskoin_store_scan_tx_id steps over one
- * transaction that is read alone, for the answers of the store.
+ * "The scan with records" below. haskoin_store_scan_tx_id and
+ * haskoin_store_scan_tx_size step over one transaction, for the answers of
+ * the store.
  */
 
 #ifndef HASKOIN_STORE_SCAN_H
@@ -615,7 +616,7 @@ size_t haskoin_store_scan_records(
     uint8_t *checked,
     struct haskoin_store_scan_block *results);
 
-/* ---- The id of one transaction ---- */
+/* ---- One transaction ---- */
 
 /*
  * The id of a transaction read alone from a block file: whether these
@@ -632,6 +633,20 @@ size_t haskoin_store_scan_records(
  */
 int haskoin_store_scan_tx_id(const uint8_t *bytes, size_t size, int witness,
                              uint8_t id[HASKOIN_STORE_SCAN_HASH]);
+
+/*
+ * The size of the transaction that these "size" bytes start with, as a scan
+ * of its block steps over it, for a caller that cuts a block, or a part of
+ * one, into its transactions. Writes the size and gives HASKOIN_STORE_SCAN_OK,
+ * or writes nothing and gives why the scan refused: when it is
+ * HASKOIN_STORE_SCAN_TRUNCATED, the transaction does not end in these bytes,
+ * and more of the block may have the rest.
+ *
+ * "witness" is as in haskoin_store_scan_tx_id. On a network without SegWit
+ * the extended format gives HASKOIN_STORE_SCAN_BAD_FLAGS.
+ */
+uint32_t haskoin_store_scan_tx_size(const uint8_t *bytes, size_t size,
+                                    int witness, uint32_t *tx_size);
 
 /* ---- The mask of the files ---- */
 

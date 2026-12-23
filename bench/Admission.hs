@@ -8,9 +8,11 @@
 -- Each of CLIENTS (128) threads asks for long requests through
 -- "Haskoin.Store.Web.Admission", one after the other, as the connections of
 -- a load generator would; a client that is refused waits 100 ms before it
--- asks again, as if it had tried another server. The requests run in the
--- thread of their client, as a request of the web server runs in the thread
--- of its connection. A MIX is what they ask for:
+-- asks again, as if it had tried another server. The threads of the clients
+-- are held on the cores in turn, as those of the connections of the web
+-- server are, and each request that is let in runs on a thread apart
+-- ('apart'), as one that asks for much does there. A MIX is what they ask
+-- for:
 --
 -- * @cpu@: 10 ms of computing that allocates, with a map of 10,000 entries
 --   held meanwhile, as a response being made holds its data.
@@ -51,8 +53,7 @@
 module Admission (admissionBench) where
 
 import Control.Concurrent
-  ( forkIOWithUnmask,
-    forkOnWithUnmask,
+  ( forkOnWithUnmask,
     getNumCapabilities,
     killThread,
     newEmptyMVar,
@@ -150,7 +151,7 @@ run perMs mix limit secs clients = do
       kind t = if mix == Switch then (if t < half then Disk else Cpu) else mix
       client = forever $ do
         t0 <- nanos
-        r <- admitted a (return . Left) (Right <$> request perMs disk (kind t0) t0)
+        r <- admitted a (return . Left) (Right <$> apart (request perMs disk (kind t0) t0))
         t1 <- nanos
         case r of
           Right () -> push rs.answered (t1, t1 - t0)
@@ -199,8 +200,8 @@ run perMs mix limit secs clients = do
   withAsync watch $ \_ ->
     flip lights [0 .. caps - 1] $
       let ready = atomically (readTVar go >>= check)
-          begin = forkIOWithUnmask (\unmask -> unmask (ready >> client))
-       in bracket (replicateM clients begin) (mapM_ killThread) $ \_ -> do
+          begin i = forkOnWithUnmask i (\unmask -> unmask (ready >> client))
+       in bracket (mapM begin [0 .. clients - 1]) (mapM_ killThread) $ \_ -> do
             atomically (writeTVar go True)
             threadDelay (secs * 1_000_000)
   printf "\n== %s, %s, %d s, %d clients\n" (show mix) (show limit) secs clients

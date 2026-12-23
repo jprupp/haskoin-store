@@ -28,20 +28,20 @@ extra-deps:
   # warpy and warpy-server on beat-warpy. At the release of each, replace its
   # entry with the version on Hackage (as `nqe-0.7.2`), and its git input of
   # flake.nix likewise.
-  - git: file:///home/jprupp/.cache/haskoin-work/core-json
-    commit: 12d397779d31c3469f0079d8ad8cb7da82a268f5 # haskoin-core
-  - git: file:///home/jprupp/.cache/haskoin-work/client-json
-    commit: 2f698cfb42416f3d55713973dff5bc4a692005de # haskoin-client
-  - git: file:///home/jprupp/.cache/haskoin-work/bytewise-json
-    commit: b2393f54cc2d92a7cf853f73cbd759fa99cab858 # bytewise
+  - git: https://github.com/jprupp/haskoin-core
+    commit: 8559ae1a5d442c5e76c4b231c287177506321179
+  - git: https://github.com/jprupp/haskoin-client
+    commit: d9f899b3c50b268bf84dae004abd52d242e1a2c9
+  - git: https://github.com/jprupp/bytewise
+    commit: fe45fa16a74f89222ec010f3986bed4ff486966f
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
   # checksums until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
-    commit: a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13
-  - git: file:///home/jprupp/.cache/haskoin-work/warpy-json
-    commit: 1275aca7deab76010a8c836c942841052775df29 # warpy
-  - git: file:///home/jprupp/.cache/haskoin-work/warpy-server-json
-    commit: 15a6ca8ebe5e4fcf886fd524502f2d9dd88da09c # warpy-server
+    commit: a274ac7efc396e9356008b61f3f8a86e75631e95
+  - git: https://github.com/jprupp/warpy
+    commit: 15ecb083118b9790886889243e4362f61a59fd8d
+  - git: https://github.com/jprupp/warpy-server
+    commit: 574a09268920be74f09968eeb66138a6b1cae2c1
   - git: https://github.com/jprupp/nqe
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
   - git: https://github.com/jprupp/statsd-rupp

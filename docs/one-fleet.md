@@ -68,7 +68,7 @@ xpub request ──▶ tree in Redis (made at once if missing) + pool ──▶ 
   `Haskoin.Store.Fleet.Member`).
 - **Requests** take the tip when they start. A read that finds the tip moved has the request answered again from
   the new tip. No answer mixes two blocks. A height or newest block that an answer gives is the tip's too
-  (`requestBlock` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
+  (`requestHeight` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
   `Haskoin.Store.Common`): never the newest block of the store or of its node, which run ahead of the tip at
   every block. An answer in pieces holds the view until its last piece is written, over HTTP/2 too
   (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction)
@@ -94,7 +94,7 @@ from the start, from a new state; once its first byte is sent, it fails loudly i
   the fleet, no node to ask.
 - `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its view of the database is an immutable
   view of it at the block of the tip; its pool reads Redis at the pin. It is made in one place, `withPinned` of
-  `Haskoin.Store.Web`, from `answeringWith` of `Haskoin.Store.Fleet.Member`.
+  `Haskoin.Store.Web`, from `answeringFrom` of `Haskoin.Store.Fleet.Member`.
 
 The configuration of the server, which holds the running store (`WebConfig`, `Haskoin.Store.Web.Config`),
 reaches only the server and the reports. The modules of the handlers import no module that could read the store:

@@ -33,7 +33,6 @@ module Haskoin.Store.Web.Health
     gatherHealth,
     reportHealth,
     memberWellBy,
-    switchedAt,
     dbStats,
     dbStatsEndpoint,
     ailments,
@@ -49,13 +48,12 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Word (Word32)
-import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight)
+import Haskoin.Block (BlockHeader (..), BlockHeight)
 import Haskoin.Network
 import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Codec (encodeSmall)
-import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.BlockIndex (readerFolder)
 import Haskoin.Store.Database.Folder (newestStep)
@@ -282,7 +280,7 @@ healthInputs cfg feeds priced now = do
 -- else follows the chain ('blockTimeoutAt'): by the network, and by the
 -- interval of the block that the store waits for, which on Bitcoin Cash
 -- is one minute once the chain up to the store's best block has switched
--- to one-minute blocks ('switchedAt').
+-- to one-minute blocks ('fasterBlocksHeight').
 --
 -- = The check of the mempool
 --
@@ -354,21 +352,8 @@ ownBest :: Network n -> DatabaseReader n -> IO OwnBest
 ownBest net db = do
   hash <- Q.getBestBlock db >>= maybe (throwIO (userError "The database of the store has no best block")) return
   b <- Q.getBlockHead db hash >>= maybe (throwIO (userError "The store lacks its best block")) return
-  switched <- switchedAt net (Q.getBlocksAtHeight db) (Q.getBlockHead db) b.height
+  switched <- fasterBlocksHeight net (Q.getBlockTime db) b.height
   return OwnBest {step = encodeSmall hash, height = b.height, time = b.header.timestamp, switched}
-
--- | The height at which the chain up to a block switched to one-minute
--- blocks, if it has ('Haskoin.Network.fasterBlocksHeight'), from the blocks
--- at a height and the head of a block, as 'mainBlockTime' reads them, and
--- the height of the block. Nothing is read on Bitcoin, some eleven heads
--- before the switch and two hundred after it.
-switchedAt ::
-  Network n ->
-  (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe BlockHead)) ->
-  BlockHeight ->
-  IO (Maybe BlockHeight)
-switchedAt net blocksAt headOf = fasterBlocksHeight net (mainBlockTime blocksAt headOf)
 
 -- | How the store stands with its fleet: whether its shared mempool fills
 -- again after it was emptied, as the keeper's mirror says

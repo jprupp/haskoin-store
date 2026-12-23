@@ -150,10 +150,10 @@ finally action cleanup = uninterruptibleMask $ \restore ->
 -- ones included, before the exception is thrown on. The cleanup runs with
 -- asynchronous exceptions masked uninterruptibly, and an exception of its
 -- own is dropped.
-onException :: IO a -> IO b -> IO a
-onException action cleanup = uninterruptibleMask $ \restore ->
-  E.try (restore action) >>= \case
-    Left (e :: SomeException) -> do
-      _ :: Either SomeException b <- E.try cleanup
-      throwIO e
-    Right x -> return x
+onException :: forall a b. IO a -> IO b -> IO a
+onException action cleanup =
+  -- a handler starts with asynchronous exceptions masked, so none comes
+  -- between the exception and the cleanup
+  action `E.catch` \(e :: SomeException) -> do
+    _ :: Either SomeException b <- E.try (uninterruptibleMask_ cleanup)
+    throwIO e

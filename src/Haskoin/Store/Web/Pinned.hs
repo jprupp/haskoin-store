@@ -31,7 +31,7 @@
 module Haskoin.Store.Web.Pinned
   ( Pinned (..),
     ProofReads (..),
-    requestBlock,
+    requestHeight,
     Once,
     newOnce,
     once,
@@ -43,8 +43,7 @@ import Control.Exception (throwIO)
 import Data.Bytewise.Json qualified as A
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
-import Haskoin (BlockHash, Net, blockHashToHex)
-import Haskoin.Store.BlockHead (BlockHead)
+import Haskoin (BlockHash, BlockHeight, Net, blockHashToHex)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Web.Publish (Decision)
 
@@ -76,18 +75,18 @@ data ProofReads = ProofReads
     proof :: !(Text -> IO (Maybe A.Value))
   }
 
--- | The block that a request answers from: the block of its pin, the
--- fleet tip that it took, read in its view, without the ids of its
--- transactions. A height or a newest block that an answer gives is this
--- one, never the newest block of the store or of its node, which may be
+-- | The height of the block that a request answers from: the block of its
+-- pin, the fleet tip that it took, as its view has it. A height that an
+-- answer gives is this one, and a newest block that it gives is that block,
+-- never the newest block of the store or of its node, which may be
 -- ahead of the fleet: the answer would then mix two blocks, and differ from
 -- store to store. A view is taken of a block that the store imported, so it
 -- always has it; one that does not is a fault of the store, and the request
 -- fails with it.
-requestBlock :: Pinned n -> IO BlockHead
-requestBlock p =
-  p.query.getBlockHead p.block >>= \case
-    Just b -> return b
+requestHeight :: Pinned n -> IO BlockHeight
+requestHeight p =
+  p.query.getBlockHeight p.block >>= \case
+    Just height -> return height
     Nothing ->
       throwIO . userError $
         "The view of the database that the request reads lacks its block " <> show (blockHashToHex p.block)

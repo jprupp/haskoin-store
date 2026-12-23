@@ -2,11 +2,11 @@
 
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (forkIO, myThreadId, threadCapability)
-import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
+import Control.Concurrent (forkIO, getNumCapabilities, myThreadId, threadCapability)
+import Control.Concurrent.Async (Async, asyncThreadId, cancel, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (ErrorCall (..), bracket, finally, throwIO, toException, try)
+import Control.Exception (ErrorCall (..), bracket, finally, toException, try)
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
@@ -23,14 +23,10 @@ import Data.List qualified as L
 import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Data.Time.Clock.System (SystemTime (..))
-import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word32, Word64)
-import GHC.Conc (BlockReason (..))
+import Data.Word (Word64)
+import GHC.Conc (BlockReason (..), ThreadStatus (..))
 import Haskoin
   ( Address (..),
-    BlockHeader (..),
     ChainFamily (..),
     ChainOf,
     KnownNetwork,
@@ -49,9 +45,7 @@ import Haskoin
     btcRegTest,
     btcTest4,
     decodeHex,
-    headerHash,
     ripemd160,
-    setFasterBlocksTime,
     sha256,
     textToAddr,
     tokenAwareAddress,
@@ -60,7 +54,6 @@ import Haskoin
     withNetwork,
   )
 import Haskoin.Store.Api.Transactions (postTx)
-import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data
   ( BinfoBalance (..),
     BlocksHealth (..),
@@ -86,17 +79,14 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Backoff (blockedWithin, sleepForever)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
   ( AfterMove (..),
     afterMove,
     ageDeadline,
     ailments,
     answeredAgain,
-    dateNowAt,
-    logIt,
-    logItWith,
-    newDatedAt,
+    asksLittle,
+    heldAddresses,
     onChangeWith,
     ownedConnections,
     protectAsked,
@@ -107,7 +97,7 @@ import Haskoin.Store.Web
   )
 import Haskoin.Store.Web.Admission (NeedsTurn (..))
 import Haskoin.Store.Web.Binfo (binfoAddrs)
-import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
+import Haskoin.Store.Web.Health (HealthReport (..), reportHealth)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Haskoin.Store.Web.State
   ( BlockLimit (..),
@@ -130,7 +120,7 @@ import Network.HTTP.Client
     responseBody,
     responseStatus,
   )
-import Network.HTTP.Types (renderSimpleQuery, status200, status404, status500, status503, statusCode)
+import Network.HTTP.Types (renderSimpleQuery, status200, statusCode)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -146,13 +136,10 @@ import Network.Socket
   )
 import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
-import Network.Wai.Internal (ResponseReceived (..))
-import System.Log.FastLogger (fromLogStr)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (choose, forAll, listOf1)
-import Text.Read (readMaybe)
+import Test.QuickCheck (choose, forAll)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
@@ -180,36 +167,6 @@ segwitTxHex =
   \01e8030000000000000151\
   \010101\
   \00000000"
-
--- | What the log has after a request that is answered with a status, after
--- a number of milliseconds, by a server that warns of requests of a second.
--- The milliseconds are those of a clock that the test moves: nothing waits.
-logged :: Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
-logged = loggedSending (const (return ()))
-
--- | 'logged', with what sending the response does, given how to move the
--- clock by so many milliseconds: take time, or fail as when the client
--- leaves.
-loggedSending :: ((Int -> IO ()) -> IO ()) -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
-loggedSending send access path status wait = do
-  now <- newIORef (1_000_000_000 :: Word64)
-  let move ms = modifyIORef' now (+ fromIntegral ms * 1_000_000)
-  said <- newIORef []
-  let keep line = modifyIORef' said (decodeUtf8 (fromLogStr line) :)
-      logger = Logger {level = LevelDebug, source = "", priorities = False, push = keep}
-      answer = case status of
-        200 -> status200
-        404 -> status404
-        503 -> status503
-        _ -> status500
-      app _ respond = move wait >> respond (responseLBS answer [] "")
-      sending _ = send move >> return ResponseReceived
-  _ <- try @ErrorCall (logItWith (readIORef now) logger access 1 app defaultRequest {pathInfo = path} sending)
-  reverse <$> readIORef said
-
--- | The level of each line of a log, as the line names it at its start.
-levels :: [T.Text] -> [T.Text]
-levels = map (T.takeWhile (`notElem` ['#', ']']) . T.drop 1)
 
 -- | A report of the checks of a store that passes, as the store reads
 -- it: its node passes its checks, and the store follows it.
@@ -255,39 +212,6 @@ noLegacyForm net =
     p2sh32, aware :: Address n
     p2sh32 = Script32Address (sha256 ("shortBalNetwork" :: ByteString))
     aware = fromJust (tokenAwareAddress (PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))))
-
--- | The blocks of a chain of a network, at heights from 0, with the times
--- of their headers: the main chain of a store, as 'switchedAt' reads it.
-chainTimed :: Network n -> [Word32] -> [BlockHead]
-chainTimed net times =
-  [ BlockHead
-      { height = h,
-        main = True,
-        work = 0,
-        header = net.genesisHeader {timestamp = t, nonce = h},
-        size = 0,
-        weight = 0,
-        count = 0,
-        first = 0,
-        slot = 0,
-        outputs = 0,
-        fee = 0,
-        subsidy = 0
-      }
-  | (h, t) <- zip [0 ..] times
-  ]
-
--- | The first height of the times given at which the median time past of
--- the block (of it and the ten before) is at or after a time, or none: the
--- height at which a chain of Bitcoin Cash switched to one-minute blocks.
-firstMedianAtOrAfter :: Word32 -> [Word32] -> Maybe Word32
-firstMedianAtOrAfter time times =
-  listToMaybe
-    [ fromIntegral h
-    | h <- [0 .. length times - 1],
-      let window = take (min h 10 + 1) (drop (h - min h 10) times),
-      L.sort window !! (length window `div` 2) >= time
-    ]
 
 -- | How a chain stands for a test name: whether it has switched.
 how :: Maybe a -> String
@@ -418,22 +342,6 @@ spec = do
             failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age (fromIntegral limit))))
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
         map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
-  describe "where the chain switched, for that limit" $ do
-    let net time = setFasterBlocksTime time bchRegTest
-        -- the reads of a chain
-        atHeight chain h = return [headerHash b.header | b <- chain, b.height == h]
-        byHash chain hash = return (listToMaybe [b | b <- chain, headerHash b.header == hash])
-        gaps = choose (1, 3000)
-    prop "is where the times of the headers put it, for every best block of a chain" $
-      forAll ((,,) <$> listOf1 gaps <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> do
-        let times = scanl (+) 1000000 steps
-            time = 1000000 + fromIntegral (k * 600 + extra :: Int)
-            chain = chainTimed (net time) times
-        forM_ chain $ \best ->
-          switchedAt (net time) (atHeight chain) (byHash chain) best.height
-            `shouldReturn` firstMedianAtOrAfter time (take (fromIntegral best.height + 1) times)
-    it "reads nothing on a network that never switches" $
-      switchedAt btcRegTest (\_ -> fail "read a height") (\_ -> fail "read a block") 2 `shouldReturn` Nothing
   describe "the deadline of an age" $ do
     -- the health check wakes when an age passes its maximum, and not
     -- before: a second after the deadline the age fails, and not at it.
@@ -610,24 +518,6 @@ spec = do
         putMVar gapEnds ()
         -- and nothing while it stays
         waitsWith [BlockedOnSTM] t (readTVarIO sent) `shouldReturn` Just [2, 0]
-  describe "the Date header" $
-    -- no thread makes it: the first response of each second does
-    it "is the date of the response's second, made again in the next second" $ do
-      let header =
-            C.pack
-              . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
-              . posixSecondsToUTCTime
-              . fromIntegral
-          start = 1_766_311_200 :: Int64
-      ref <- newDatedAt (MkSystemTime start 250_000_000)
-      dateNowAt ref (MkSystemTime start 500_000_000) `shouldReturn` header start
-      -- the last nanosecond of the second, and the first of the next
-      dateNowAt ref (MkSystemTime start 999_999_999) `shouldReturn` header start
-      dateNowAt ref (MkSystemTime (start + 1) 0) `shouldReturn` header (start + 1)
-      dateNowAt ref (MkSystemTime (start + 1) 500_000_000) `shouldReturn` header (start + 1)
-      -- a second that comes later, past those between
-      dateNowAt ref (MkSystemTime (start + 61) 200_000_000) `shouldReturn` header (start + 61)
-      header (start + 1) `shouldNotBe` header start
   -- What took the place of @shortBalNetwork@: the short balances of
   -- @\/blockchain\/balance@ write an address with 'binfoAddressText', in the
   -- form that 'binfoAddrForm' gives for the parameter @cashaddr@.
@@ -686,42 +576,6 @@ spec = do
     it "come in the order of their bytes, not in that of the hash map" $
       looseOf [(a, zeroBalance a) | a <- reverse ordered] `shouldBe` ordered
 
-  describe "log of requests" $ do
-    it "has an error only for an error of the server" $ do
-      levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["address", "x"] 404 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["health"] 503 0 `shouldReturn` ["Debug"]
-      levels <$> logged False ["block", "best"] 500 0 `shouldReturn` ["Error"]
-    it "warns of a request that took long, and not of the stream of events" $ do
-      slow <- logged False ["xpub", "x"] 200 1100
-      levels slow `shouldBe` ["Debug", "Warn"]
-      last slow `shouldSatisfy` T.isInfixOf "Slow request, "
-      slowSeconds (last slow) `shouldBe` Just 1.1
-      -- the bound itself is slow, and just under it is not
-      levels <$> logged False ["xpub", "x"] 200 1000 `shouldReturn` ["Debug", "Warn"]
-      levels <$> logged False ["xpub", "x"] 200 999 `shouldReturn` ["Debug"]
-      levels <$> logged False ["events"] 200 1100 `shouldReturn` ["Debug"]
-    it "counts the time of sending the response" $ do
-      slow <- loggedSending ($ 1100) False ["block", "x", "raw"] 200 0
-      levels slow `shouldBe` ["Debug", "Warn"]
-      slowSeconds (last slow) `shouldBe` Just 1.1
-    it "logs a response cut short, and passes the failure on" $ do
-      let leave move = move 1100 >> throwIO (ErrorCall "client left")
-      cut <- loggedSending leave False ["block", "x", "raw"] 200 0
-      levels cut `shouldBe` ["Debug", "Warn"]
-      last cut `shouldSatisfy` T.isInfixOf "200 OK, cut short"
-      let quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
-          app _ respond = respond (responseLBS status200 [] "")
-          sending _ = throwIO (ErrorCall "client left")
-      logIt quiet False 1 app defaultRequest sending `shouldThrow` (== ErrorCall "client left")
-    it "has every request as information when the access log is on" $ do
-      lines' <- logged True ["block", "best"] 200 0
-      levels lines' `shouldBe` ["Info"]
-      -- the address of the client, the request, the status and the time
-      last lines' `shouldSatisfy` T.isInfixOf "0.0.0.0:0 GET"
-      last lines' `shouldSatisfy` T.isInfixOf ": 200 OK, "
-      last lines' `shouldSatisfy` T.isSuffixOf " ms\n"
-      levels <$> logged True ["block", "best"] 500 0 `shouldReturn` ["Error"]
   describe "ailments" $ do
     it "says what fails of a health check, in the order of the checks" $ do
       ailments (reportHealth well) `shouldBe` ""
@@ -906,21 +760,55 @@ spec = do
       let ok _ respond = respond (responseLBS status200 [] "ok")
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
-  describe "the connections of the web server" $
-    -- a long request that computes on a thread held on its core reads as
-    -- congestion, and the limit on long requests stops growing
-    it "are not held on a core" $
+  describe "the connections of the web server" $ do
+    it "have ended once the server has" $
       bracket loopback close $ \sock -> do
         port <- portOf sock
-        held <- newIORef Nothing
-        let app _ respond = do
-              (_, locked) <- threadCapability =<< myThreadId
-              writeIORef held (Just locked)
-              respond (responseLBS status200 [] "ok")
-        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ -> do
+        server <- newEmptyMVar
+        answering <- newEmptyMVar
+        ended <- newEmptyMVar
+        let app _ _ = (putMVar answering () >> sleepForever) `finally` ending
+            -- the request ends once the server waits for it, or has ended
+            -- without
+            ending = readMVar server >>= blockedWithin 10 [BlockedOnSTM] >>= putMVar ended
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t -> do
+          putMVar server (asyncThreadId t)
           manager <- newManager defaultManagerSettings
-          get' manager port "/" `shouldReturn` (200, "ok")
-        readIORef held `shouldReturn` Just False
+          withAsync (get' manager port "/") $ \_ -> do
+            takeMVar answering
+            cancel t
+            tryReadMVar ended `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM))
+    -- as over TLS, with a client that has stopped reading: Warp waits to say
+    -- goodbye, and then for the client to close
+    it "end though what ends them waits for the client, and waits again" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        answering <- newEmptyMVar
+        client <- newEmptyMVar
+        let app _ _ = ((putMVar answering () >> sleepForever) `finally` readMVar client) `finally` readMVar client
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t ->
+          -- a server that does not end by itself is let go for the test to end
+          flip finally (putMVar client ()) $ do
+            manager <- newManager defaultManagerSettings
+            withAsync (get' manager port "/") $ \_ -> do
+              takeMVar answering
+              timeout 20000000 (cancel t) `shouldReturn` Just ()
+    it "are held on the cores in turn" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        cores <- getNumCapabilities
+        ran <- newIORef []
+        let app _ respond = do
+              on <- threadCapability =<< myThreadId
+              modifyIORef' ran (on :)
+              respond (responseLBS status200 [] "ok")
+        withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \_ ->
+          -- a manager of its own makes each request on a new connection
+          forM_ [0 .. cores] $ \_ -> do
+            manager <- newManager defaultManagerSettings
+            get' manager port "/" `shouldReturn` (200, "ok")
+        -- the core of each thread, and whether it is held there
+        reverse <$> readIORef ran `shouldReturn` [(i `mod` cores, True) | i <- [0 .. cores]]
   describe "the protection of a transaction posted" $ do
     let posted query =
           either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)
@@ -947,6 +835,27 @@ spec = do
       asked [("protect", Just "true"), ("exempt", Just "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2")] `shouldBe` True
       asked [("protect", Just "false")] `shouldBe` False
       asked [] `shouldBe` False
+  describe "a long request answered on the thread of its connection" $ do
+    let items n = C.intercalate "," (replicate n "a")
+        asked lists q = asksLittle lists defaultRequest {queryString = q}
+        named n = ("addresses", Just (items n))
+        addresses = [("addresses", heldAddresses)]
+    it "names few items" $ do
+      asked addresses [named 1] `shouldBe` True
+      asked addresses [named heldAddresses, ("limit", Just "0")] `shouldBe` True
+      asked addresses [named (heldAddresses + 1)] `shouldBe` False
+      asked [] [] `shouldBe` True
+    it "names them once" $ do
+      asked addresses [named 1, named 1] `shouldBe` False
+      asked addresses [("addresses", Nothing)] `shouldBe` False
+      asked addresses [] `shouldBe` False
+    it "skips nothing" $ do
+      asked [] [("offset", Just "5")] `shouldBe` False
+      asked addresses [named 1, ("offset", Just "0")] `shouldBe` False
+    -- its fields are parameters too, and nothing has read them yet
+    it "brings no form" $
+      asksLittle [] defaultRequest {requestHeaders = [("Content-Type", "application/x-www-form-urlencoded")]}
+        `shouldBe` False
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
@@ -998,12 +907,6 @@ get' manager port path = do
   req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
   r <- httpLbs req manager
   return (statusCode (responseStatus r), responseBody r)
-
--- | The seconds of a "Slow request" line of the log.
-slowSeconds :: T.Text -> Maybe Double
-slowSeconds t = case T.breakOn "Slow request, " t of
-  (_, r) | not (T.null r) -> readMaybe (T.unpack (T.takeWhile (/= ' ') (T.drop 14 r)))
-  _ -> Nothing
 
 -- | The answer of a look, once a thread waits for one of these reasons, or
 -- has ended: 'Nothing' if it never does, in ten seconds.

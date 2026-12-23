@@ -1,6 +1,6 @@
 -- | The mask of the files, taken off by the kernel in C, against the plain
--- Haskell function, and the id of a transaction, from its bytes, against
--- the one of the transaction decoded.
+-- Haskell function, and the id and the size of a transaction, from its
+-- bytes, against those of the transaction decoded.
 module Haskoin.Store.Settled.Kernel.ScanSpec (spec) where
 
 import Data.ByteString qualified as BS
@@ -95,3 +95,32 @@ spec = do
             idOfTx True (bytes <> "\0") `shouldBe` Nothing
         | bytes <- [hex (plainTx "00000000"), hex (witnessTx "01" "010107")]
         ]
+
+  describe "sizeOfTx" $ do
+    prop "is the size of any transaction, with a witness or without, whatever follows it" $
+      forAll (arbitraryTx @'Btc) $ \tx others ->
+        sizeOfTx True (encode tx <> BS.pack others) === Right (BS.length (encode tx))
+    it "cuts the transactions of chains of Bitcoin and of Bitcoin Cash, coinbases too" $ do
+      let cut segWit block
+            | BS.null block = []
+            | otherwise = case sizeOfTx segWit block of
+                Right size -> let (tx, rest) = BS.splitAt size block in tx : cut segWit rest
+                Left e -> error (show e)
+          bitcoin = map encode (concat (bitcoinGolden @'BtcRegTest).trunk)
+          cash = map encode (concat (cashGolden @'BchRegTest).trunk)
+      (cut True (BS.concat bitcoin) == bitcoin) `shouldBe` True
+      (cut False (BS.concat cash) == cash) `shouldBe` True
+    it "finds the end of a transaction of more bytes than an unsafe call scans, or that it is cut" $ do
+      let large = encode (spend [(coinbase 0 1 "", 0)] [pay 1 (BS.replicate 100000 7)] :: Tx 'Btc)
+      sizeOfTx True (large <> large) `shouldBe` Right (BS.length large)
+      [sizeOfTx True (BS.take size large) | size <- [16383, 16384, 16385, 50000, BS.length large - 1]]
+        `shouldBe` replicate 5 (Left Truncated)
+    it "says of a transaction cut at any byte that it is cut" $
+      sequence_
+        [ [size | size <- [0 .. BS.length bytes - 1], sizeOfTx True (BS.take size bytes) /= Left Truncated] `shouldBe` []
+        | bytes <- [hex (plainTx "00000000"), hex (witnessTx "01" "010107")]
+        ]
+    it "refuses bytes that no transaction starts with, and a witness on a network that has none" $ do
+      -- No input, and flags of 0
+      sizeOfTx True (hex "01000000" <> hex "0000" <> hex "00000000") `shouldBe` Left NoInput
+      sizeOfTx False (hex (witnessTx "01" "010107")) `shouldBe` Left UnknownFlags

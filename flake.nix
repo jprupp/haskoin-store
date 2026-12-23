@@ -23,30 +23,30 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "git+file:///home/jprupp/.cache/haskoin-work/core-json?rev=12d397779d31c3469f0079d8ad8cb7da82a268f5";
+      url = "github:jprupp/haskoin-core/8559ae1a5d442c5e76c4b231c287177506321179";
       flake = false;
     };
     haskoin-client = {
-      url = "git+file:///home/jprupp/.cache/haskoin-work/client-json?rev=2f698cfb42416f3d55713973dff5bc4a692005de";
+      url = "github:jprupp/haskoin-client/d9f899b3c50b268bf84dae004abd52d242e1a2c9";
       flake = false;
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
-      url = "git+file:///home/jprupp/.cache/haskoin-work/bytewise-json?rev=b2393f54cc2d92a7cf853f73cbd759fa99cab858";
+      url = "github:jprupp/bytewise/fe45fa16a74f89222ec010f3986bed4ff486966f";
       flake = false;
     };
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
     # checksums until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13";
+      url = "github:jprupp/sediment/a274ac7efc396e9356008b61f3f8a86e75631e95";
       flake = false;
     };
     warpy = {
-      url = "git+file:///home/jprupp/.cache/haskoin-work/warpy-json?rev=1275aca7deab76010a8c836c942841052775df29";
+      url = "github:jprupp/warpy/15ecb083118b9790886889243e4362f61a59fd8d";
       flake = false;
     };
     warpy-server = {
-      url = "git+file:///home/jprupp/.cache/haskoin-work/warpy-server-json?rev=15a6ca8ebe5e4fcf886fd524502f2d9dd88da09c";
+      url = "github:jprupp/warpy-server/574a09268920be74f09968eeb66138a6b1cae2c1";
       flake = false;
     };
     nqe = {
@@ -125,11 +125,8 @@
         sediment = hl.dontCheck (final.callCabal2nix "sediment" sediment { });
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
         haskoin-client = hl.dontCheck (final.callCabal2nix "haskoin-client" haskoin-client { });
-        # TEMPORARY, with the local pins of the move to bytewise's JSON: tests
-        # off for these two, since warpy 1275aca fails three of its own (two of
-        # FormSpec, one of RecordSpec). Take dontCheck away before release.
-        warpy = hl.dontCheck (final.callCabal2nix "warpy" warpy { });
-        warpy-server = hl.dontCheck (final.callCabal2nix "warpy-server" warpy-server { });
+        warpy = final.callCabal2nix "warpy" warpy { };
+        warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
         secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         statsd-rupp = final.callCabal2nix "statsd-rupp" statsd-rupp { };
         nqe = final.callCabal2nix "nqe" nqe { };
