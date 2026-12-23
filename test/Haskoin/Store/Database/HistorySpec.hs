@@ -123,7 +123,14 @@ spec = describe "the histories of addresses" $ do
         _ <- mine db [child, payment]
         Q.getHistoryRow db payee 0 `shouldReturn` [Entry 4 1000 0 0, Entry 3 500 1000 500]
         refs db payee Nothing `shouldReturn` [BlockRef 2 2, BlockRef 2 1]
-    it "give a coinbase that is in the chain already its new number, and the old one no entry" $
+    -- A step adds the later coinbase of an id as a transaction like any
+    -- other ("Haskoin.Store.Database.Step"), so the row keeps the entry of
+    -- the earlier one: two blocks have a transaction of that id. That is
+    -- right for a chain that a node accepts: it takes an id again only when
+    -- the outputs of the earlier transaction are all spent (BIP 30). The
+    -- two exceptions, of 2010 on Bitcoin, pay to a public key, which has no
+    -- address and so no row.
+    it "give a coinbase that is in the chain already an entry of its new number, and keep that of the old one" $
       withDB btcRegTest $ \db -> do
         startChain db
         -- numbers 1 to 9, the first the coinbase that comes again
@@ -135,9 +142,11 @@ spec = describe "the histories of addresses" $ do
         importWritten db.net db twice node >>= either (fail . show) return
         Q.getBlockHead db (headerHash header) >>= (`shouldBe` Just 10) . fmap (.first)
         Q.getTxRef db (txHash (coinbaseTx 1)) `shouldReturn` Just (BlockRef 10 0)
-        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 2]]
+        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 1]]
         Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 0 | n <- [10, 9, 8]]
-        refs db miner Nothing `shouldReturn` BlockRef 10 0 : [BlockRef h 0 | h <- [9, 8 .. 2]]
+        refs db miner Nothing `shouldReturn` [BlockRef h 0 | h <- [10, 9 .. 1]]
+        -- both places name the one id, and a read by id gives the later
+        Q.getTxIdsAt db [BlockRef 10 0, BlockRef 1 0] `shouldReturn` replicate 2 (txHash (coinbaseTx 1))
   where
     miner :: Address 'BtcRegTest
     miner = either error id (scriptToAddressBS script)
