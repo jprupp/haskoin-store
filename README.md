@@ -184,8 +184,15 @@ NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /s
   there is an error ([Configuration](#configuration)).
 - **An empty database** is built by the bootstrap from the node's block files,
   then the store follows the node. A store that was run before sediment
-  (4.0.0) has a RocksDB folder that the new store does not read: delete it,
-  and the store builds the new one from the node's files ([CHANGELOG](CHANGELOG.md)).
+  (4.0.0) has a RocksDB folder that the new store does not convert: it stops
+  with exit status 78 and changes nothing, unless it runs with
+  `--replace-old-database` (`REPLACE_OLD_DATABASE=true`), which deletes that
+  folder and builds the new one from the node's files ([CHANGELOG](CHANGELOG.md)).
+  The same holds for any `db` folder that the store did not write and that has
+  no manifest: it is never deleted without the setting. A database that the
+  store can never open as it is (a manifest of a later release or unreadable)
+  also stops it with 78, and an operator must act; exit status 1 is for what
+  can pass by itself, such as a lock held or a drive that is not there.
   A reorganisation deeper than 100 blocks also means a build from nothing: the
   store writes a marker, stops with exit status 75, and builds again at its next
   start ([docs/bootstrap.md](docs/bootstrap.md)). The node must be out of its initial block

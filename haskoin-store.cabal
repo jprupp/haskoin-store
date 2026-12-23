@@ -10,7 +10,7 @@ synopsis:       Storage and index for Bitcoin and Bitcoin Cash
 description:    An indexer for Bitcoin and Bitcoin Cash. It follows a full node on the same
                 machine, Bitcoin Core or Bitcoin Cash Node, which validates everything: it
                 reads the blocks in the node's block files, keeps the mempool of the node by
-                its RPC and ZeroMQ, indexes the chain in RocksDB and the mempool in Redis,
+                its RPC and ZeroMQ, indexes the chain in a folder of flat files (sediment) and the mempool in Redis,
                 and serves a REST API with balances, transactions and
                 unspent outputs of addresses and extended public keys, a Blockchain.info
                 compatible API, and events over WebSockets. Redis also holds the balances of

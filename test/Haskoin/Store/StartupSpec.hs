@@ -14,13 +14,17 @@
 module Haskoin.Store.StartupSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (AsyncException (UserInterrupt), bracket, try)
+import Control.Exception (AsyncException (UserInterrupt), bracket, throwIO, try)
+import Control.Monad (forM_)
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isLeft)
 import Data.Text qualified as T
 import Database.Redis qualified as R
+import Haskoin.Store.Database.Folder (FolderFailure (..))
+import Haskoin.Store.Prepare (DatabaseRefused (..))
 import Haskoin.Store.Services (inProcessOfItsOwn)
-import Haskoin.Store.Startup (evictionProblem, redisConnectInfo, shownRedisUrl, stopOnTerminate)
+import Haskoin.Store.Startup (StartupError (..), evictionProblem, explainDatabase, redisConnectInfo, shownRedisUrl, stopOnTerminate)
+import Sediment (OpenFailure (..))
 import System.Posix.Signals (installHandler, raiseSignal, sigTERM)
 import Test.Hspec
 
@@ -28,6 +32,16 @@ spec :: Spec
 spec = do
   evictionSpec
   urlSpec
+  describe "explainDatabase" $ do
+    let opening failure = explainDatabase "d" (\_ -> throwIO failure) (\() -> pure ())
+    it "stops with DatabaseRefused (exit 78) for a database that it can never open"
+      $ forM_
+        [FolderNotOpened "d" (OtherVersion 9), FolderNotOpened "d" (BadManifest "why"), OtherStoreVersion "d" "four"]
+      $ \failure -> opening failure `shouldThrow` \(DatabaseRefused why) -> "Nothing was changed" `T.isInfixOf` why
+    it "stops with StartupError (exit 1) for what can pass by itself"
+      $ forM_
+        [FolderNotOpened "d" (LockHeld "l"), FolderNotOpened "d" (LockFailed "l" "why"), FolderNotOpened "d" (BadFiles "why")]
+      $ \failure -> opening failure `shouldThrow` \(StartupError _) -> True
   describe "SIGTERM" $
     -- a process of its own: the signal is the process's, and the handler
     -- that was there comes back whatever happens. Nothing is waited for:

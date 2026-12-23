@@ -28,9 +28,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   in one rename, which is the commit of a block. The newest blocks (100 to
   116) are held in memory until they are written, so a reorganisation of up
   to 100 blocks changes nothing on disk. **What an operator must do:**
-  the new store does not read the old database folder. Stop the store, delete
-  the old `db` folder of the network (in `--dir`; the pod's volume of the
-  store, or `/var/lib/haskoin-store` on NixOS), and start 4.0.0: it builds
+  the new store does not convert the old database folder, and does not delete
+  it unasked: on the old folder it stops with exit status 78 (which the units
+  do not restart) and changes nothing. Either start it with
+  `--replace-old-database` (`REPLACE_OLD_DATABASE=true`, which the pod and the
+  NixOS module can set), which deletes the old `db` folder of the network and
+  builds the new one; or stop the store, delete that folder by hand (in
+  `--dir`; the pod's volume of the store, or `/var/lib/haskoin-store` on
+  NixOS), and start 4.0.0. Either way it builds
   the new database from the node's files, hours on Bitcoin
   ([docs/bootstrap.md](docs/bootstrap.md)), and `/health` answers 503 with a
   check `preparation` until it is done. The node and Redis are untouched. The
@@ -69,10 +74,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   decoded the places of the whole block (12 kB for 3,000 transactions) and
   the chunks of its ids. The keys `0x1b` (places) and `0x1e` (chunks of
   ids) are gone; the head of a block and the value of a number hold the
-  slot. The records are written and synced before the RocksDB batch of the
-  block, so a crash leaves at most records that nothing names. The database
-  version is 34: the store refuses an older one; delete it or start with
-  `--replace-old-database`.
+  slot. The records are written and synced before the block is committed, so
+  a crash leaves at most records that nothing names. The database folder of
+  4.0.0 records the database version, 34, as a tag of its manifest: the
+  store refuses an older one with exit status 78; start it with
+  `--replace-old-database` to delete it and build it again.
 - **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
   addresses of no key in `addresses` come after the keys, sorted by their
   bytes (the kind of address, then its hash). Before, their order was that

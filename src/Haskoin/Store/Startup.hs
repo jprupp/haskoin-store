@@ -90,6 +90,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Database.Redis qualified as R
 import Haskoin.Store.Database.Folder (FolderFailure (..))
+import Haskoin.Store.Database.Version (folderRefusal)
+import Haskoin.Store.Prepare (DatabaseRefused (..))
 import Sediment (OpenFailure (LockHeld))
 import System.Directory (createDirectoryIfMissing)
 import System.IO (IOMode (ReadMode), withFile)
@@ -433,7 +435,9 @@ checkReadable option path =
 -- @withX@, and run an action with it, explaining the usual failures of the
 -- opening: another process holds the database (most often a store that is
 -- still running, with the same @--dir@ and network), or the user may not
--- write it. Only the opening is explained: once the action has started,
+-- write it. A folder that this store can never open (a manifest of another
+-- format or unreadable, another version) is a 'DatabaseRefused', which
+-- ends the program with 78, not 1: see 'folderRefusal'. Only the opening is explained: once the action has started,
 -- an error of the action goes through as it is, since it is not about
 -- opening the database.
 explainDatabase :: forall r a. FilePath -> ((r -> IO a) -> IO a) -> (r -> IO a) -> IO a
@@ -457,7 +461,10 @@ explainDatabase dir open action = do
             "with the same --dir and --net. Stop that one first,",
             "or give this one a data directory of its own with --dir."
           ]
-      e -> failWith [T.pack (displayException e)]
+      e -> case folderRefusal e of
+        -- only the operator can settle it: exit 78, which is not restarted
+        Just why -> throwIO (DatabaseRefused (T.pack why))
+        Nothing -> failWith [T.pack (displayException e)]
     explain (e :: IOException)
       | "Permission denied" `isInfixOf` why =
           failWith

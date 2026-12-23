@@ -14,6 +14,7 @@ import Haskoin.Store.Database.Types (BlockMode (..))
 import Haskoin.Store.Database.Version
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Sediment (OpenFailure (..))
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -41,7 +42,43 @@ spec = describe "the version of the folder" $ do
           "newer" `isInfixOf` said && not ("--replace-old-database" `isInfixOf` said)
         versionRefusal True v `shouldSatisfy` \said ->
           all (`isInfixOf` said) ["newer", "--replace-old-database", "never one that a newer release wrote"]
+  describe "folderRefusal" $ do
+    it "refuses what only the operator can settle: it can never be opened as it is"
+      $ forM_
+        [ FolderNotOpened "d" (NoManifest ["a.arr"]),
+          FolderNotOpened "d" (OtherVersion 9),
+          FolderNotOpened "d" (BadManifest "why"),
+          FolderNotOpened "d" (OtherKeep 100 50),
+          FolderNotOpened "d" (OtherSchema "why"),
+          OtherStoreVersion "d" "four"
+        ]
+      $ \e -> folderRefusal e `shouldSatisfy` maybe False (isInfixOf "Nothing was changed")
+    it "leaves to a restart what can pass by itself, or is not about the folder's contents"
+      $ forM_
+        [ FolderNotOpened "d" (LockHeld "l"),
+          FolderNotOpened "d" (LockFailed "l" "why"),
+          FolderNotOpened "d" (BadSchema "why"),
+          FolderNotOpened "d" (BadFiles "why"),
+          BrokenBlocks "why"
+        ]
+      $ \e -> folderRefusal e `shouldBe` Nothing
+    it "calls a folder of unknown files a database to refuse or replace" $ do
+      versionStep False (Just UnknownFolder) `shouldBe` RefuseDatabase UnknownFolder
+      versionStep True (Just UnknownFolder) `shouldBe` ReplaceDatabase UnknownFolder
   describe "storedVersion" $ do
+    it "finds a folder of files with no manifest, and one that is a file, to be unknown" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        createDirectory (dir </> "db")
+        writeFile (dir </> "db" </> "writer.lock") ""
+        storedVersion (dir </> "db") `shouldReturn` Just UnknownFolder
+        settledData (dir </> "db") `shouldReturn` False
+    it "throws a manifest that cannot be read, and a version that is no number" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        settledFolder (dir </> "db")
+        stampTag (dir </> "db") "four"
+        storedVersion (dir </> "db") `shouldThrow` \case
+          OtherStoreVersion _ _ -> True
+          _ -> False
     it "finds none, and no data, where there is no database, an empty folder, or one with no block" $
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         let none = do

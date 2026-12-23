@@ -47,6 +47,7 @@ module Haskoin.Store.Database.Version
     storeVersion,
     FoundVersion (..),
     storedVersion,
+    folderRefusal,
 
     -- * The data
     settledData,
@@ -59,7 +60,7 @@ module Haskoin.Store.Database.Version
   )
 where
 
-import Control.Exception (throwIO)
+import Control.Exception (displayException, throwIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Maybe (isJust)
@@ -70,7 +71,7 @@ import Sediment (OpenFailure (..))
 import Sediment.Manifest qualified as Lines
 import Sediment.Manifest.Typed (Manifest (..), decodeManifest)
 import Sediment.Names (manifestName)
-import System.Directory (doesFileExist)
+import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
@@ -80,6 +81,9 @@ data FoundVersion
     RocksDatabase
   | -- | a sediment folder of this version
     FolderVersion !Word32
+  | -- | files that this store did not write: the folder is not empty, and
+    -- has no manifest and none of RocksDB's files
+    UnknownFolder
   deriving (Eq, Show)
 
 -- | What a store does with the database that it finds at its start: see
@@ -111,6 +115,7 @@ versionStep replaceOld = \case
 older :: FoundVersion -> Bool
 older = \case
   RocksDatabase -> True
+  UnknownFolder -> True
   FolderVersion v -> v < storeVersion
 
 -- | A database, in the words of the log: of which version it is.
@@ -118,12 +123,23 @@ describeFound :: FoundVersion -> String
 describeFound = \case
   RocksDatabase -> "a RocksDB database, of an earlier release"
   FolderVersion v -> "of version " <> show v
+  UnknownFolder -> "a folder of files that this store does not know, with no manifest"
 
 -- | Why a store refuses a database of this version, and what to do, given
 -- whether it runs with @--replace-old-database@: an older database can be
 -- replaced with it, and a newer one is never deleted, which the text says
 -- when the setting is on.
 versionRefusal :: Bool -> FoundVersion -> String
+versionRefusal replaceOld UnknownFolder =
+  unwords
+    [ "The database folder holds files that this haskoin-store did not write, and no manifest.",
+      "Nothing was changed.",
+      "Look at what is there: if it is wanted, point the store at a new data directory (--dir);",
+      "if it is not, remove the database folder, or start the store with --replace-old-database",
+      "(REPLACE_OLD_DATABASE=true), which deletes the folder"
+        <> (if replaceOld then " (it is on, but not for this)" else "")
+        <> " and builds the database again from the node's files (a full resync)."
+    ]
 versionRefusal replaceOld v
   | older v =
       unwords
@@ -171,7 +187,19 @@ storedVersion dir =
         Nothing -> throwIO (OtherStoreVersion dir text)
     Nothing -> do
       rocks <- doesFileExist (dir </> "CURRENT")
-      pure (if rocks then Just RocksDatabase else Nothing)
+      if rocks
+        then pure (Just RocksDatabase)
+        else do
+          foreign' <- holdsUnknown dir
+          pure (if foreign' then Just UnknownFolder else Nothing)
+
+-- | Whether a path that is not a database holds something: a file, or a
+-- folder with an entry. Only the names of the entries are asked.
+holdsUnknown :: FilePath -> IO Bool
+holdsUnknown dir =
+  doesDirectoryExist dir >>= \case
+    True -> not . null <$> listDirectory dir
+    False -> doesPathExist dir
 
 -- | Whether the folder of a database has data on the drive: its manifest
 -- names a settled step. A folder that no fold has written a block to yet has
@@ -193,3 +221,48 @@ storedManifest dir = do
   where
     path = dir </> manifestName
     refused = throwIO . FolderNotOpened dir
+
+-- | What to tell the operator when the folder cannot be opened by this
+-- store, now or at any later start, unless the operator changes
+-- something: the manifest is of another format or unreadable, the folder
+-- is of another version, schema or count of steps, or it holds the files
+-- of a table and no manifest. 'Nothing' for what can pass by itself, or is
+-- not about the folder's contents: the lock is held, the lock file or the
+-- folder cannot be made (permissions, the drive), files that the manifest
+-- names cannot be read, or the schema of the program is itself wrong.
+folderRefusal :: FolderFailure -> Maybe String
+folderRefusal = \case
+  FolderNotOpened dir failure -> case failure of
+    LockHeld _ -> Nothing
+    LockFailed _ _ -> Nothing
+    BadSchema _ -> Nothing
+    BadFiles _ -> Nothing
+    NoManifest names ->
+      Just . refuse dir $
+        "it has no manifest, and it holds files of tables ("
+          <> unwords (take 5 names)
+          <> (if length names > 5 then ", ..." else "")
+          <> "):"
+          <> " a database that lost its manifest, or one that was being made when its process was killed."
+    OtherVersion v ->
+      Just . refuse dir $
+        "its manifest is of the format " <> show v <> ", which this release cannot read: a later release wrote it."
+    BadManifest why ->
+      Just . refuse dir $ "its manifest cannot be read (" <> why <> ")."
+    OtherKeep kept wanted ->
+      Just . refuse dir $
+        "it keeps " <> show kept <> " steps to take back, and this store was told to keep " <> show wanted <> "."
+    OtherSchema why ->
+      Just . refuse dir $ "its tables are not those of this release: " <> why <> "."
+  e@(OtherStoreVersion _ _) -> Just (displayException e <> " " <> action)
+  BrokenBlocks _ -> Nothing
+  FoldFailed _ -> Nothing
+  where
+    refuse dir what =
+      unwords ["The database in", dir, "cannot be opened by this haskoin-store:", what, "Nothing was changed.", action]
+    action =
+      unwords
+        [ "Run the release that wrote it, or restore the database from a backup,",
+          "or remove the database folder or point the store at a new data directory (--dir)",
+          "and let the store build it again."
+        ]

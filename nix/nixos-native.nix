@@ -181,7 +181,7 @@ let
       environment = mkOption {
         type = types.attrsOf types.str;
         default = { };
-        example = { BLOCK_CACHE_MB = "4096"; };
+        example = { MAX_REQUESTS = "2000"; };
         description = "More of the store's environment: any variable of the README's \"Configuration\".";
       };
       environmentFile = mkOption {

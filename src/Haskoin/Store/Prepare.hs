@@ -146,6 +146,7 @@ module Haskoin.Store.Prepare
     -- * The markers
     bootstrapMarker,
     rebuildMarker,
+    markBootstrap,
     markRebuild,
     RebuildNeeded (..),
     clearMarked,
@@ -179,8 +180,10 @@ import Haskoin.Store.Bootstrap.Node (nodeFolder)
 import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
 import Haskoin.Store.Database.Folder (FolderFailure)
 import Haskoin.Store.Database.Version
-  ( VersionStep (..),
+  ( FoundVersion (..),
+    VersionStep (..),
     describeFound,
+    folderRefusal,
     settledData,
     storeVersion,
     storedVersion,
@@ -199,7 +202,7 @@ import Haskoin.Store.Node.Rpc
   )
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (isRegtest, nodeSynced)
-import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory, renamePath)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
@@ -389,9 +392,18 @@ rebuildMarker folder = folder </> "rebuild"
 -- again, whatever happens to the process. The next start reads only that
 -- the marker is there; what it says is for the operator.
 markRebuild :: FilePath -> Text -> IO ()
-markRebuild folder why = do
-  let marker = rebuildMarker folder
-  T.writeFile marker (why <> "\n")
+markRebuild folder why = writeMarker (rebuildMarker folder) folder (why <> "\n")
+
+-- | Write the marker of a bootstrap, and sync it and the folder of the
+-- network: the first file of the database is written after this returns,
+-- so a power loss never leaves a database that no marker accounts for.
+markBootstrap :: FilePath -> IO ()
+markBootstrap folder = writeMarker (bootstrapMarker folder) folder "A bootstrap started and did not end"
+
+-- | Write a file with this text, and sync it and the folder that holds it.
+writeMarker :: FilePath -> FilePath -> Text -> IO ()
+writeMarker marker folder text = do
+  T.writeFile marker text
   synced marker
   synced folder
   where
@@ -479,8 +491,10 @@ replacedFolder folder = folder </> "db-replaced"
 -- version, given @--replace-old-database@, and do it: see the head of the
 -- module. First delete what a replacement cut short left. Gives why the
 -- database is built again, if it is replaced; throws t'DatabaseRefused',
--- having changed nothing, if it is refused, and t'PrepareFailed' for a
--- folder whose manifest cannot be read.
+-- having changed nothing, if it is refused, which is also a folder whose
+-- manifest cannot be read or is of another format, and a folder of files
+-- that this store did not write, which only @--replace-old-database@
+-- deletes. Any other failure to read the folder is a t'PrepareFailed'.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
 settleVersion logger replaceOld folder = do
   let dir = folder </> "db"
@@ -489,28 +503,36 @@ settleVersion logger replaceOld folder = do
   when left $ do
     logWarn logger "A database that was being replaced was not wholly deleted: the store deletes the rest"
     removePathForcibly aside
-  found <- handle (\(e :: FolderFailure) -> throwIO (PrepareFailed (T.pack (displayException e)))) (storedVersion dir)
+  found <- handle unreadable (storedVersion dir)
   case versionStep replaceOld found of
     KeepDatabase -> pure []
     RefuseDatabase v -> throwIO (DatabaseRefused (T.pack (versionRefusal replaceOld v)))
     ReplaceDatabase v -> do
-      let why =
-            T.unwords
-              [ "The database was",
-                T.pack (describeFound v) <> ",",
-                "older than version",
-                T.pack (show storeVersion),
-                "that this store runs on, and --replace-old-database is on"
-              ]
+      let why = case v of
+            UnknownFolder ->
+              "The database folder held files that this store did not write, and --replace-old-database is on"
+            _ ->
+              T.unwords
+                [ "The database was",
+                  T.pack (describeFound v) <> ",",
+                  "older than version",
+                  T.pack (show storeVersion),
+                  "that this store runs on, and --replace-old-database is on"
+                ]
       logWarn logger . T.unwords $
         [ why <> ":",
           "the store deletes the database and builds it again from the node's files,",
           "which takes as long as a first start"
         ]
       -- one step, after which no store opens it; then the deletion
-      renameDirectory dir aside
+      renamePath dir aside
       removePathForcibly aside
       pure [why]
+  where
+    unreadable :: FolderFailure -> IO a
+    unreadable e = case folderRefusal e of
+      Just why -> throwIO (DatabaseRefused (T.pack why))
+      Nothing -> throwIO (PrepareFailed (T.pack (displayException e)))
 
 -- | The first step of the preparation: delete what a bootstrap cut short
 -- left ('clearMarked'), then keep, replace or refuse the database by its
@@ -636,7 +658,7 @@ prepare cfg = do
                 processors,
                 logger = cfg.logger
               }
-      T.writeFile (bootstrapMarker cfg.folder) "A bootstrap started and did not end"
+      markBootstrap cfg.folder
       -- a store that followed a few blocks and stopped before it wrote one
       -- leaves a folder with no block, which a build does not start on
       removePathForcibly (cfg.folder </> "db")

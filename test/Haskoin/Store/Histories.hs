@@ -19,6 +19,7 @@ module Haskoin.Store.Histories
     -- * Folders as a start finds them
     settledFolder,
     stampVersion,
+    stampTag,
     rocksFolder,
 
     -- * Blocks
@@ -117,10 +118,16 @@ settledFolder dir =
 -- | Write another version of the store in the manifest of a folder that has
 -- one, as a release of that version leaves it.
 stampVersion :: FilePath -> Word32 -> IO ()
-stampVersion dir v = do
+stampVersion dir v = stampTag dir (B8.pack (show v))
+
+-- | Write this text as the version of the store in the manifest of a
+-- folder that has one: a number as a release leaves it, or what no release
+-- writes.
+stampTag :: FilePath -> ByteString -> IO ()
+stampTag dir text = do
   manifest <- B.readFile path >>= either (fail . show) return . decodeManifest
   lookup versionTag manifest.tags `shouldSatisfy` isJust
-  let tags = [(k, if k == versionTag then B8.pack (show v) else t) | (k, t) <- manifest.tags]
+  let tags = [(k, if k == versionTag then text else t) | (k, t) <- manifest.tags]
   either fail (B.writeFile path) (encodeManifest manifest {tags = tags})
   where
     path = dir </> manifestName

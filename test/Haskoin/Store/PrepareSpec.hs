@@ -17,6 +17,7 @@ import Control.Concurrent.STM
   )
 import Control.Exception (bracket)
 import Control.Monad (forM_, forever)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.List (sort)
 import Data.Text qualified as T
@@ -32,7 +33,7 @@ import Haskoin.Store.Data
     checkType,
   )
 import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, versionRefusal)
-import Haskoin.Store.Histories (rocksFolder, settledFolder, stampVersion)
+import Haskoin.Store.Histories (openSettling, rocksFolder, settledFolder, stampTag, stampVersion)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Notify (notifyReadyTo)
@@ -50,6 +51,7 @@ import Haskoin.Store.Prepare
     bootstrapMargin,
     bootstrapMarker,
     clearMarked,
+    markBootstrap,
     markRebuild,
     needsIndex,
     newAsk,
@@ -69,6 +71,7 @@ import System.Directory
     getFileSize,
     getModificationTime,
     listDirectory,
+    removeDirectory,
     removeFile,
     renameDirectory,
   )
@@ -191,6 +194,54 @@ spec = describe "Haskoin.Store.Prepare" $ do
             then settleVersion quiet on folder `shouldReturn` [replacedWhy]
             else settleVersion quiet on folder `shouldThrow` \(DatabaseRefused _) -> True
           doesPathExist (replacedFolder folder) `shouldReturn` False
+    it "refuses with 78 (DatabaseRefused) a database that it can never open, untouched, setting or not" $
+      forM_ [False, True] $ \on ->
+        forM_ (["another format", "unreadable", "version that is no number"] :: [String]) $ \what ->
+          withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+            versioned folder storeVersion
+            let manifest = folder </> "db" </> "manifest"
+            case what of
+              "another format" -> do
+                bytes <- B.readFile manifest
+                let (first, rest) = C8.break (== '\n') bytes
+                    name = C8.unwords (init (C8.words first))
+                B.writeFile manifest (name <> " 999" <> rest)
+              "unreadable" -> B.writeFile manifest "not a manifest\n"
+              _ -> stampTag (folder </> "db") "four"
+            was <- treeOf folder
+            settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->
+              "Nothing was changed" `T.isInfixOf` why && "--dir" `T.isInfixOf` why
+            treeOf folder `shouldReturn` was
+    it "refuses a database folder of files that it does not know, untouched, and replaces it with the setting" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        createDirectory (folder </> "db")
+        writeFile (folder </> "db" </> "notes.txt") "mine"
+        was <- treeOf folder
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
+          T.pack (versionRefusal False UnknownFolder) == why
+        treeOf folder `shouldReturn` was
+        settleVersion quiet True folder `shouldReturn` [unknownWhy]
+        listDirectory folder `shouldReturn` []
+    it "keeps no folder, an empty one, and one with a manifest and no step, which it may delete when it builds" $
+      forM_ [False, True] $ \on ->
+        withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+          settleVersion quiet on folder `shouldReturn` []
+          createDirectory (folder </> "db")
+          settleVersion quiet on folder `shouldReturn` []
+          removeDirectory (folder </> "db")
+          openSettling btcRegTest (folder </> "db") (\_ -> return ())
+          was <- treeOf folder
+          settleVersion quiet on folder `shouldReturn` []
+          treeOf folder `shouldReturn` was
+    it "deletes the folder of a bootstrap that did not end, whatever it holds, because the marker accounts for it" $
+      forM_ [False, True] $ \on ->
+        withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+          createDirectory (folder </> "db")
+          writeFile (folder </> "db" </> "notes.txt") "half built"
+          markBootstrap folder
+          doesFileExist (bootstrapMarker folder) `shouldReturn` True
+          acceptDatabase quiet on folder (pure ()) `shouldReturn` ["A bootstrap started and did not end"]
+          listDirectory folder `shouldReturn` []
   describe "acceptDatabase" $ do
     -- a stand-in for systemd's socket of notifications, in the folder of
     -- a test; the action that the store runs once it has accepted its
@@ -319,6 +370,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
       health.text `shouldSatisfy` T.isInfixOf "A bootstrap started and did not end"
   where
     replacedWhy = replacedAs ("of version " <> T.pack (show (storeVersion - 1)))
+    unknownWhy = "The database folder held files that this store did not write, and --replace-old-database is on"
     replacedAs found =
       T.unwords
         [ "The database was",
