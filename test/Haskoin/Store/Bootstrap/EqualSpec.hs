@@ -129,7 +129,10 @@ sameFolder net txss end =
         -- never spent, and a chain of tokens fills the tokens
         filled =
           [addressesName, coinsName]
-            <> [tokensName | net.chain == BitcoinCash, any (any (B.isPrefixOf "\xef" . (.script)) . (.outputs)) (concat txss)]
+            <> [ tokensName
+               | net.chain == BitcoinCash,
+                 any (any (B.isPrefixOf "\xef" . (.script)) . (.outputs)) (concat txss)
+               ]
     done <-
       buildFolder
         Folder {keep = 100}
@@ -149,7 +152,8 @@ sameFolder net txss end =
     reader <- openNodeReader net folder >>= either (fail . show) pure
     (built, manifestSeed) <- folderModel path schema
     let keyed = keyed128 manifestSeed
-        steps what m blocks = foldM (stepOf what reader keyed schema) m [(b, n, p, paid !! fromIntegral n.height) | (b, n, p) <- blocks]
+        steps what m blocks =
+          foldM (stepOf what reader keyed schema) m [(b, n, p, paid !! fromIntegral n.height) | (b, n, p) <- blocks]
     stepped <- steps "the steps up to the end" emptyModel early
     builtLate <- steps "the steps after the bootstrap" built late
     whole <- steps "the steps after the end" stepped late
@@ -158,7 +162,9 @@ sameFolder net txss end =
     pure $
       verdict "at the end of the bootstrap" (sameTables (sorted stepped) (sorted built))
         .&&. verdict "after the later blocks" (sameTables (sorted whole) (sorted builtLate))
-        .&&. counterexample "a run of the folder is empty" (all (not . M.null) [M.findWithDefault M.empty name builtLate.runs | name <- filled])
+        .&&. counterexample
+          "a run of the folder is empty"
+          (all (not . M.null) [M.findWithDefault M.empty name builtLate.runs | name <- filled])
   where
     spanBits = 3
     -- the payloads of a key of the index in one order: the steps give them
@@ -189,13 +195,15 @@ sameFolder net txss end =
                 undo,
                 source = locate m
               }
-      s <- either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
+      s <-
+        either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
       pure (apply schema m s)
 
 -- | The tables of a sediment folder as a model, and the seed of its manifest.
 folderModel :: FilePath -> Schema -> IO (Model, Seed)
 folderModel path schema = do
-  sediment <- S.open path schema S.Options {keep = 100, foldEvery = 100, joinAbove = maxBound} >>= either (fail . show) pure
+  sediment <-
+    S.open path schema S.Options {keep = 100, foldEvery = 100, joinAbove = maxBound} >>= either (fail . show) pure
   model <- bracket (S.current sediment) S.release $ \v -> do
     let table :: (S.Sediment -> S.Name -> Maybe t) -> S.Name -> IO t
         table get name = maybe (fail ("no table " <> show name)) pure (get sediment name)

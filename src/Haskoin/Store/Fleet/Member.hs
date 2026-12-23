@@ -2653,7 +2653,8 @@ redisPool net conn keys pin checked =
       page = \offset limit -> do
         rows <- ask "page" [num offset, num limit]
         return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decodeSmall member]],
-      startingWith = \start -> rights . map decodeSmall <$> ask "ids" [runPut (putBE (fst start) >> putBE (snd start))],
+      startingWith = \start ->
+        rights . map decodeSmall <$> ask "ids" [runPut (putBE (fst start) >> putBE (snd start))],
       addressTokens = \a -> do
         totals <- concat <$> folds "a" "t" (L.tokenTotals (Just . (.category))) [encodeSmall a]
         return [(c, t) | (m, t) <- totals, Right c <- [decodeSmall m]],

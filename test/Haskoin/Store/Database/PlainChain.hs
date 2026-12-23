@@ -130,13 +130,21 @@ chainFrom _ _ [] = []
 chainFrom apart parent (txs : more) = (Block header txs, node) : chainFrom apart node more
   where
     merkle = either error id (buildMerkleRoot (map txHash txs))
-    header = mineHeader (BlockHeader 0x20000000 (headerHash parent.header) merkle (parent.header.timestamp + apart) parent.header.bits)
+    header =
+      mineHeader
+        (BlockHeader 0x20000000 (headerHash parent.header) merkle (parent.header.timestamp + apart) parent.header.bits)
     node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
 
 -- | Write a chain of the regression test network to the block files of a
 -- made-up node, the genesis block and then the blocks given, and run an
 -- action with the reader of the files and with what the chain says.
-withPlainChain :: forall n a. (KnownNetwork n) => Network n -> [(Block n, BlockNode)] -> (BlockReader n -> PlainChain n -> IO a) -> IO a
+withPlainChain ::
+  forall n a.
+  (KnownNetwork n) =>
+  Network n ->
+  [(Block n, BlockNode)] ->
+  (BlockReader n -> PlainChain n -> IO a) ->
+  IO a
 withPlainChain net later action =
   withSystemTempDirectory "haskoin-store-plain-" $ \dir -> do
     let folder = dir </> "blocks"
@@ -150,7 +158,12 @@ withPlainChain net later action =
       action reader (plainChain net found)
 
 -- | What a chain says, from its blocks.
-plainChain :: forall n. (KnownNetwork n) => Network n -> [(Block n, BlockNode, BlockFileVal, Maybe ByteString)] -> PlainChain n
+plainChain ::
+  forall n.
+  (KnownNetwork n) =>
+  Network n ->
+  [(Block n, BlockNode, BlockFileVal, Maybe ByteString)] ->
+  PlainChain n
 plainChain net given = PlainChain {blocks, txs, outputs}
   where
     numbered =
@@ -204,7 +217,15 @@ plainChain net given = PlainChain {blocks, txs, outputs}
       ]
     paidBy tx = sum [o.value.get | o <- tx.outputs]
     blocks =
-      [ PlainBlock {hash = headerHash block.header, head = headOf block node first subsidy, block, node, places, undo, firstOutput}
+      [ PlainBlock
+          { hash = headerHash block.header,
+            head = headOf block node first subsidy,
+            block,
+            node,
+            places,
+            undo,
+            firstOutput
+          }
       | ((block, node, places, undo), subsidy, first, firstOutput) <-
           zip4
             given
@@ -309,14 +330,17 @@ storeOrder = sortOn (\o -> (Down o.maker, encode o.point))
 
 -- | What each address has of each category that it ever held.
 tokenBalances :: PlainChain n -> Map (Address n, TxHash) TokBalVal
-tokenBalances c = balance <$> M.fromListWith (<>) [((a, t.category), [(o, t)]) | o <- c.outputs, Just a <- [o.address], Just t <- [o.tokens]]
+tokenBalances c =
+  balance
+    <$> M.fromListWith (<>) [((a, t.category), [(o, t)]) | o <- c.outputs, Just a <- [o.address], Just t <- [o.tokens]]
   where
     balance held =
       TokBalVal
         { amount = sum [t.amount.get | (_, t) <- unspent],
           nfts = fromIntegral (length [() | (_, t) <- unspent, isJust t.nft]),
           outputs = fromIntegral (length unspent),
-          count = fromIntegral (S.size (S.fromList (concat [o.maker : [n | Just (n, _) <- [o.spender]] | (o, _) <- held]))),
+          count =
+            fromIntegral (S.size (S.fromList (concat [o.maker : [n | Just (n, _) <- [o.spender]] | (o, _) <- held]))),
           -- what it received stops at the most that the field holds
           received = fromInteger (min (2 ^ (64 :: Int) - 1) (sum [toInteger t.amount.get | (_, t) <- held]))
         }
@@ -331,9 +355,14 @@ categories c = S.toList (S.fromList [t.category | o <- c.outputs, Just t <- [o.t
 categoryTxs :: PlainChain n -> TxHash -> [PlainTx n]
 categoryTxs c category = reverse [t | t <- c.txs, S.member t.number numbers]
   where
-    numbers = S.fromList (concat [o.maker : [n | Just (n, _) <- [o.spender]] | o <- c.outputs, Just t <- [o.tokens], t.category == category])
+    numbers =
+      S.fromList
+        ( concat
+            [o.maker : [n | Just (n, _) <- [o.spender]] | o <- c.outputs, Just t <- [o.tokens], t.category == category]
+        )
 
 -- | The outputs with tokens of a category that no transaction spends, in the
 -- order of the store.
 categoryCoins :: PlainChain n -> TxHash -> [PlainOutput n]
-categoryCoins c category = storeOrder [o | o <- c.outputs, isNothing o.spender, Just t <- [o.tokens], t.category == category]
+categoryCoins c category =
+  storeOrder [o | o <- c.outputs, isNothing o.spender, Just t <- [o.tokens], t.category == category]

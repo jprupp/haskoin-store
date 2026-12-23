@@ -307,9 +307,10 @@ idOfTx :: Bool -> ByteString -> Maybe TxHash
 idOfTx segWit bytes = unsafeDupablePerformIO $
   unsafeUseAsCStringLen bytes $ \(start, size) ->
     allocaBytes 32 $ \out ->
-      (if size <= unsafeMost then c_txIdSmall else c_txId) (castPtr start) (fromIntegral size) (witnessFlag segWit) out >>= \case
-        0 -> pure Nothing
-        _ -> Just <$> peekHash out
+      (if size <= unsafeMost then c_txIdSmall else c_txId) (castPtr start) (fromIntegral size) (witnessFlag segWit) out
+        >>= \case
+          0 -> pure Nothing
+          _ -> Just <$> peekHash out
 
 -- | The size of the transaction that these bytes start with, for a block
 -- cut into its transactions: no transaction is built. 'Truncated' if it

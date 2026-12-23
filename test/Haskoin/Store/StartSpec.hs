@@ -149,7 +149,9 @@ everything = do
         it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
           bootstrapped BitcoinCore
         it "is followed on from a store whose database has data, block by block, however far behind it is" hasData
-        it "builds the database in the folder of a store that wrote no block, and again after each build that stopped" stoppedBuild
+        it
+          "builds the database in the folder of a store that wrote no block, and again after each build that stopped"
+          stoppedBuild
         it "refuses a database of an older version untouched, and with --replace-old-database builds it again" $
           olderDatabase
   describe "the user's BitcoinCashNode with its index of coin statistics" $
@@ -307,7 +309,8 @@ stoppedBuild (Shared dir rpc) = withTestLog $ \logger _ ->
           result <- try (withStart cfg $ \started -> prepareConfig logger started report prepare)
           said <- readIORef reports
           -- every start but the first says that a build did not end
-          [T.isInfixOf "did not end" <$> r.rebuild | r <- said] `shouldSatisfy` all (== if n == 1 then Nothing else Just True)
+          [T.isInfixOf "did not end" <$> r.rebuild | r <- said]
+            `shouldSatisfy` all (== if n == 1 then Nothing else Just True)
           case result of
             Right () -> return n
             Left (e :: SomeException) -> do

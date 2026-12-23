@@ -421,7 +421,8 @@ ownedConnections run = do
       end = do
         readTVarIO live >>= mapM_ killThread
         late <- registerDelay 1000000
-        ended <- atomically $ (True <$ (readTVar live >>= check . Set.null)) `orElse` (False <$ (readTVar late >>= check))
+        ended <-
+          atomically $ (True <$ (readTVar live >>= check . Set.null)) `orElse` (False <$ (readTVar late >>= check))
         unless ended end
   run (setFork fork defaultSettings) `finally` end
 
@@ -1611,7 +1612,8 @@ webRoutes config feeds healthKept st n =
     -- a report of the store's own state, answered at once, with no pinned
     -- state ('handleHealth', 'dbStats', given what they read of the store)
     light :: Warpy.Endpoint i o -> (WebState n -> i -> IO o) -> W.Route (Ctx n) Meta
-    light e h = W.withMeta (Meta Light Nothing False Nothing Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    light e h =
+      W.withMeta (Meta Light Nothing False Nothing Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
     -- a long route of which the thread of the connection answers a request
     -- that asks for little, by the parameters that list what it names
     asking :: [(C.ByteString, Int)] -> W.Route c Meta -> W.Route c Meta
@@ -1653,7 +1655,8 @@ webRoutes config feeds healthKept st n =
       W.withMeta (Meta Long (Just df) False Nothing Nothing) $
         W.serveWith e $ \ctx i ->
           guardStream ctx $
-            pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
+            pinnedOf ctx >>= \p ->
+              h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->

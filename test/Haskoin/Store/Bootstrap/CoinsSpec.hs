@@ -95,7 +95,8 @@ spec = do
                        )
       recordsOf "" `shouldReturn` (0, [])
     it "are refused for a place outside the chain, and for a bucket that ends inside a coin" $ do
-      recordsOf (encoded [coinAt 0 1 3 (paying 3)]) `shouldThrow` (\(FileError _ why) -> why == "a place outside its block")
+      recordsOf (encoded [coinAt 0 1 3 (paying 3)])
+        `shouldThrow` (\(FileError _ why) -> why == "a place outside its block")
       recordsOf (B.dropEnd 1 (encoded [coinAt 0 1 0 (paying 3)])) `shouldThrow` (== BadBucket 0)
   describe "the records of the coins" $ do
     prop "read back as they were written" $

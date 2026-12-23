@@ -316,7 +316,8 @@ commandsOf _ query =
 longestFilter :: forall n. (KnownNetwork n) => Network n -> Expectation
 longestFilter net = do
   let filterOf n = C8.replicate (2 * n) 'a'
-      command n = "{\"type\":\"filterload\",\"filter\":\"" <> filterOf n <> "\",\"functions\":1,\"tweak\":2,\"flags\":0}"
+      command n =
+        "{\"type\":\"filterload\",\"filter\":\"" <> filterOf n <> "\",\"functions\":1,\"tweak\":2,\"flags\":0}"
       query n = "filter=" <> filterOf n <> "&functions=1&tweak=2&flags=0"
   commandOf net (BL.fromStrict (command 36000)) `shouldBe` Right (command 36000)
   commandOf net (BL.fromStrict (command 36001)) `shouldBe` Left "Not a command"
@@ -336,11 +337,14 @@ data Answer = Answer {status :: !Int, kind :: !(Maybe ByteString), body :: !Byte
 asked :: Server -> String -> ByteString -> [(HeaderName, ByteString)] -> IO Answer
 asked server path query headers = do
   req <- HTTP.parseRequest (server.url <> path)
-  bracket (HTTP.responseOpen req {HTTP.queryString = query, HTTP.requestHeaders = headers} server.manager) HTTP.responseClose $ \r -> do
-    let status = statusCode (HTTP.responseStatus r)
-        endless = status == 101 || (path == "/events" && status == 200)
-    body <- if endless then return "" else B.concat <$> HTTP.brConsume (HTTP.responseBody r)
-    return Answer {status, kind = lookup hContentType (HTTP.responseHeaders r), body}
+  bracket
+    (HTTP.responseOpen req {HTTP.queryString = query, HTTP.requestHeaders = headers} server.manager)
+    HTTP.responseClose
+    $ \r -> do
+      let status = statusCode (HTTP.responseStatus r)
+          endless = status == 101 || (path == "/events" && status == 200)
+      body <- if endless then return "" else B.concat <$> HTTP.brConsume (HTTP.responseBody r)
+      return Answer {status, kind = lookup hContentType (HTTP.responseHeaders r), body}
 
 -- | The documentation of the API, as recorded in a file.
 documentation :: (KnownNetwork n) => FilePath -> Bed n -> IO ()
@@ -443,11 +447,14 @@ preparations =
          ("test chain of Bitcoin Cash", at bchRegTest maxBound bare),
          ("every field", at btc 1700000000 full),
          ("least numbers", at btc 1700000000 full {headers = Just 0, blocks = Just 0, index = Just 0}),
-         ("greatest numbers", at btc 1700000000 full {headers = Just maxBound, blocks = Just maxBound, index = Just maxBound}),
+         ( "greatest numbers",
+           at btc 1700000000 full {headers = Just maxBound, blocks = Just maxBound, index = Just maxBound}
+         ),
          ("odd text", at btc 1700000000 full {step = Just oddText, problem = Just "", rebuild = Just "\"\\/"})
        ]
   where
-    at net now p = writtenAs (preparingHealth PreparingWeb {net, version = "1.2.3", tls = Nothing, refresh = return ()} now p)
+    at net now p =
+      writtenAs (preparingHealth PreparingWeb {net, version = "1.2.3", tls = Nothing, refresh = return ()} now p)
     bare =
       PreparationHealth
         { phase = PrepareStarting,

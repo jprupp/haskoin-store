@@ -43,11 +43,13 @@ spec = describe "The statistics of the database" $ do
       s.layerBytes `shouldSatisfy` (> 0)
       s.generation `shouldSatisfy` (> 0)
       -- the files are those of the folder, with their sizes
-      forM_ s.files $ \f -> (f.file, toInteger f.bytes) `shouldBeIO` ((f.file,) <$> getFileSize (dir </> T.unpack f.file))
+      forM_ s.files $ \f ->
+        (f.file, toInteger f.bytes) `shouldBeIO` ((f.file,) <$> getFileSize (dir </> T.unpack f.file))
       held <- listDirectory dir
       sort (map (.file) s.files) `shouldSatisfy` all (`elem` map T.pack held)
       -- one record of each settled block
-      [f.records | f <- s.files, f.table == "blocks"] `shouldBe` [Just (1 + maybe 0 (fromIntegral . (.height)) s.settled)]
+      [f.records | f <- s.files, f.table == "blocks"]
+        `shouldBe` [Just (1 + maybe 0 (fromIntegral . (.height)) s.settled)]
       [f.records | f <- s.files, f.kind == RunFile] `shouldSatisfy` all (== Nothing)
       dbFileBytes s `shouldBe` sum (map (toInteger . (.bytes)) s.files) + dbDirectoryBytes s
   it "have a sample in docs/monitoring.md that a client reads" $ do

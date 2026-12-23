@@ -46,7 +46,17 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Word (Word32, Word64)
-import Haskoin (Block (..), BlockHash, ChainFamily (..), KnownNetwork, Network, Tx, btcRegTest, genesisBlock, headerHash)
+import Haskoin
+  ( Block (..),
+    BlockHash,
+    ChainFamily (..),
+    KnownNetwork,
+    Network,
+    Tx,
+    btcRegTest,
+    genesisBlock,
+    headerHash,
+  )
 import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockData (..))

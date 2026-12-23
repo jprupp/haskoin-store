@@ -508,7 +508,8 @@ follow self = do
       when (walkDue relinked (stop >>= (.waits)) now) (walkFrom now)
   where
     walkFrom now =
-      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch self.config.keep . walking self)
+      tryAny
+        (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch self.config.keep . walking self)
         >>= \r ->
           reopen >> case r of
             Right (Followed back on) -> do

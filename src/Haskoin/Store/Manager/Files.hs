@@ -37,7 +37,14 @@ import Control.Monad (guard)
 import Data.Text qualified as T
 import Haskoin (KnownNetwork, Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
-import Haskoin.Store.Database.BlockIndex (MainPlaces (..), databaseName, firstToCheck, getLeftForGood, mainPlaces, readerFolder)
+import Haskoin.Store.Database.BlockIndex
+  ( MainPlaces (..),
+    databaseName,
+    firstToCheck,
+    getLeftForGood,
+    mainPlaces,
+    readerFolder,
+  )
 import Haskoin.Store.Database.Folder (settledStep)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))

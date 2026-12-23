@@ -105,7 +105,10 @@ spec = sequential . aroundAll withRedis $ do
     it "follows the best block that the node says, and when it was heard" $ withStand $ \s -> do
       let says name height time seen =
             changes s name . atomically . writeTVar s.nodeSays $
-              Just (ChainHeader {header = s.bed.net.genesisHeader {timestamp = fromIntegral (noon + time)}, height}, noon + seen)
+              Just
+                ( ChainHeader {header = s.bed.net.genesisHeader {timestamp = fromIntegral (noon + time)}, height},
+                  noon + seen
+                )
       says "the first block heard" 5 (-100) (-10)
       says "its height" 6 (-100) (-10)
       says "its time" 6 (-90) (-10)
@@ -156,8 +159,18 @@ data Stand = Stand
 
 withStand :: (Stand -> IO ()) -> (Redis.Connection, IO FleetKeys) -> IO ()
 withStand go r = withBed r $ \bed -> withTestLog $ \logger _ -> withPublisher $ \pub -> do
-  node <- newTVarIO NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, checking = Nothing, reorganising = False}
-  mirror <- newTVarIO MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False}
+  node <-
+    newTVarIO
+      NodeHealth
+        { rpc = True,
+          zmq = True,
+          synced = True,
+          stop = Nothing,
+          checking = Nothing,
+          reorganising = False
+        }
+  mirror <-
+    newTVarIO MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False}
   pending <- newTVarIO 0
   nodeSays <- newTVarIO Nothing
   walked <- newTVarIO Nothing
@@ -175,7 +188,16 @@ withStand go r = withBed r $ \bed -> withTestLog $ \logger _ -> withPublisher $ 
             reorganising = (.reorganising) <$> readTVar node,
             walkedFrom = readTVar walked
           }
-      store = Store {db = bed.db, fleet = Just bed.a, events = pub, pub, net = bed.net, nodeHealth = reads_, mirror = Nothing}
+      store =
+        Store
+          { db = bed.db,
+            fleet = Just bed.a,
+            events = pub,
+            pub,
+            net = bed.net,
+            nodeHealth = reads_,
+            mirror = Nothing
+          }
       cfg = webConfig logger store
   feeds <- newFeeds
   keeps <- newHealthKept

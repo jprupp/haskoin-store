@@ -147,7 +147,8 @@ pokeSize :: Ptr Word8 -> Int -> IO ()
 pokeSize at n = forM_ [0 .. 3] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (24 - 8 * i)) :: Word8)
 
 peekSize :: Ptr Word8 -> Int -> IO Int
-peekSize at offset = foldM (\n i -> (\b -> n `shiftL` 8 .|. fromIntegral (b :: Word8)) <$> peekByteOff at (offset + i)) 0 [0 .. 3]
+peekSize at offset =
+  foldM (\n i -> (\b -> n `shiftL` 8 .|. fromIntegral (b :: Word8)) <$> peekByteOff at (offset + i)) 0 [0 .. 3]
 
 -- | The bucket of the record at a place, by the first 4 bytes of its key.
 bucketAt :: KeyBuckets -> Ptr Word8 -> IO Int

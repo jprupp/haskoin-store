@@ -1,9 +1,9 @@
 # Monitoring
 
-An operator needs to know whether a store can serve, why not, and where its memory and time go. A store says it
-four ways: `/health` (can it serve, and if not, why), `/dbstats` (how big the database is on disk, and what it holds in memory), metrics
-over StatsD, and its log. It also limits long requests so that a busy store stays up. This page is for the
-operator; it says what each shows and what to do about it.
+An operator needs to know whether a store can serve, why not, and where its memory and time go. A store says it four
+ways: `/health` (can it serve, and if not, why), `/dbstats` (how big the database is on disk, and what it holds in
+memory), metrics over StatsD, and its log. It also limits long requests so that a busy store stays up. This page is
+for the operator; it says what each shows and what to do about it.
 
 For a quick look from a terminal, `hsq` prints a summary of `/health` ([hsq.md](hsq.md)).
 
@@ -194,10 +194,10 @@ checks `service` and `preparation` (`"phase": "waiting-for-download"`), and ever
 
 ### How the answer is worked out
 
-Each request works out the checks when it comes, the ages included, from what the store keeps. The store also runs the checks by itself, to log a change of
-health and to tell its fleet whether it may take its turns: as it starts, at each new block, at each change of
-its node's state or best block, or of the state of its mempool mirror, and
-when the best block becomes older than its limit (`max-age`); never on a clock. These runs ask the node nothing.
+Each request works out the checks when it comes, the ages included, from what the store keeps. The store also runs the
+checks by itself, to log a change of health and to tell its fleet whether it may take its turns: as it starts, at each
+new block, at each change of its node's state or best block, or of the state of its mempool mirror, and when the best
+block becomes older than its limit (`max-age`); never on a clock. These runs ask the node nothing.
 
 **A reorganisation passes.** `reorganising` of `node` says that the store is taking the node's reorganisation in,
 and requests go on meanwhile. A reorganisation deeper than 3 blocks does not fail `blocks` either: while the
@@ -383,8 +383,8 @@ has the Telegraf configuration, how to install the dashboard, and what each pane
 ## Database statistics
 
 `/dbstats` answers the state of the database in JSON: how big its files are, which generation of the folder is
-current, and how many blocks are held in memory. Sizes are in bytes. The `text` is for people and may change
-between versions. A client reads it as `DbStats` of haskoin-client. This sample has made-up numbers and two of the files:
+current, and how many blocks are held in memory. Sizes are in bytes. The `text` is for people and may change between
+versions. A client reads it as `DbStats` of haskoin-client. This sample has made-up numbers and two of the files:
 
 ```json
 {
@@ -439,7 +439,8 @@ one. `records` is `null` for a `run`, which does not count them.
 
 ## Memory
 
-The resident memory of the store is its GHC heap, the newest blocks of the database and the page cache that the system gives its files.
+The resident memory of the store is its GHC heap, the newest blocks of the database and the page cache that the system
+gives its files.
 
 - **The database** holds the newest blocks in memory (100 to 116 at the tip, never more than 232), the directories of
   its files (`directory-bytes`), and about 90 bytes for each block of the chain, of which 81 are outside the heap:

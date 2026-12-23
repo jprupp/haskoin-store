@@ -93,14 +93,14 @@ A store is **unwell** when the check `fleet` of `/health` fails for it (`ailment
 balancer then sends its requests elsewhere. An unwell store still takes turns, reports and votes, so that the
 fleet counts it.
 
-**Fit for turns** is a different test, of the store's own blocks: it has heard its node's best block since it
-started, and its blocks are within the lag allowed of that block (`memberWell`;
-[concurrency.md](concurrency.md#the-members-own-state)). A store that is not fit takes no turn, so its lease runs
-out. A second condition holds a store back once, after each start: its follower must first have been in sync with
-its node (`noteSynced` of `Haskoin.Store.Fleet.Member`, `turn` of `Haskoin.Store.Fleet`). Until then the store
-reports, votes and keeps nothing, and holds no lease. After a crash a store replays the blocks above what it
-kept, and may be far below what it last reported; a lone store that took the keeping during the replay would move
-the tip back to an old block. Without this test, a store that started far behind its node could take the keeping of an empty Redis and set
+**Fit for turns** is a different test, of the store's own blocks: it has heard its node's best block since it started,
+and its blocks are within the lag allowed of that block (`memberWell`;
+[concurrency.md](concurrency.md#the-members-own-state)). A store that is not fit takes no turn, so its lease runs out.
+A second condition holds a store back once, after each start: its follower must first have been in sync with its node
+(`noteSynced` of `Haskoin.Store.Fleet.Member`, `turn` of `Haskoin.Store.Fleet`). Until then the store reports, votes
+and keeps nothing, and holds no lease. After a crash a store replays the blocks above what it kept, and may be far
+below what it last reported; a lone store that took the keeping during the replay would move the tip back to an old
+block. Without this test, a store that started far behind its node could take the keeping of an empty Redis and set
 the tip at its old best block, and the next move would go over more blocks than a move can (fifty, `farthest`).
 
 A store that lacks the tip's block **holds its requests** until its follower has imported the block, which is right

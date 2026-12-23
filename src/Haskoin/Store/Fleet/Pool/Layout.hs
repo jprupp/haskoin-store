@@ -103,7 +103,20 @@ import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Bytewise (Get, Put, get, getBE, getByteString, getMaybeOf, put, putBE, putByteString, putMaybeOf, remaining, runPut)
+import Data.Bytewise
+  ( Get,
+    Put,
+    get,
+    getBE,
+    getByteString,
+    getMaybeOf,
+    put,
+    putBE,
+    putByteString,
+    putMaybeOf,
+    remaining,
+    runPut,
+  )
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map

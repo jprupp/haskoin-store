@@ -86,12 +86,19 @@ balance a tokens = Map.lookup (a, category) tokens.balances
 spec :: Spec
 spec = do
   describe "txTokens" $ do
-    let genesis = txOf 0 [withTokens (fungible 100) (payTo 1), withTokens minting (payTo 1), TxOut (Satoshi 5) (payTo 2)]
+    let genesis =
+          txOf
+            0
+            [ withTokens (fungible 100) (payTo 1),
+              withTokens minting (payTo 1),
+              TxOut (Satoshi 5) (payTo 2)
+            ]
         -- the first output is still unspent, the second was spent later
         made = txTokens bchRegTest (== 0) (BlockRef 5 1) genesis [] noTokens
     it "indexes an output that makes tokens, and counts the transaction once for its address" $ do
       Set.toList made.txs `shouldBe` [(category, ref genesis)]
-      made.outputs `shouldBe` [(category, BlockRef 5 1, OutPoint (txHash genesis) 0, OutVal 1000 (outScript genesis 0))]
+      made.outputs
+        `shouldBe` [(category, BlockRef 5 1, OutPoint (txHash genesis) 0, OutVal 1000 (outScript genesis 0))]
       balance (addressOf 1) made
         `shouldBe` Just TokBalVal {amount = 100, nfts = 0, outputs = 1, count = 1, received = 100}
       balance (addressOf 2) made `shouldBe` Nothing
@@ -129,14 +136,20 @@ spec = do
       (Set.size none.txs, length none.outputs, Map.size none.balances) `shouldBe` (1, 1, 1)
       (Set.size bitcoin.txs, length bitcoin.outputs, Map.size bitcoin.balances) `shouldBe` (0, 0, 0)
   describe "blockSpends" $ do
-    let spending n count = (txOf n []) {inputs = [TxIn (OutPoint category i) "" (Sequence 0) | i <- [1 .. count]]} :: Tx 'BchRegTest
+    let spending n count =
+          (txOf n [])
+            { inputs =
+                [TxIn (OutPoint category i) "" (Sequence 0) | i <- [1 .. count]]
+            } ::
+            Tx 'BchRegTest
         coinbase = (txOf 0 [TxOut (Satoshi 5) (payTo 1)]) {inputs = [TxIn nullOutPoint "" (Sequence 0)]}
         blockOf = Block (genesisBlock @'BchRegTest).header
         coin n = Utxo {output = TxOut (Satoshi n) (payTo 3), height = 0, coinbase = False}
         undoOf :: [[Utxo]] -> ByteString
         undoOf records =
           BL.toStrict . toLazyByteString $
-            word8 (fromIntegral (length records)) <> mconcat [word8 (fromIntegral (length coins)) <> foldMap putCoin coins | coins <- records]
+            word8 (fromIntegral (length records))
+              <> mconcat [word8 (fromIntegral (length coins)) <> foldMap putCoin coins | coins <- records]
         spends txs = blockSpends bchRegTest (blockOf txs)
         two = [coinbase, spending 1 2, spending 2 1]
         lists = [[coin 1, coin 2], [coin 3]]
@@ -146,8 +159,10 @@ spec = do
     it "needs no undo record for a block that spends nothing, and refuses to do without one for another" $ do
       spends [coinbase] Nothing `shouldBe` Right [[]]
       spends two Nothing `shouldSatisfy` isLeft
-    it "refuses an undo record with a transaction or a coin more or less" $
-      forM_ [[], take 1 lists, lists <> [[]], [[coin 1], [coin 3]], [[coin 1, coin 2], [coin 3, coin 4]], reverse lists] $ \wrong ->
+    it "refuses an undo record with a transaction or a coin more or less"
+      $ forM_
+        [[], take 1 lists, lists <> [[]], [[coin 1], [coin 3]], [[coin 1, coin 2], [coin 3, coin 4]], reverse lists]
+      $ \wrong ->
         spends two (Just (undoOf wrong)) `shouldSatisfy` isLeft
     it "refuses an undo record that is cut" $
       spends two (Just (B.dropEnd 1 (undoOf lists))) `shouldSatisfy` isLeft

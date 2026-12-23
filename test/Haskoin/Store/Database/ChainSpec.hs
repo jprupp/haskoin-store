@@ -61,19 +61,47 @@ import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages, PagesOf (..))
 import Haskoin.Store.Cores (newFan)
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
+import Haskoin.Store.Data
+  ( Balance (..),
+    BlockData (..),
+    BlockRef (..),
+    Prev (..),
+    Spender (..),
+    TxData (..),
+    TxRef (..),
+    Unspent (..),
+    zeroBalance,
+  )
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, timed)
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Folder, FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder
+  ( Folder,
+    FolderOptions (..),
+    Held (..),
+    ownTag,
+    settledStep,
+    storeOptions,
+    withFolder,
+    withHeld,
+  )
 import Haskoin.Store.Database.Layer (keepingLayer)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
-import Haskoin.Store.Database.Records (TxRecord (..), blockRecordSize, decodeTxId, encodeTxId, encodeTxNumber, encodeTxRecord, txRecordSize, txidKey)
+import Haskoin.Store.Database.Records
+  ( TxRecord (..),
+    blockRecordSize,
+    decodeTxId,
+    encodeTxId,
+    encodeTxNumber,
+    encodeTxRecord,
+    txRecordSize,
+    txidKey,
+  )
 import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Database.Schema (Name, blockModeTag, blocksName, leftForGoodTag, spendersName, txidsName, txsName)
 import Haskoin.Store.Database.StepSpec (Model (..), plainModel)
@@ -100,17 +128,29 @@ spec = describe "The reads of a view of the sediment folder" $ do
       ioProperty (sameReads bchRegTest blocks)
   it "give the tokens of a category" $
     sameReads bchRegTest ceilingChain >>= quickCheck'
-  it "give what the chain says after the import into a folder, with a block taken back and imported again, on chains of Bitcoin" $
-    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+  it
+    "give what the chain says after the import into a folder, with a block taken back and imported \
+    \again, on chains of Bitcoin"
+    $ property . withMaxSuccess 10 . forAll (chainOf btcRegTest)
+    $ \blocks ->
       ioProperty (folderReads storeOptions btcRegTest blocks)
-  it "give what the chain says after the import into a folder, with a block taken back and imported again, on chains of Bitcoin Cash" $
-    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+  it
+    "give what the chain says after the import into a folder, with a block taken back and imported \
+    \again, on chains of Bitcoin Cash"
+    $ property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    $ \blocks ->
       ioProperty (folderReads storeOptions bchRegTest blocks)
-  it "give what the chain says with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin" $
-    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+  it
+    "give what the chain says with the older blocks in the files and the newest in the recent layer, on \
+    \chains of Bitcoin"
+    $ property . withMaxSuccess 10 . forAll (chainOf btcRegTest)
+    $ \blocks ->
       ioProperty (folderReads folding btcRegTest blocks)
-  it "give what the chain says with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin Cash" $
-    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+  it
+    "give what the chain says with the older blocks in the files and the newest in the recent layer, on \
+    \chains of Bitcoin Cash"
+    $ property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    $ \blocks ->
       ioProperty (folderReads folding bchRegTest blocks)
   it "give a block taken back with its transactions, beside the main chain" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
@@ -119,33 +159,44 @@ spec = describe "The reads of a view of the sediment folder" $ do
     sameReads bchRegTest holdersChain >>= quickCheck'
   it "give the outputs of a transaction of 300 outputs, past output 255" $
     sameReads btcRegTest wideChain >>= quickCheck'
-  it "give the subsidy of the ticks of each block, where the import passes the switch to one-minute blocks, and where a branch passes it earlier" $
+  it
+    "give the subsidy of the ticks of each block, where the import passes the switch to one-minute \
+    \blocks, and where a branch passes it earlier"
+    $
     -- the switch at the median time past of any block of the chain, or after it
-    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+    property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    $ \blocks ->
       forAll (choose (0, length blocks + 2)) $ \k -> forAll (choose (0, length blocks)) $ \back ->
         let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
          in ioProperty (subsidyReads (setFasterBlocksTime time bchRegTest) blocks back)
-  it "give the times of the main chain, which say where it switched to one-minute blocks, and read nothing for them" $
-    property . withMaxSuccess 10 $
-      forAll ((,,) <$> listOf1 (choose (1, 3000)) <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> ioProperty $ do
-        let times = scanl (+) 1000000 steps
-            heights = [0 .. fromIntegral (length steps)]
-            time = 1000000 + k * 600 + extra
-            net = setFasterBlocksTime time bchRegTest
-        (view, reads') <- counted (blocksView [0])
-        let chain = C.chainWith net keyedHash 3 Nothing [] view (timed times)
-        found <- mapM (fasterBlocksHeight net (C.getBlockTime chain)) heights
-        above <- try @IOException (C.getBlockTime chain (fromIntegral (length times)))
-        asked <- reads'
-        return $
-          conjoin
-            [ same "switch of the chain up to each block" [firstMedianAtOrAfter time (take (fromIntegral h + 1) times) | h <- heights] found,
-              counterexample "a time above the best block" (isLeft above),
-              same "reads" [] asked
-            ]
+  it "give the times of the main chain, which say where it switched to one-minute blocks, and read nothing for them"
+    $ property . withMaxSuccess 10
+    $ forAll
+      ((,,) <$> listOf1 (choose (1, 3000)) <*> choose (0, 40) <*> choose (0, 600))
+    $ \(steps, k, extra) -> ioProperty $ do
+      let times = scanl (+) 1000000 steps
+          heights = [0 .. fromIntegral (length steps)]
+          time = 1000000 + k * 600 + extra
+          net = setFasterBlocksTime time bchRegTest
+      (view, reads') <- counted (blocksView [0])
+      let chain = C.chainWith net keyedHash 3 Nothing [] view (timed times)
+      found <- mapM (fasterBlocksHeight net (C.getBlockTime chain)) heights
+      above <- try @IOException (C.getBlockTime chain (fromIntegral (length times)))
+      asked <- reads'
+      return $
+        conjoin
+          [ same
+              "switch of the chain up to each block"
+              [firstMedianAtOrAfter time (take (fromIntegral h + 1) times) | h <- heights]
+              found,
+            counterexample "a time above the best block" (isLeft above),
+            same "reads" [] asked
+          ]
   it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
     let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
-        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+        arrays =
+          Map.fromList
+            [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
     (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
     let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view Blocks.noBlocks
         gives numbers asked = do
@@ -161,7 +212,9 @@ spec = describe "The reads of a view of the sediment folder" $ do
     C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
   it "read a page of numbers in one read for each run of them that goes down" $ do
     let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
-        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+        arrays =
+          Map.fromList
+            [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
     (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
     -- ten transactions a block, and a block more than @txs@ holds
     let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view (moreOf (replicate 501 10) Blocks.noBlocks)
@@ -184,7 +237,8 @@ spec = describe "The reads of a view of the sediment folder" $ do
   it "read the records of the blocks that are missing, those of a chunk at a time, and no others" $ do
     (view, reads') <- counted (blocksView [0 .. 2499])
     let given others = C.readBlocks view others >>= either fail return
-        holdsAll blocks = map (Blocks.hashAt blocks) [0 .. 2500] `shouldBe` map (Just . hashOf) [0 .. 2499] <> [Nothing]
+        holdsAll blocks =
+          map (Blocks.hashAt blocks) [0 .. 2500] `shouldBe` map (Just . hashOf) [0 .. 2499] <> [Nothing]
     blocks <- given Blocks.noBlocks
     holdsAll blocks
     reads' `shouldReturn` [(blocksName, 0, 1024), (blocksName, 1024, 1024), (blocksName, 2048, 452)]
@@ -192,14 +246,17 @@ spec = describe "The reads of a view of the sediment folder" $ do
     reads' `shouldReturn` []
     -- two blocks of the other step are not of this one
     given (added ([0 .. 1499] <> [9000, 9001])) >>= holdsAll
-    reads' `shouldReturn` [(blocksName, from, n) | (from, n) <- [(1501, 1), (1500, 1), (1499, 1), (1500, 548), (2048, 452)]]
+    reads'
+      `shouldReturn` [(blocksName, from, n) | (from, n) <- [(1501, 1), (1500, 1), (1499, 1), (1500, 548), (2048, 452)]]
   it "read the record of a block for its head, and refuse one of another block" $ do
     (view, reads') <- counted (blocksView [0 .. 9])
     blocks <- C.readBlocks view Blocks.noBlocks >>= either fail return
     _ <- reads'
     let chainOver v = C.chainWith btcRegTest keyedHash 3 Nothing [] v blocks
         headIn v h = C.getBlockHead (chainOver v) h
-    fmap (\b -> (b.height, headerHash b.header, b.first)) <$> headIn view (hashOf 7) `shouldReturn` Just (7, hashOf 7, 21)
+    fmap (\b -> (b.height, headerHash b.header, b.first))
+      <$> headIn view (hashOf 7)
+      `shouldReturn` Just (7, hashOf 7, 21)
     reads' `shouldReturn` [(blocksName, 7, 1)]
     headIn view (hashOf 10) `shouldReturn` Nothing
     reads' `shouldReturn` []
@@ -237,17 +294,30 @@ holdersChain :: [[Tx 'BchRegTest]]
 holdersChain = [[coinbase 1], [coinbase 2, genesis], [coinbase 3, move]]
   where
     coinbase :: Int -> Tx 'BchRegTest
-    coinbase h = Tx 1 [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence] [TxOut (Satoshi 5000000000) (pkh 0x77)] [] (LockTime 0)
+    coinbase h =
+      Tx
+        1
+        [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence]
+        [TxOut (Satoshi 5000000000) (pkh 0x77)]
+        []
+        (LockTime 0)
     pkh n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
     sh n = "\xa9\x14" <> B.replicate 20 n <> "\x87"
     sh32 n = "\xaa\x20" <> B.replicate 32 n <> "\x87"
     category = txHash (coinbase 1)
-    holding amount script = TxOut (Satoshi 400000000) (fromJust (encodeTokenPrefix (TokenData category (TokenAmount amount) Nothing)) <> script)
+    holding amount script =
+      TxOut
+        (Satoshi 400000000)
+        (fromJust (encodeTokenPrefix (TokenData category (TokenAmount amount) Nothing)) <> script)
     genesis =
       Tx
         2
         [TxIn (OutPoint category 0) "" finalSequence]
-        (zipWith holding [10 ..] (concat [[pkh 0x90, pkh 0x20, pkh 0x55], [sh 0x70, sh 0x05, sh 0xa0], [sh32 0x40, sh32 0xf0, sh32 0x01]]))
+        ( zipWith
+            holding
+            [10 ..]
+            (concat [[pkh 0x90, pkh 0x20, pkh 0x55], [sh 0x70, sh 0x05, sh 0xa0], [sh32 0x40, sh32 0xf0, sh32 0x01]])
+        )
         []
         (LockTime 0)
     move =
@@ -265,9 +335,27 @@ wideChain :: [[Tx n]]
 wideChain = [[coinbase 1 0x11], [coinbase 2 0x22, wide], [coinbase 3 0x33, spend]]
   where
     coinbase :: Int -> Word8' -> Tx n
-    coinbase h n = Tx 1 [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence] [TxOut (Satoshi 5000000000) (pay n)] [] (LockTime 0)
-    wide = Tx 2 [TxIn (OutPoint (txHash (coinbase 1 0x11)) 0) "" finalSequence] [TxOut (Satoshi 10000000) (pay 0x44) | _ <- [1 .. 300 :: Int]] [] (LockTime 0)
-    spend = Tx 2 [TxIn (OutPoint (txHash wide) i) "" finalSequence | i <- [1, 256, 299]] [TxOut (Satoshi 29000000) (pay 0x55)] [] (LockTime 0)
+    coinbase h n =
+      Tx
+        1
+        [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence]
+        [TxOut (Satoshi 5000000000) (pay n)]
+        []
+        (LockTime 0)
+    wide =
+      Tx
+        2
+        [TxIn (OutPoint (txHash (coinbase 1 0x11)) 0) "" finalSequence]
+        [TxOut (Satoshi 10000000) (pay 0x44) | _ <- [1 .. 300 :: Int]]
+        []
+        (LockTime 0)
+    spend =
+      Tx
+        2
+        [TxIn (OutPoint (txHash wide) i) "" finalSequence | i <- [1, 256, 299]]
+        [TxOut (Satoshi 29000000) (pay 0x55)]
+        []
+        (LockTime 0)
     pay n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
 
 type Word8' = Word8
@@ -289,7 +377,12 @@ sameReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
 -- | A sediment folder of these settings, which is empty before the first of
 -- its starts: each gives an action the folder, with the layer that the
 -- start before it left, and its reader, which reads the block files given.
-withStarts :: FolderOptions -> Network n -> BlockReader n -> ((forall b. (Folder -> NR.DatabaseReader n -> IO b) -> IO b) -> IO a) -> IO a
+withStarts ::
+  FolderOptions ->
+  Network n ->
+  BlockReader n ->
+  ((forall b. (Folder -> NR.DatabaseReader n -> IO b) -> IO b) -> IO a) ->
+  IO a
 withStarts opts net files starts =
   withSystemTempDirectory "haskoin-store-folder-" $ \tmp ->
     let dir = tmp </> "folder"
@@ -395,7 +488,10 @@ settledReads opts plain folder r = do
         same "tags of the newest view" set carried,
         same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
         same "bodies of the transactions" (map txData plain.txs) bodies,
-        same "transactions with spenders" [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs] spent,
+        same
+          "transactions with spenders"
+          [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs]
+          spent,
         same "bytes of the transactions" [(t.txid, encode t.tx) | t <- plain.txs] inBytes,
         same "a transaction with a spender" True (any (not . IntMap.null . (.spenders) . snd) spent),
         same
@@ -430,7 +526,8 @@ subsidyReads :: (KnownNetwork n) => Network n -> [[Tx n]] -> Int -> IO Property
 subsidyReads net txss back =
   withPlainChain net trunk $ \files plain -> withStarts storeOptions net files $ \start -> start $ \folder r -> do
     let heads chain = withHeld folder net 3 Nothing $ \held ->
-          same "heads of the blocks" [Just b.head | b <- chain.blocks] <$> mapM (C.getBlockHead held.chain . (.hash)) chain.blocks
+          same "heads of the blocks" [Just b.head | b <- chain.blocks]
+            <$> mapM (C.getBlockHead held.chain . (.hash)) chain.blocks
     L.initBest r >>= either (fail . show) return
     mapM_ (importPlain r) (drop 1 plain.blocks)
     heightsBefore <- heads plain
@@ -444,7 +541,13 @@ subsidyReads net txss back =
     kept = take (length trunk - back) trunk
     fork = maybe (genesisNode net) snd (listToMaybe (reverse kept))
     branch = chainFrom 7200 fork [[coinbase (length kept + i)] | i <- [1 .. back + 1]]
-    coinbase h = Tx 1 [TxIn nullOutPoint (heightBytes h <> "\x01") finalSequence] [TxOut (Satoshi 500000000) ("\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac")] [] (LockTime 0)
+    coinbase h =
+      Tx
+        1
+        [TxIn nullOutPoint (heightBytes h <> "\x01") finalSequence]
+        [TxOut (Satoshi 500000000) ("\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac")]
+        []
+        (LockTime 0)
 
 -- | A block taken back beside the block of the main chain at its height:
 -- it is found by its hash and after the other at its height, with all its
@@ -458,7 +561,13 @@ leftReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
       header = case mainHead.header of
         BlockHeader v p m t bits _ -> mineHeader (BlockHeader v p m (t + 1) bits)
       hash = headerHash header
-      left = C.LeftBlock {hash, head = mainHead {header, main = False, count = length ids}, txids = ids, places = BlockFileVal {block = Place 0 8 285, undo = Nothing}}
+      left =
+        C.LeftBlock
+          { hash,
+            head = mainHead {header, main = False, count = length ids},
+            txids = ids,
+            places = BlockFileVal {block = Place 0 8 285, undo = Nothing}
+          }
   chain <- C.newChain net keyedHash 3 Nothing [left] (viewOf net plain) >>= either fail return
   b <- C.getBlockHead chain hash >>= maybe (fail "no head of the block taken back") return
   whole <- C.getBlock chain hash
@@ -501,7 +610,9 @@ viewOf net plain = mapView arrays (model.grown, model.slots) index model.runs ti
     index =
       Map.fromListWith
         (<>)
-        [ (txidKey t.txid, [encodeTxNumber (fromIntegral ((t.number + 1) `mod` model.bound)), encodeTxNumber (fromIntegral t.number)])
+        [ ( txidKey t.txid,
+            [encodeTxNumber (fromIntegral ((t.number + 1) `mod` model.bound)), encodeTxNumber (fromIntegral t.number)]
+          )
         | t <- plain.txs
         ]
     tip = case reverse plain.blocks of
@@ -522,7 +633,9 @@ mapView arrays (slots, spenders) index runs step =
   ChainView
     element
     slot
-    (\name key -> if name == txidsName then return (Map.findWithDefault [] key index) else fail ("no index " <> show name))
+    ( \name key ->
+        if name == txidsName then return (Map.findWithDefault [] key index) else fail ("no index " <> show name)
+    )
     (\name key -> return (Map.lookup key =<< Map.lookup name runs))
     range
     count
@@ -600,7 +713,10 @@ spendersOf :: PlainChain n -> PlainTx n -> IntMap.IntMap Spender
 spendersOf plain = \t -> Map.findWithDefault IntMap.empty t.number made
   where
     spender = spenderOf plain
-    made = Map.fromListWith (<>) [(o.maker, IntMap.singleton (fromIntegral o.point.index) s) | o <- plain.outputs, Just s <- [spender o]]
+    made =
+      Map.fromListWith
+        (<>)
+        [(o.maker, IntMap.singleton (fromIntegral o.point.index) s) | o <- plain.outputs, Just s <- [spender o]]
 
 -- | Every read of a view gives what the chain says, on its blocks, its
 -- transactions, its addresses and its categories, and on some that it does
@@ -611,13 +727,21 @@ compareReads net plain chain = do
   let best = fromIntegral (length plain.blocks) - 1 :: Word32
       txTotal = fromIntegral (length plain.txs) :: Word64
       unknownBlock = case genesisBlock @n of
-        Block g _ -> headerHash (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
+        Block g _ ->
+          headerHash
+            (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
       hashes = unknownBlock : map (.hash) plain.blocks
       positions = [BlockRef h p | h <- nub [0, 1, best `div` 2, best, best + 1], p <- [0, 1, maxBound]]
       -- the number that a page from a place starts with: that of the last
       -- transaction of the block for a place past it, none past the best block
       startAt = \case
-        BlockRef h p -> listToMaybe [min (b.head.first + fromIntegral p) (b.head.first + fromIntegral b.head.count - 1) | b <- plain.blocks, b.head.height == h]
+        BlockRef h p ->
+          listToMaybe
+            [ min (b.head.first + fromIntegral p) (b.head.first + fromIntegral b.head.count - 1)
+            | b <-
+                plain.blocks,
+              b.head.height == h
+            ]
         MemRef {} -> Nothing
       upTo start n = maybe True (n <=) start
       places = Map.fromList [(t.number, t.place) | t <- plain.txs]
@@ -626,10 +750,12 @@ compareReads net plain chain = do
   blocks <-
     sequence
       [ same "best block" ((.hash) <$> listToMaybe (reverse plain.blocks)) <$> C.getBestBlock chain,
-        same "blocks at heights" (map (\b -> [b.hash]) plain.blocks <> [[]]) <$> mapM (C.getBlocksAtHeight chain) [0 .. best + 1],
+        same "blocks at heights" (map (\b -> [b.hash]) plain.blocks <> [[]])
+          <$> mapM (C.getBlocksAtHeight chain) [0 .. best + 1],
         same "block heads" (Nothing : map (Just . (.head)) plain.blocks) <$> mapM (C.getBlockHead chain) hashes,
         same "blocks" (Nothing : map (Just . blockData) plain.blocks) <$> mapM (C.getBlock chain) hashes,
-        same "pages of txids" [chunks 2 (map txHash b.block.txs) | b <- plain.blocks] <$> sequence [sequence (C.txIdPages chain b.head 2) | b <- plain.blocks],
+        same "pages of txids" [chunks 2 (map txHash b.block.txs) | b <- plain.blocks]
+          <$> sequence [sequence (C.txIdPages chain b.head 2) | b <- plain.blocks],
         same "checked slots" (Right ()) <$> C.checkSlots chain,
         same "start numbers" (map startAt (MemRef 0 : positions)) <$> mapM (C.startNumber chain) (MemRef 0 : positions)
       ]
@@ -641,7 +767,12 @@ compareReads net plain chain = do
       outputsOf t = Map.findWithDefault [] t.number made
       spendersIn = spendersOf plain
       -- each output of each transaction, and one past them
-      outpoints = concat [[(o.point, Just o) | o <- outputsOf t] <> [(OutPoint t.txid (fromIntegral (length t.tx.outputs)), Nothing)] | t <- plain.txs]
+      outpoints =
+        concat
+          [ [(o.point, Just o) | o <- outputsOf t] <> [(OutPoint t.txid (fromIntegral (length t.tx.outputs)), Nothing)]
+          | t <-
+              plain.txs
+          ]
       -- the coin of an output: none of the genesis block, none that can
       -- never be spent, none that is spent
       coinOf o
@@ -650,25 +781,38 @@ compareReads net plain chain = do
   transactions <-
     sequence
       [ same "tx refs" refs <$> mapM (C.getTxRef chain) ths,
-        same "ids of numeric identifiers" [[t.txid] | t <- plain.txs] <$> mapM (C.getTxIdsNumbered chain . numericOf . (.txid)) plain.txs,
+        same "ids of numeric identifiers" [[t.txid] | t <- plain.txs]
+          <$> mapM (C.getTxIdsNumbered chain . numericOf . (.txid)) plain.txs,
         same "id of an unknown numeric identifier" [] <$> C.getTxIdsNumbered chain (numericOf unknownHash),
         same "lists of transactions" [(t.txid, t.place) | t <- plain.txs] . map (fmap (.ref)) <$> C.findTxs chain ths,
         same "txids at places" (map (.txid) backwards) <$> C.getTxIdsAt chain (map (.place) backwards),
-        same "places and slots of numbers" [(t.place, t.number) | t <- backwards] <$> C.withPlaces chain (\p -> mapM (C.placeAt p . (.number)) backwards),
+        same "places and slots of numbers" [(t.place, t.number) | t <- backwards]
+          <$> C.withPlaces chain (\p -> mapM (C.placeAt p . (.number)) backwards),
         same "txids in slots" (map (.txid) backwards) <$> C.getTxIdsIn chain [(t.number, t.place) | t <- backwards],
-        same "spenders" [o >>= spenderOf plain | (_, o) <- outpoints] <$> mapM (C.getChainSpender chain . fst) outpoints,
+        same "spenders" [o >>= spenderOf plain | (_, o) <- outpoints]
+          <$> mapM (C.getChainSpender chain . fst) outpoints,
         same "spenders of transactions" (map spendersIn plain.txs) <$> C.chainSpendersOf chain (map txData plain.txs),
-        same "spenders of transactions, the last first" (map spendersIn backwards) <$> C.chainSpendersOf chain (map txData backwards),
+        same "spenders of transactions, the last first" (map spendersIn backwards)
+          <$> C.chainSpendersOf chain (map txData backwards),
         same "unspent outputs" [o >>= coinOf | (_, o) <- outpoints] <$> mapM (C.getUnspent chain body . fst) outpoints
       ]
   -- addresses
   let spans = [0 .. fromIntegral (txTotal `div` 8) + 1] :: [Word32]
-      starts = Nothing : Just maxBound : Just (2 ^ (30 :: Int)) : map Just (nub [0, 1, 7, 8, txTotal `div` 2, txTotal - 1])
+      starts =
+        Nothing : Just maxBound : Just (2 ^ (30 :: Int)) : map Just (nub [0, 1, 7, 8, txTotal `div` 2, txTotal - 1])
       froms = Nothing : map Just positions
       addressBalances = balances plain
       addressCoins = coinsOf plain
       held = tokenBalances plain
-      balanceOf a v = Balance {address = a, confirmed = Satoshi v.confirmed, unconfirmed = Satoshi v.unconfirmed, utxo = v.utxo, txs = v.txs, received = Satoshi v.received}
+      balanceOf a v =
+        Balance
+          { address = a,
+            confirmed = Satoshi v.confirmed,
+            unconfirmed = Satoshi v.unconfirmed,
+            utxo = v.utxo,
+            txs = v.txs,
+            received = Satoshi v.received
+          }
   addressReads <- fmap concat . forM (Map.toList (histories plain)) $ \(a, entries) -> do
     let entriesFrom start skip = drop skip [e | e <- entries, upTo start e.number]
         coins = Map.findWithDefault [] a addressCoins
@@ -679,44 +823,68 @@ compareReads net plain chain = do
     sequence $
       [ same "balance" (balanceOf a <$> Map.lookup a addressBalances) <$> C.getBalance chain a,
         same "rows" (map rowOf spans) <$> mapM (C.getHistoryRow chain a) spans,
-        same "span entries" (map (\sp -> [rowOf sp]) spans) <$> mapM (\sp -> C.getSpanEntries chain sp [encode a]) spans,
+        same "span entries" (map (\sp -> [rowOf sp]) spans)
+          <$> mapM (\sp -> C.getSpanEntries chain sp [encode a]) spans,
         same "entry heads" [[take k entries] | k <- [1, 3]] <$> mapM (\k -> C.getEntryHeads chain k [a]) [1, 3],
         same "tx heads" [[places Map.! e.number | e <- take 3 entries]] <$> C.getTxHeads chain 3 [a],
-        same "entries from" [[[e | e <- entries, e.number >= lo]] | lo <- [0, 5, txTotal]] <$> mapM (\lo -> C.getEntriesFrom chain lo [a]) [0, 5, txTotal]
+        same "entries from" [[[e | e <- entries, e.number >= lo]] | lo <- [0, 5, txTotal]]
+          <$> mapM (\lo -> C.getEntriesFrom chain lo [a]) [0, 5, txTotal]
       ]
-        <> [ same ("history from " <> show start <> " past " <> show skip) (entriesFrom start skip) <$> runConduit (C.historySkipC chain a start skip .| sinkList)
+        <> [ same ("history from " <> show start <> " past " <> show skip) (entriesFrom start skip)
+               <$> runConduit (C.historySkipC chain a start skip .| sinkList)
            | start <- starts,
              skip <- [0, 1, 3, 9]
            ]
-        <> [ same ("pages from " <> show start <> " past " <> show skip <> ", at most " <> show most <> ", of " <> show size) (chunks size (limit most (map (.number) (entriesFrom start skip))))
+        <> [ same
+               ( "pages from "
+                   <> show start
+                   <> " past "
+                   <> show skip
+                   <> ", at most "
+                   <> show most
+                   <> ", of "
+                   <> show size
+               )
+               (chunks size (limit most (map (.number) (entriesFrom start skip))))
                <$> (C.historyPages chain a start skip most size (return . VU.toList) >>= allPages')
            | start <- take 4 starts,
              skip <- [0, 2],
              most <- [0, 5],
              size <- [1, 3]
            ]
-        <> [ same ("transactions in pages of " <> show size) (chunks size [TxRef {block = places Map.! e.number, txid = ids Map.! e.number} | e <- entries])
+        <> [ same
+               ("transactions in pages of " <> show size)
+               (chunks size [TxRef {block = places Map.! e.number, txid = ids Map.! e.number} | e <- entries])
                . map refPageList
                <$> (C.historyPages chain a Nothing 0 0 size (C.refPage chain) >>= allPages)
            | size <- [1, 3, 1000]
            ]
-        <> [ same ("unspent from " <> show from <> " past " <> show skip) (unspentFrom from skip) <$> C.unspentsPast chain from a skip 0
+        <> [ same ("unspent from " <> show from <> " past " <> show skip) (unspentFrom from skip)
+               <$> C.unspentsPast chain from a skip 0
            | from <- froms,
              skip <- [0, 1, 3]
            ]
-        <> [ same ("unspent pages from " <> show from <> " past 1, at most " <> show most <> ", of " <> show size) (chunks size (limit most (unspentFrom from 1)))
+        <> [ same
+               ("unspent pages from " <> show from <> " past 1, at most " <> show most <> ", of " <> show size)
+               (chunks size (limit most (unspentFrom from 1)))
                <$> (C.unspentPages chain from a 1 most size id >>= allPages')
            | from <- take 3 froms,
              most <- [0, 4],
              size <- [1, 2]
            ]
-        <> [same "unspent stream" (unspentFrom Nothing 0) <$> runConduit (C.chainUnspentsC chain Nothing a .| sinkList)]
-        <> [ same ("places of the history from " <> show from) [(places Map.! e.number, e.number) | e <- entriesFrom (from >>= startAt) 0]
+        <> [ same "unspent stream" (unspentFrom Nothing 0)
+               <$> runConduit (C.chainUnspentsC chain Nothing a .| sinkList)
+           ]
+        <> [ same
+               ("places of the history from " <> show from)
+               [(places Map.! e.number, e.number) | e <- entriesFrom (from >>= startAt) 0]
                <$> C.withPlaces chain (\p -> runConduit (C.chainTxsC chain p from a .| sinkList))
            | from <- froms
            ]
-        <> [ same "token balances" (inOrder [(c, v) | ((a', c), v) <- Map.toList held, a' == a]) <$> C.getAddressTokens chain a,
-             same "token balance of each category" [Map.lookup (a, c) held | c <- unknownHash : categories plain] <$> mapM (C.getTokBal chain a) (unknownHash : categories plain)
+        <> [ same "token balances" (inOrder [(c, v) | ((a', c), v) <- Map.toList held, a' == a])
+               <$> C.getAddressTokens chain a,
+             same "token balance of each category" [Map.lookup (a, c) held | c <- unknownHash : categories plain]
+               <$> mapM (C.getTokBal chain a) (unknownHash : categories plain)
            ]
   -- tokens
   tokens <- fmap concat . forM (unknownHash : categories plain) $ \c ->
@@ -724,11 +892,15 @@ compareReads net plain chain = do
       ( same "holders, in order" (inOrder [(a, v) | ((a, c'), v) <- Map.toList held, c' == c])
           <$> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList))
       )
-        : [ same ("category txs from " <> show from) [TxRef {block = t.place, txid = t.txid} | t <- categoryTxs plain c, upTo (from >>= startAt) t.number]
+        : [ same
+              ("category txs from " <> show from)
+              [TxRef {block = t.place, txid = t.txid} | t <- categoryTxs plain c, upTo (from >>= startAt) t.number]
               <$> runConduit (C.chainCatTxsC chain from c .| sinkList)
           | from <- froms
           ]
-          <> [ same ("category outputs from " <> show from) [unspentOf o | o <- categoryCoins plain c, upTo (from >>= startAt) o.maker]
+          <> [ same
+                 ("category outputs from " <> show from)
+                 [unspentOf o | o <- categoryCoins plain c, upTo (from >>= startAt) o.maker]
                  <$> runConduit (C.chainCatUnspentsC chain from c .| sinkList)
              | from <- froms
              ]
@@ -736,7 +908,9 @@ compareReads net plain chain = do
   let unknownAddress = either error id (scriptToAddressBS ("\x76\xa9\x14" <> B.replicate 20 0xee <> "\x88\xac"))
       as = Map.keys addressBalances
   allBalances <-
-    same "balances of all addresses" (zeroBalance unknownAddress : [balanceOf a v | (a, v) <- Map.toList addressBalances])
+    same
+      "balances of all addresses"
+      (zeroBalance unknownAddress : [balanceOf a v | (a, v) <- Map.toList addressBalances])
       <$> C.getBalances four chain (unknownAddress : as)
   -- the comparisons are not of empty reads only
   let filled =
@@ -749,7 +923,8 @@ compareReads net plain chain = do
     numericOf th = B.foldl' (\n byte -> n * 256 + fromIntegral byte) 0 (B.take 8 (encodeTxId th)) `shiftR` 11 :: Word64
     bodies = Map.fromList [(t.txid, t.tx) | t <- plain.txs]
     body th _ = maybe (fail ("no body of " <> show th)) return (Map.lookup th bodies)
-    unspentOf o = Unspent {block = o.made, outpoint = o.point, value = Satoshi o.value, script = o.script, address = o.address}
+    unspentOf o =
+      Unspent {block = o.made, outpoint = o.point, value = Satoshi o.value, script = o.script, address = o.address}
     chunks _ [] = []
     chunks k xs = take k xs : chunks k (drop k xs)
     -- by the bytes of what comes first
@@ -772,4 +947,5 @@ allPages' pages = filter (not . null) <$> allPages pages
 
 -- | A read gave what the chain says.
 same :: (Eq a, Show a) => String -> a -> a -> Property
-same what expected found = counterexample (what <> ":\n  chain: " <> show expected <> "\n  read:  " <> show found) (expected == found)
+same what expected found =
+  counterexample (what <> ":\n  chain: " <> show expected <> "\n  read:  " <> show found) (expected == found)

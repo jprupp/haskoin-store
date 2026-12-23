@@ -168,7 +168,13 @@ withPlaces r = C.withPlaces (fixedChain "withPlaces" r)
 
 -- | The places of the history of an address, newest first, with their
 -- numbers.
-chainPlacesC :: (KnownNetwork n) => DatabaseReader n -> Places -> Address n -> Maybe Word64 -> ConduitT i (BlockRef, Word64) IO ()
+chainPlacesC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Places ->
+  Address n ->
+  Maybe Word64 ->
+  ConduitT i (BlockRef, Word64) IO ()
 chainPlacesC r = C.chainPlacesC (fixedChain "chainPlacesC" r)
 
 -- | The first number of a place in the chain.
@@ -198,7 +204,12 @@ historyPages r = C.historyPages (fixedChain "historyPages" r)
 
 -- | The numbers of the transactions of several addresses, newest first and
 -- each once.
-numbersTogether :: (KnownNetwork n) => DatabaseReader n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  [VU.Vector Word64] ->
+  [(Address n, Maybe Word64, Int)] ->
+  IO (VU.Vector Word64)
 numbersTogether r = C.numbersTogether r.fan (fixedChain "numbersTogether" r)
 
 -- | The places of the history of an address, newest first.
@@ -255,11 +266,22 @@ getBalances :: (KnownNetwork n) => DatabaseReader n -> [Address n] -> IO [Balanc
 getBalances r as = withChain r $ \c -> C.getBalances r.fan c as
 
 -- | An unspent output, its transaction read by a function.
-getUnspent :: (KnownNetwork n) => DatabaseReader n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))
+getUnspent ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  (TxHash -> BlockRef -> IO (Tx n)) ->
+  OutPoint ->
+  IO (Maybe (Unspent n))
 getUnspent r body p = withChain r (\c -> C.getUnspent c body p)
 
 -- | The confirmed transactions of an address, newest first.
-chainTxsC :: (KnownNetwork n) => DatabaseReader n -> Places -> Maybe BlockRef -> Address n -> ConduitT i (BlockRef, Word64) IO ()
+chainTxsC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Places ->
+  Maybe BlockRef ->
+  Address n ->
+  ConduitT i (BlockRef, Word64) IO ()
 chainTxsC r = C.chainTxsC (fixedChain "chainTxsC" r)
 
 -- | The confirmed unspent outputs of an address, newest first.
@@ -267,7 +289,13 @@ chainUnspentsC :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Addr
 chainUnspentsC r = C.chainUnspentsC (fixedChain "chainUnspentsC" r)
 
 -- | 'chainUnspentsC' past so many.
-chainUnspentsPastC :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Address n -> Int -> ConduitT i (Unspent n) IO ()
+chainUnspentsPastC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Maybe BlockRef ->
+  Address n ->
+  Int ->
+  ConduitT i (Unspent n) IO ()
 chainUnspentsPastC r = C.chainUnspentsPastC (fixedChain "chainUnspentsPastC" r)
 
 -- | At most so many confirmed unspent outputs of an address, past so many.
@@ -275,12 +303,26 @@ unspentsPast :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Addres
 unspentsPast r from a skip most = withChain r (\c -> C.unspentsPast c from a skip most)
 
 -- | The confirmed unspent outputs of an address in pages.
-unspentPages :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
+unspentPages ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Maybe BlockRef ->
+  Address n ->
+  Int ->
+  Int ->
+  Int ->
+  (Unspent n -> a) ->
+  IO (Pages a)
 unspentPages r = C.unspentPages (fixedChain "unspentPages" r)
 
 -- | Confirmed unspent outputs of several addresses, newest first: so many
 -- of each at most, and of those the ones that a function keeps.
-unspentsTogether :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
+unspentsTogether ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Maybe BlockRef ->
+  [(Address n, Int, Unspent n -> Maybe a)] ->
+  IO [a]
 unspentsTogether r from asked = withChain r (\c -> C.unspentsTogether r.fan c from asked)
 
 -- | The balance of an address in tokens of a category.
@@ -293,7 +335,12 @@ getAddressTokens r a = withChain r (`C.getAddressTokens` a)
 
 -- | Run an action with the stream of the holders of a category, on one
 -- view for as long as the action runs.
-withCategoryHolders :: (KnownNetwork n) => DatabaseReader n -> TxHash -> (ConduitT () (Address n, TokBalVal) IO () -> IO a) -> IO a
+withCategoryHolders ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  TxHash ->
+  (ConduitT () (Address n, TokBalVal) IO () -> IO a) ->
+  IO a
 withCategoryHolders r cat f = withChain r (\c -> C.withCategoryHolders c cat f)
 
 -- | The confirmed transactions of a category, newest first.

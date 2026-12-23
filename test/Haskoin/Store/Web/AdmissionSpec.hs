@@ -524,7 +524,12 @@ spec = describe "the limit on the requests answered at once" $ do
   describe "the settings of a server" $ do
     it "end every wait before a silent connection is closed" $
       -- a request waits for a slot, and then for a turn
-      [idle | idle <- [5, 10, 30, 60], let s = admissionSettings 4 64 idle, s.patience + s.huge.longest >= idle * 1000000]
+      [ idle
+      | idle <-
+          [5, 10, 30, 60],
+        let s = admissionSettings 4 64 idle,
+        s.patience + s.huge.longest >= idle * 1000000
+      ]
         `shouldBe` []
 
     it "refuse no slow reader of a huge list while fewer than the ceiling are answered" $ do

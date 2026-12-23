@@ -702,7 +702,9 @@ settleByChain run loaded job places = case decode (slice job.block.offset job.bl
     blockAt :: BlockHeight -> IO (Maybe (Block n))
     blockAt height = case chainBlock run.chain height of
       Nothing -> pure Nothing
-      Just found -> either (const Nothing) Just . decode <$> (readBlockBytes run.node found.block.place >>= whole height found.block.place)
+      Just found ->
+        either (const Nothing) Just . decode
+          <$> (readBlockBytes run.node found.block.place >>= whole height found.block.place)
     -- a block that the scan read and that is gone throws, as a failure of
     -- the system
     whole height place =

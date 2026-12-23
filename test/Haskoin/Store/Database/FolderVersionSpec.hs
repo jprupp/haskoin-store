@@ -40,7 +40,9 @@ spec = describe "the version of the folder" $ do
     it "says what to do: the setting for an older database, and that it never deletes a newer one" $ do
       forM_ older $ \v ->
         versionRefusal False v `shouldSatisfy` \said ->
-          all (`isInfixOf` said) ["older", "--replace-old-database", "REPLACE_OLD_DATABASE", "full resync", "Nothing was changed"]
+          all
+            (`isInfixOf` said)
+            ["older", "--replace-old-database", "REPLACE_OLD_DATABASE", "full resync", "Nothing was changed"]
       forM_ newer $ \v -> do
         versionRefusal False v `shouldSatisfy` \said ->
           "newer" `isInfixOf` said && not ("--replace-old-database" `isInfixOf` said)

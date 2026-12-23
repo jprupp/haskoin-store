@@ -184,7 +184,9 @@ txOf body = Bifunctor.first (const "the bytes at its place are not the transacti
 dataOf :: (KnownNetwork n) => BlockRef -> Body n -> IO (Either String (TxData n, Word64))
 dataOf ref body = case txOf body of
   Left e -> return (Left e)
-  Right tx -> fmap (\spent -> (TxData ref tx (prevsOf spent) False False body.time IntMap.empty, body.firstOutput)) <$> body.coins tx
+  Right tx ->
+    fmap (\spent -> (TxData ref tx (prevsOf spent) False False body.time IntMap.empty, body.firstOutput))
+      <$> body.coins tx
   where
     prevsOf spent = IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- spent])
 
@@ -210,7 +212,13 @@ readTx r c relocating h ref records finish = case ref of
   BlockRef {height = 0, position = 0}
     | [tx] <- (genesisBlock @n).txs,
       txHash tx == h ->
-        finish Body {bytes = encode tx, time = fromIntegral (genesisBlock @n).header.timestamp, firstOutput = 0, coins = noCoins}
+        finish
+          Body
+            { bytes = encode tx,
+              time = fromIntegral (genesisBlock @n).header.timestamp,
+              firstOutput = 0,
+              coins = noCoins
+            }
   BlockRef {height, position} -> case Blocks.rowAt c.blocks height of
     Nothing -> missing "no block of the main chain at its height"
     Just b

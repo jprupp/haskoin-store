@@ -402,7 +402,13 @@ getManyTxData r pool = known r pool (\_ td -> return td)
 
 -- | What a function makes of transactions, in the order of the hashes, each
 -- in the thread that read the transaction, which is not kept.
-getTransactionsWith :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (Transaction n -> BS.ByteString) -> [TxHash] -> IO [BS.ByteString]
+getTransactionsWith ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  (Transaction n -> BS.ByteString) ->
+  [TxHash] ->
+  IO [BS.ByteString]
 getTransactionsWith r pool make hs = catMaybes <$> known r pool made hs
   where
     made h td = evaluate (make (toTransactionWithId h td))
@@ -539,7 +545,13 @@ getManyTxBytes r pool hs = do
 -- outputs. One read of the pool, and one of the chain for what the pool
 -- does not have, shared with the cores that are free, the action with it
 -- ('chainTxsWith').
-known :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> (TxHash -> TxData n -> IO b) -> [TxHash] -> IO [Maybe b]
+known ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  (TxHash -> TxData n -> IO b) ->
+  [TxHash] ->
+  IO [Maybe b]
 known _ _ _ [] = return []
 known r pool finish hs = do
   inPool <- zip hs <$> pool.bodies hs
@@ -1148,7 +1160,16 @@ groupRefs r gs = do
 -- | The transactions of a join after so many, at most so many (none for no
 -- limit): in hand if they are no more rows than the bound given
 -- ('rowsInHand'), or else through @joinSource@.
-refsPast :: (KnownNetwork n) => DatabaseReader n -> Int -> JoinStart -> Int -> Int -> [Part n] -> [More n] -> IO [TxRef]
+refsPast ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Int ->
+  JoinStart ->
+  Int ->
+  Int ->
+  [Part n] ->
+  [More n] ->
+  IO [TxRef]
 refsPast r bound start skip most parts mores =
   refsInHand r bound start skip most parts mores >>= \case
     Right (pooled, numbers) -> (pooled <>) . refPageList <$> Q.refPage r numbers
@@ -1156,7 +1177,17 @@ refsPast r bound start skip most parts mores =
 
 -- | 'refsPast' in pages of so many, in arrays if the pool has none of them.
 -- The view of the reader must be held while the pages are read.
-refPagesOf :: (KnownNetwork n) => DatabaseReader n -> Int -> JoinStart -> Int -> Int -> Int -> [Part n] -> [More n] -> IO RefPages
+refPagesOf ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Int ->
+  JoinStart ->
+  Int ->
+  Int ->
+  Int ->
+  [Part n] ->
+  [More n] ->
+  IO RefPages
 refPagesOf r bound start skip most size parts mores =
   refsInHand r bound start skip most parts mores >>= \case
     Right ([], numbers) -> RefArrays <$> pagesInHand size (VU.length numbers) (chained numbers)
@@ -1202,7 +1233,8 @@ refsInHand r bound start skip most parts mores
     streamed counts = joinedWith r counts start skip parts mores .| (if most <= 0 then mapC id else takeC most)
     pooled =
       [ TxRef {block = MemRef t, txid = h}
-      | (t, Down h) <- Set.toDescList (Set.fromList [(q.time, Down q.txid) | p <- parts, q <- p.posted, postedFrom start q])
+      | (t, Down h) <-
+          Set.toDescList (Set.fromList [(q.time, Down q.txid) | p <- parts, q <- p.posted, postedFrom start q])
       ]
     shown numbers =
       ( drop skip (maybe id take want pooled),
@@ -1303,9 +1335,20 @@ rowsPast p n = n + length p.spentByPool
 -- | The outputs of @withCoinJoinPast@, at most so many, as a list: the
 -- outputs of the pool, then those of the chain at all the members, read at
 -- once and put in order once ('Haskoin.Store.Database.Query.unspentsTogether').
-coinsInHand :: (KnownNetwork n) => DatabaseReader n -> From -> Int -> Maybe Int -> [CoinPart n] -> IO [(Origin, Unspent n)]
+coinsInHand ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  From ->
+  Int ->
+  Maybe Int ->
+  [CoinPart n] ->
+  IO [(Origin, Unspent n)]
 coinsInHand r from skip want parts = do
-  chained <- Q.unspentsTogether r (inChain from) [(p.address, maybe maxBound (rowsPast p) want, kept p) | p <- parts, inChainToo p]
+  chained <-
+    Q.unspentsTogether
+      r
+      (inChain from)
+      [(p.address, maybe maxBound (rowsPast p) want, kept p) | p <- parts, inChainToo p]
   return (drop skip (maybe id take want (pooled <> chained)))
   where
     pooled = sortOn (Down . unspentKey . snd) [(p.origin, u) | p <- parts, u <- p.made, startsAt from u]

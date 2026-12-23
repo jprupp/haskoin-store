@@ -125,7 +125,13 @@ bucketCount buckets = buckets.count
 -- bucket: the buffer is then empty again. What is left in the buffers
 -- when the call ends stays for the next call, or for 'drain'.
 route ::
-  VS.Vector Word32 -> Buckets -> Int -> Ptr Word8 -> Int -> (Int -> Ptr Word8 -> Int -> IO ()) -> IO (Either RouteError ())
+  VS.Vector Word32 ->
+  Buckets ->
+  Int ->
+  Ptr Word8 ->
+  Int ->
+  (Int -> Ptr Word8 -> Int -> IO ()) ->
+  IO (Either RouteError ())
 route table buckets recordSize records total full =
   alloca $ \done -> alloca $ \bucket ->
     let call from = VS.unsafeWith table $ \numbers ->

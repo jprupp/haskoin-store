@@ -16,7 +16,8 @@
 -- the last blocks of its best chain for more blocks on another branch, a
 -- shortening (@invalidateblock@), which leaves them for nothing, a crash
 -- before a flush, which forgets them, and the end of such a crash, which
--- connects them again. Once the list is spent the node stays where it is. The model of the store is its chain, a list of
+-- connects them again. Once the list is spent the node stays where it is. The model of the store
+-- is its chain, a list of
 -- blocks from the first, and the walk takes blocks back from its end and
 -- puts blocks on it. A walk that ends because the node is behind is made
 -- again while the node moves, as the follower walks again at the node's
@@ -61,10 +62,12 @@ spec = do
     it "takes the tip back when the node has it off a shorter best chain" $
       next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) Nothing (seen 2 'z' True) `shouldBe` Revert (hashOf 'a')
     it "takes nothing back, and waits, when the node does not have the tip and its chain is shorter" $
-      next 10 deep (tip 5 'a') Nothing Nothing (seen 2 'z' True) `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
+      next 10 deep (tip 5 'a') Nothing Nothing (seen 2 'z' True)
+        `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
     it "asks again when the node's answers do not agree" $ do
       next 10 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'z' True) `shouldBe` Again
-      next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True) `shouldBe` Again
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True)
+        `shouldBe` Again
     it "never takes the genesis block back" $ do
       next 10 deep (tip 0 'g') (Just (seen 0 'g' False)) (Just (hashOf 'h')) (seen 9 'z' True)
         `shouldBe` Stop (Genesis (hashOf 'g') (hashOf 'h'))
@@ -100,8 +103,10 @@ spec = do
     it "goes forward, waits and asks again whatever it keeps" $ do
       next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'a' True) `shouldBe` InSync
       next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6, 7]
-      next 10 (Depth 0 900) (tip 5 'a') Nothing Nothing (seen 2 'z' True) `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
-      next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True) `shouldBe` Again
+      next 10 (Depth 0 900) (tip 5 'a') Nothing Nothing (seen 2 'z' True)
+        `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
+      next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True)
+        `shouldBe` Again
     it "never takes the genesis block back, whatever it keeps" $
       next 10 (Depth 0 900) (tip 0 'g') (Just (seen 0 'g' False)) (Just (hashOf 'h')) (seen 9 'z' True)
         `shouldBe` Stop (Genesis (hashOf 'g') (hashOf 'h'))
@@ -136,13 +141,14 @@ spec = do
               counterexample (show (r.outcome, r.faults)) $
                 null r.faults .&&. ended r
     prop "takes back no block that is in its files, and stops for a reorganisation that leaves one" $
-      checkCoverage . forAll world $ \w -> forAll (choose (0, w.shared + w.storeOnly - 1)) $ \settled -> ioProperty $ do
-        r <- run (fromIntegral settled) maxBound w Nothing Nothing
-        return $
-          cover 10 (isNotKept r.outcome) "stopped for a block in its files" $
-            cover 10 (r.reverted > 0 && not (isNotKept r.outcome)) "took back blocks above its files" $
-              counterexample (show (r.outcome, r.faults)) $
-                null r.faults .&&. ended r
+      checkCoverage . forAll world $ \w ->
+        forAll (choose (0, w.shared + w.storeOnly - 1)) $ \settled -> ioProperty $ do
+          r <- run (fromIntegral settled) maxBound w Nothing Nothing
+          return $
+            cover 10 (isNotKept r.outcome) "stopped for a block in its files" $
+              cover 10 (r.reverted > 0 && not (isNotKept r.outcome)) "took back blocks above its files" $
+                counterexample (show (r.outcome, r.faults)) $
+                  null r.faults .&&. ended r
     prop "stops at bytes that are not the block asked for, and takes nothing of them" $
       checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n ->
         ioProperty $

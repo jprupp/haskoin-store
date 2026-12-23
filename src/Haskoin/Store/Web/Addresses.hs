@@ -176,7 +176,8 @@ handleAddrsUnspent ::
   IO (Stream (Unspent n))
 handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
-  unspentStream (mixedUnspentJson addrJson) <$> (p.query.addressesUnspentPages addrs =<< paramToLimits st p False pLimits)
+  unspentStream (mixedUnspentJson addrJson)
+    <$> (p.query.addressesUnspentPages addrs =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an
 -- address, one per category (CashTokens). Empty on Bitcoin.

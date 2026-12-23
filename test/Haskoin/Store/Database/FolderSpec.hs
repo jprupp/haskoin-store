@@ -79,8 +79,11 @@ spec = describe "The changes of the folder" $ do
       setTag folder "t" "beside"
       pushStep folder (bare 0 [("t", "own")]) `shouldReturn` Right ()
       tagNow folder "t" `shouldReturn` Just "own"
-  it "keep the mode of the places and the files left for good when the block that carried them first is taken back, also after a restart" $
-    withDir $ \dir -> do
+  it
+    "keep the mode of the places and the files left for good when the block that carried them first is \
+    \taken back, also after a restart"
+    $ withDir
+    $ \dir -> do
       withReader dir $ \folder r -> do
         parent <- grow r 1 (genesisNode btcRegTest)
         settleBlockMode (const (return ())) r mode
@@ -345,8 +348,9 @@ grow r n parent = foldM (\on _ -> put on) parent [1 .. n]
 -- | Two blocks with only a coinbase, on a block, with so many seconds
 -- between them.
 branch :: DatabaseReader 'BtcRegTest -> Word32 -> BlockNode -> IO [BlockNode]
-branch r apart parent = forM (chainFrom apart parent [[coinbaseTx (parent.height + n)] | n <- [1, 2]]) $ \(block, node) ->
-  importBlock r block node >>= either (fail . show) (const (return node))
+branch r apart parent =
+  forM (chainFrom apart parent [[coinbaseTx (parent.height + n)] | n <- [1, 2]]) $ \(block, node) ->
+    importBlock r block node >>= either (fail . show) (const (return node))
 
 -- | One block with only a coinbase, on a block, with its places.
 growAt :: DatabaseReader 'BtcRegTest -> BlockFileVal -> BlockNode -> IO BlockNode
@@ -375,7 +379,9 @@ fold folder =
 
 -- | The best block of the newest view.
 best :: DatabaseReader 'BtcRegTest -> IO BlockHash
-best r = withHeld (writerFolder r) r.net r.spanBits r.metrics (C.getBestBlock . (.chain)) >>= maybe (fail "no best block") return
+best r =
+  withHeld (writerFolder r) r.net r.spanBits r.metrics (C.getBestBlock . (.chain))
+    >>= maybe (fail "no best block") return
 
 -- | Take a block back, without what it gives.
 back :: DatabaseReader 'BtcRegTest -> BlockHash -> IO (Either TakeBackFailure ())

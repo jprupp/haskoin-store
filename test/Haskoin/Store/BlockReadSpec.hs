@@ -117,20 +117,21 @@ spec = sequential $ aroundAll withWorld $ do
       map (length . (.txs)) w.blocks `shouldBe` [1, 2, 3, 2, 251, 3]
     -- a block whose record is not at its place in the block files is made
     -- from its transactions, each read at its own place
-    it "is never served raw without a transaction that its header counts" $ \w -> withSnapshotReader w.db $ \fixed -> do
-      let q = pooledRead fixed w.pool
-          b = last w.blocks
-          lost = last b.txs
-          scattered = q {getBlockSlices = \_ -> return Nothing}
-          -- the reads of the transactions, which have all but one
-          holed = scattered {getManyTxBytes = \hs -> zipWith hole hs <$> q.getManyTxBytes hs}
-          hole h x = if h == lost then Nothing else x
-          written r = fmap (B.concat . concat) . sequence <=< rawBlock r
-      -- made from its transactions, it is the block of the files
-      whole <- written q (headIn w b)
-      getRawBlock w.db (headerHash b.header) `shouldReturn` Just whole
-      written scattered (headIn w b) `shouldReturn` whole
-      void (written holed (headIn w b)) `shouldThrow` anyIOException
+    it "is never served raw without a transaction that its header counts" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        let q = pooledRead fixed w.pool
+            b = last w.blocks
+            lost = last b.txs
+            scattered = q {getBlockSlices = \_ -> return Nothing}
+            -- the reads of the transactions, which have all but one
+            holed = scattered {getManyTxBytes = \hs -> zipWith hole hs <$> q.getManyTxBytes hs}
+            hole h x = if h == lost then Nothing else x
+            written r = fmap (B.concat . concat) . sequence <=< rawBlock r
+        -- made from its transactions, it is the block of the files
+        whole <- written q (headIn w b)
+        getRawBlock w.db (headerHash b.header) `shouldReturn` Just whole
+        written scattered (headIn w b) `shouldReturn` whole
+        void (written holed (headIn w b)) `shouldThrow` anyIOException
     it "with outputs spent in the pool, has those spenders" $ \w -> do
       let q = pooledRead w.db w.pool
       found <- concat <$> forM w.blocks (\b -> concat <$> (mapM snd =<< q.getBlockTransactions 100 (headIn w b)))
@@ -191,7 +192,8 @@ spec = sequential $ aroundAll withWorld $ do
         best <- newBestBlock
         let asks b query notx = pinnedAt b query >>= \p -> bestAnswer best p notx
             q = pooledRead fixed w.pool
-            sent b notx = (getBlockBest @'BtcRegTest).response.send (if notx then withTxIds (headIn w b) (take 1 b.txs) else b)
+            sent b notx =
+              (getBlockBest @'BtcRegTest).response.send (if notx then withTxIds (headIn w b) (take 1 b.txs) else b)
             shown out = (out.status, out.headers, bodyBytes out.body)
         forM_ (w.blocks <> take 1 w.blocks) $ \b -> do
           first <- forM [True, False] (asks b q)

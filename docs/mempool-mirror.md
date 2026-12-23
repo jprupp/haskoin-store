@@ -338,18 +338,18 @@ the reading that the move back owes, taken once the move is complete, is what pu
 abandoned blocks and the children that the move took out with them. M2 and M3 hold in every order of events of
 the model's worlds of a block taken back.
 
-**What `/health` says meanwhile.** The pool lacks what the move took out until that reading is taken in, and
-every store says so, at most a second later: `restoring` of the check `mempool`
-([monitoring.md](monitoring.md#health)). The move counts itself in Redis (`fleet:reorganisations`), in the decision that takes the transactions out. Before the keeper
-asks its node for a whole reading, it notes that count. When the machine takes that reading in and is in sync,
-the keeper writes the count it noted as restored (`fleet:restored`, under its tenure, never lowered), before it
-shows `synced`. A store is `restoring` while the first count is above the second. A restart of the pool works
-the same way, with `fleet:restarts` and `fleet:refilled`, and makes the check `fleet` say `rebuilding`. A
-store whose view of the pool in memory is fresh answers `/health` from the counts in that view, at most one second
-old ([design/pool-view-cache.md](design/pool-view-cache.md)). Any other reads them from Redis for that answer, and a
-Redis that cannot be read then, or does not answer within two seconds, makes both flags `true`. A client that must not miss a transaction should check
-`/health` before it reads the pool, and again a second or more after: a move can come between the check and the
-read, and the answer can be that old.
+**What `/health` says meanwhile.** The pool lacks what the move took out until that reading is taken in, and every
+store says so, at most a second later: `restoring` of the check `mempool` ([monitoring.md](monitoring.md#health)). The
+move counts itself in Redis (`fleet:reorganisations`), in the decision that takes the transactions out. Before the
+keeper asks its node for a whole reading, it notes that count. When the machine takes that reading in and is in sync,
+the keeper writes the count it noted as restored (`fleet:restored`, under its tenure, never lowered), before it shows
+`synced`. A store is `restoring` while the first count is above the second. A restart of the pool works the same way,
+with `fleet:restarts` and `fleet:refilled`, and makes the check `fleet` say `rebuilding`. A store whose view of the
+pool in memory is fresh answers `/health` from the counts in that view, at most one second old
+([design/pool-view-cache.md](design/pool-view-cache.md)). Any other reads them from Redis for that answer, and a Redis
+that cannot be read then, or does not answer within two seconds, makes both flags `true`. A client that must not miss
+a transaction should check `/health` before it reads the pool, and again a second or more after: a move can come
+between the check and the read, and the answer can be that old.
 
 Why that is exact: the count is noted before the node is asked, and the node reorganised before the store moved,
 so a reading noted with count `n` was made after every move up to `n`. A sweep notes nothing. A second

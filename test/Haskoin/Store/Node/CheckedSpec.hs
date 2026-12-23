@@ -56,5 +56,6 @@ spec = describe "The file of the places that were checked" $ do
       day <- choose (0, 40000)
       picoseconds <- choose (0, 86399999999999999)
       opened <-
-        elements [Nothing, Just (UTCTime (toEnum day `max` fromGregorian 1970 1 1) (picosecondsToDiffTime picoseconds))]
+        elements
+          [Nothing, Just (UTCTime (toEnum day `max` fromGregorian 1970 1 1) (picosecondsToDiffTime picoseconds))]
       return (at height) {database = name, run = NodeRun {manifests, opened}}

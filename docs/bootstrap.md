@@ -23,8 +23,8 @@ that the files are whole and agree with each other, and that the coins match the
 
 The result is the database that importing every block from genesis would leave, up to the block 100 below the node's
 best block when the bootstrap starts. The store then imports those last 100 blocks one by one, as it imports any new
-block, and follows the node from there. Those 100 blocks make its recent layer ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)),
-which is what lets it take back a block.
+block, and follows the node from there. Those 100 blocks make its recent layer
+([architecture.md](architecture.md#the-database-a-folder-of-flat-files)), which is what lets it take back a block.
 
 ## Words used here
 
@@ -122,33 +122,32 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    each stamp turned to the order of the other tables (most significant byte first).
 6. **The addresses** (`Haskoin.Store.Bootstrap.Rows`): the fundings of each block file are spread, each with its
    spender read from the flat file, to the buckets of their addresses. The step knows how many transactions the chain
-   has before each block, so it turns the place of each funding and of each spend into a tx number. There is a bucket for
-   each 32 MiB of fundings, as far as the limit of open files allows, and a bucket waits until the memory that the tasks
-   share has room for it. Each bucket is sorted in memory, and for each address the step sums what each number paid and spent, and writes one balance record and one
-   history row for each span of 65,536 numbers, the newest span first, with the entries and their amounts
-   ([architecture.md](architecture.md#the-number-of-a-transaction)). The fee of a spend is read from a read-only memory map of the file
-   of the fees (its pages belong to the page cache and can be reclaimed). The records go to a second set of buckets, by their keys, and from there, one bucket sorted in memory at a
-   time (`Haskoin.Store.Bootstrap.KeyBuckets`), to the `addresses` table.
-7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are
-   read once more; the coins kernel (`cbits/haskoin_store_coins.c`) steps
-   over each transaction with no unspent output, nine in ten on a main
-   network, and gives the others' coins. A coin is what a node holds in
-   its own set: not an output that can never be spent (`OP_RETURN`, or a
-   script over 10,000 bytes), nothing of the genesis block, and not the
-   two coinbases of Bitcoin that later coinbases with the same ids
-   replaced (blocks 91,722 and 91,812). The coins of each address go to buckets by their keys, as the addresses do, and from there to the `coins`
-   table. There is no table of unspent outputs: an output is unspent if its slot in `spenders` is empty.
-8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the blocks where tokens may exist, sorted
-   in memory and written to the `tokens` table. A block that spends outputs and has no undo record, or a short one, stops
-   the bootstrap.
+   has before each block, so it turns the place of each funding and of each spend into a tx number. There is a bucket
+   for each 32 MiB of fundings, as far as the limit of open files allows, and a bucket waits until the memory that the
+   tasks share has room for it. Each bucket is sorted in memory, and for each address the step sums what each number
+   paid and spent, and writes one balance record and one history row for each span of 65,536 numbers, the newest span
+   first, with the entries and their amounts ([architecture.md](architecture.md#the-number-of-a-transaction)). The fee
+   of a spend is read from a read-only memory map of the file of the fees (its pages belong to the page cache and can
+   be reclaimed). The records go to a second set of buckets, by their keys, and from there, one bucket sorted in
+   memory at a time (`Haskoin.Store.Bootstrap.KeyBuckets`), to the `addresses` table.
+7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are read once more; the coins kernel
+   (`cbits/haskoin_store_coins.c`) steps over each transaction with no unspent output, nine in ten on a main network,
+   and gives the others' coins. A coin is what a node holds in its own set: not an output that can never be spent
+   (`OP_RETURN`, or a script over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin
+   that later coinbases with the same ids replaced (blocks 91,722 and 91,812). The coins of each address go to buckets
+   by their keys, as the addresses do, and from there to the `coins` table. There is no table of unspent outputs: an
+   output is unspent if its slot in `spenders` is empty.
+8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the blocks where tokens may exist,
+   sorted in memory and written to the `tokens` table. A block that spends outputs and has no undo record, or a short
+   one, stops the bootstrap.
 9. **The check**: the count of the coins and their amount in satoshis
    against what the node answers to `gettxoutsetinfo none HASH`, of the
    end, whose `bestblock` must be the end. A difference stops the bootstrap,
    with both counts and both amounts, before the manifest is written.
-10. **The manifest**: the end block as the step of the folder, the count of each table, the bound of `spenders`, and the
-    tags: the version of the layout, the node's folders, and the first block file that the follower must watch
-    (`left-for-good`), so that the store's watch of the node's files and its check of the chain start there, not at the
-    genesis block. Writing it commits the folder. The temporary files are then deleted.
+10. **The manifest**: the end block as the step of the folder, the count of each table, the bound of `spenders`, and
+    the tags: the version of the layout, the node's folders, and the first block file that the follower must watch
+    (`left-for-good`), so that the store's watch of the node's files and its check of the chain start there, not at
+    the genesis block. Writing it commits the folder. The temporary files are then deleted.
 
 Every table is written once, from its first record to its last, in the order of its keys.
 
@@ -195,14 +194,12 @@ checks the files as they are now, and says nothing of what the store read before
 
 ## What it needs
 
-**Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary
-files are largest after the join: some 520 GB on Bitcoin, a rough estimate, higher than the one that the memory plan in `Bootstrap.hs` uses (24 bytes for each of 3.7 billion spends,
-40 for each of 1.3 billion transactions, 68 for each of 4.2 billion
-outputs with an address, 40 for each transaction in the facts of the
-blocks, 8 for each output in the flat file of the spenders). Each later
-step deletes the files it has read, and writes table files about as large
-as their buckets or smaller. The peak is the temporary files at their
-largest, beside the node's own files.
+**Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
+are largest after the join: some 520 GB on Bitcoin, a rough estimate, higher than the one that the memory plan in
+`Bootstrap.hs` uses (24 bytes for each of 3.7 billion spends, 40 for each of 1.3 billion transactions, 68 for each of
+4.2 billion outputs with an address, 40 for each transaction in the facts of the blocks, 8 for each output in the flat
+file of the spenders). Each later step deletes the files it has read, and writes table files about as large as their
+buckets or smaller. The peak is the temporary files at their largest, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the

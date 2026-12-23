@@ -52,7 +52,15 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), Folder (..), buildFolder)
-import Haskoin.Store.Database.BlockIndex (databaseName, getBlockFileVal, getRawBlock, noteMended, noteMoved, raiseLeftForGood, settledPlaces)
+import Haskoin.Store.Database.BlockIndex
+  ( databaseName,
+    getBlockFileVal,
+    getRawBlock,
+    noteMended,
+    noteMoved,
+    raiseLeftForGood,
+    settledPlaces,
+  )
 import Haskoin.Store.Database.Folder (FolderOptions (..), storeOptions)
 import Haskoin.Store.Database.Folder qualified as Database
 import Haskoin.Store.Database.Logic (importBlockAt, initBest)
@@ -87,7 +95,14 @@ import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Prepared (ImportException (..))
 import Haskoin.Store.Settled.RegtestData
 import Sediment qualified as S
-import System.Directory (createDirectory, getModificationTime, listDirectory, removeFile, renameFile, setModificationTime)
+import System.Directory
+  ( createDirectory,
+    getModificationTime,
+    listDirectory,
+    removeFile,
+    renameFile,
+    setModificationTime,
+  )
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck (forAll, ioProperty, sublistOf, withMaxSuccess, (===))
@@ -183,7 +198,8 @@ spec = describe "The node's files shared by a store" $ do
                 _ <- refresh shared
                 low <- leftForGoodNow shared
                 return (found, atEnd, low)
-          itself <- withSharedIn dir $ \shared -> mapM_ (valIn shared . fst) (snd known) >> (,) <$> ends shared <*> onwards shared
+          itself <- withSharedIn dir $ \shared ->
+            mapM_ (valIn shared . fst) (snd known) >> (,) <$> ends shared <*> onwards shared
           told <- withSharedKnowing dir (knowing known) $ \shared -> do
             isChecked shared `shouldReturn` True
             (,) <$> ends shared <*> onwards shared
@@ -197,10 +213,11 @@ spec = describe "The node's files shared by a store" $ do
             held <- heldBy shared
             filter (`notElem` held) chain `shouldBe` []
     it "checks them again when a file is shorter than they say, or the index does not say when the node started" $
-      forM_ [\dir -> B.writeFile (dir </> "blk00004.dat") "", \dir -> removeFile (dir </> "index" </> "CURRENT")] $ \change ->
-        withChecked chain $ \dir known -> do
-          change dir
-          withSharedKnowing dir (knowing known) $ \shared -> isChecked shared `shouldReturn` False
+      forM_ [\dir -> B.writeFile (dir </> "blk00004.dat") "", \dir -> removeFile (dir </> "index" </> "CURRENT")] $
+        \change ->
+          withChecked chain $ \dir known -> do
+            change dir
+            withSharedKnowing dir (knowing known) $ \shared -> isChecked shared `shouldReturn` False
     it "takes what the folder of the network says of this database only, and of a block that it has" $
       withFolder $ \dir -> withSystemTempDirectory "haskoin-store-known-" $ \out -> do
         B.writeFile (dir </> "index" </> "CURRENT") "MANIFEST-000002\n"
@@ -246,7 +263,11 @@ spec = describe "The node's files shared by a store" $ do
         let files = SharedFolder {blocks = dir, index = dir </> "index"}
             -- the node wrote its two last blocks again, in the other order
             moved = take 2 (drop 8 (zip hashes vals))
-            old = zipWith (\(_, own) (_, other) -> BlockFileVal {block = other.block, undo = own.undo}) moved (reverse moved)
+            old =
+              zipWith
+                (\(_, own) (_, other) -> BlockFileVal {block = other.block, undo = own.undo})
+                moved
+                (reverse moved)
             placesIn db = mapM (getBlockFileVal db . fst) moved
             -- what the follower writes after a walk (@remember@)
             remembers db shared =
@@ -261,7 +282,9 @@ spec = describe "The node's files shared by a store" $ do
               forM_ moved $ \(h, val) -> do
                 recorded <- getBlockFileVal db h
                 checkRecorded shared since h recorded >>= \case
-                  Moved _ located | BlockFileVal {block = located.block, undo = located.undo} == val -> noteMended db h val
+                  Moved _ located
+                    | BlockFileVal {block = located.block, undo = located.undo} == val ->
+                        noteMended db h val
                   other -> expectationFailure ("not found where it moved: " <> show other)
               markChecked shared since
               remembers db shared
@@ -602,14 +625,21 @@ withNodeReader dir action = do
 -- it holds two blocks there, and a fold is due at each block above them.
 withSmall :: FilePath -> BlockReader 'BtcRegTest -> (Database.Folder -> DatabaseReader 'BtcRegTest -> IO a) -> IO a
 withSmall out reader action =
-  Database.withFolder (out </> "db") False FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024} $ \folder -> do
-    db <- readerOf btcRegTest 20 productionSpanBits Nothing folder
-    initBest db >>= either (fail . show) return
-    action folder db {Reader.blockFiles = Just reader}
+  Database.withFolder (out </> "db") False FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024} $
+    \folder -> do
+      db <- readerOf btcRegTest 20 productionSpanBits Nothing folder
+      initBest db >>= either (fail . show) return
+      action folder db {Reader.blockFiles = Just reader}
 
 -- | Import the block at a height, read at its places, and record it at
 -- others, which may be the same.
-importRead :: BlockReader 'BtcRegTest -> DatabaseReader 'BtcRegTest -> BlockHeight -> BlockFileVal -> BlockFileVal -> IO ()
+importRead ::
+  BlockReader 'BtcRegTest ->
+  DatabaseReader 'BtcRegTest ->
+  BlockHeight ->
+  BlockFileVal ->
+  BlockFileVal ->
+  IO ()
 importRead reader db height val recorded = do
   bytes <- maybe (fail "a block that cannot be read") return =<< readBlockBytes reader val.block
   block <- either fail return (decode bytes)

@@ -90,7 +90,8 @@ writerFolder r = case r.db of
 -- after the magic bytes and the size of its record, with no undo record.
 -- The store never reads it there: its transaction is the network's.
 genesisPlaces :: forall n. (KnownNetwork n) => Network n -> BlockFileVal
-genesisPlaces _ = BlockFileVal {block = Place {file = 0, offset = 8, size = B.length (encode (genesisBlock @n))}, undo = Nothing}
+genesisPlaces _ =
+  BlockFileVal {block = Place {file = 0, offset = 8, size = B.length (encode (genesisBlock @n))}, undo = Nothing}
 
 -- | Import the genesis block if the folder has no best block yet.
 initBest :: forall n. (KnownNetwork n) => DatabaseReader n -> IO (Either ImportException ())
@@ -104,7 +105,13 @@ initBest r = do
 
 -- | 'importBlockAt' with no undo record: a block of only a coinbase, or the
 -- genesis block, at made-up places. For the tests.
-importBlock :: forall n. (KnownNetwork n) => DatabaseReader n -> Block n -> BlockNode -> IO (Either ImportException (BlockData n))
+importBlock ::
+  forall n.
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Block n ->
+  BlockNode ->
+  IO (Either ImportException (BlockData n))
 importBlock r b node = importBlockAt r b node (genesisPlaces r.net)
 
 -- | Import a block that builds on the best block, given where the node's
@@ -178,7 +185,15 @@ importBlockTimed r b node places = do
                       source = (`Map.lookup` sources)
                     }
             (step, apply) <- stopwatch (evaluate (blockStep inp pb node))
-            let times write = BlockTimes {prepare, prefetch = reading + unspentReads + counting, unspentReads, apply, write}
+            let times write =
+                  BlockTimes
+                    { prepare,
+                      prefetch =
+                        reading + unspentReads + counting,
+                      unspentReads,
+                      apply,
+                      write
+                    }
             return ((,times) <$> step)
   case made of
     Left e -> return (Left e)
@@ -226,7 +241,8 @@ findSources c pb = do
       C.outputSource c o >>= \case
         Nothing -> return (o, Nothing)
         Just (n, output)
-          | n > fromIntegral (maxBound :: Word32) -> throwIO (userError ("A transaction number above 32 bits: " <> show n))
+          | n > fromIntegral (maxBound :: Word32) ->
+              throwIO (userError ("A transaction number above 32 bits: " <> show n))
           | otherwise -> return (o, Just Source {number = fromIntegral n, output})
 
 -- | A block taken back: its hash and its height.
@@ -271,8 +287,12 @@ takeBack r h = do
     Left e -> return (Left (NotToTakeBack e))
     Right (height, record, bhead, txids) -> do
       let parent = StepId {height = height - 1, hash = encodeSmall record.header.prev}
-      rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids, places = BlockFileVal {block = record.block, undo = record.undo}}] >>= \case
-        Left e -> return (Left (StepsNotDropped e))
-        Right () -> return (Right TakenBack {hash = h, head = bhead})
+      rollbackTo
+        folder
+        parent
+        [LeftBlock {hash = h, head = bhead, txids, places = BlockFileVal {block = record.block, undo = record.undo}}]
+        >>= \case
+          Left e -> return (Left (StepsNotDropped e))
+          Right () -> return (Right TakenBack {hash = h, head = bhead})
   where
     folder = writerFolder r

@@ -254,13 +254,24 @@ firstTokenHeight net = case net.name of
 -- ('CatOutOf'), the transactions by tx number. Takes the keyed hash of the
 -- folder's seed, and the number of the first transaction of each height,
 -- then the count of the chain. 'Left' for a place outside the chain.
-tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> VS.Vector Word64 -> Tokens n -> Either String [(ByteString, ByteString)]
+tokenRecords ::
+  (KnownNetwork n) =>
+  (ByteString -> ByteString) ->
+  VS.Vector Word64 ->
+  Tokens n ->
+  Either String [(ByteString, ByteString)]
 tokenRecords keyed firsts tokens = do
-  txs <- sequence [(\n -> (tokensKey (CatTxOf c n), catTxMarker)) <$> numberOf ref.block | (c, ref) <- Set.toList tokens.txs]
-  outs <- sequence [(\n -> (tokensKey (CatOutOf c n o.index), encodeOutVal v)) <$> numberOf b | (c, b, o, v) <- tokens.outputs]
+  txs <-
+    sequence
+      [(\n -> (tokensKey (CatTxOf c n), catTxMarker)) <$> numberOf ref.block | (c, ref) <- Set.toList tokens.txs]
+  outs <-
+    sequence
+      [(\n -> (tokensKey (CatOutOf c n o.index), encodeOutVal v)) <$> numberOf b | (c, b, o, v) <- tokens.outputs]
   let balances =
         concat
-          [ [(tokensKey (TokBalOf (addressKey keyed a) c), encodeTokBal v), (tokensKey (HolderOf c (addressBytes a)), encodeTokBal v)]
+          [ [ (tokensKey (TokBalOf (addressKey keyed a) c), encodeTokBal v),
+              (tokensKey (HolderOf c (addressBytes a)), encodeTokBal v)
+            ]
           | ((a, c), v) <- Map.toList tokens.balances
           ]
   pure (Map.toList (Map.fromList (txs <> outs <> balances)))

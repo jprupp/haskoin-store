@@ -269,7 +269,8 @@ spec = describe "Haskoin.Store.Prepare" $ do
           when existing (createDirectory (folder </> "db"))
           let open k = do
                 doesFileExist (bootstrapMarker folder) `shouldReturn` True
-                writeFile (folder </> "db" </> "manifest") "x" `catch` \(_ :: IOException) -> createDirectory (folder </> "db") >> writeFile (folder </> "db" </> "manifest") "x"
+                writeFile (folder </> "db" </> "manifest") "x" `catch` \(_ :: IOException) ->
+                  createDirectory (folder </> "db") >> writeFile (folder </> "db" </> "manifest") "x"
                 k ()
           creatingDatabase folder open $ \() ->
             doesFileExist (bootstrapMarker folder) `shouldReturn` False

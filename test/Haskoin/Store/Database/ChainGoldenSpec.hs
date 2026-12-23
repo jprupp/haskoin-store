@@ -125,7 +125,8 @@ withSediment opts net g action =
             fold best = do
               foldAll r
               settled <- settledStep folder
-              (fromIntegral . (.height) <$> settled) `shouldBe` (if best > opts.keep then Just (best - opts.keep) else Nothing)
+              (fromIntegral . (.height) <$> settled)
+                `shouldBe` (if best > opts.keep then Just (best - opts.keep) else Nothing)
         mapM_ importOne trunkBlocks
         fold (length trunkBlocks)
         forM_ (reverse (drop g.keep trunkBlocks)) $ \(Block header _, _) ->

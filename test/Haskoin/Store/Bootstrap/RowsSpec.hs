@@ -41,7 +41,10 @@ seed = fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcdef")
 
 -- | An address in its compact form, padded to its size.
 compact :: Int -> ByteString
-compact n = B.take compactAddressSize (B.cons (if even n then 0 else 5) (B.replicate (if even n then 20 else 32) (fromIntegral n)) <> B.replicate 44 0)
+compact n =
+  B.take
+    compactAddressSize
+    (B.cons (if even n then 0 else 5) (B.replicate (if even n then 20 else 32) (fromIntegral n)) <> B.replicate 44 0)
 
 -- | An address record: an output of a transaction to an address, and the
 -- transaction that spends it.
@@ -79,11 +82,15 @@ rowsOf memory feeBytes buckets =
 
 spec :: Spec
 spec = describe "the records of the addresses" $ do
-  modifyMaxSuccess (const 10) . prop "are those of the plain version, with memory for one bucket at a time and for all" $
-    forAll genRecords $ \records -> forAll (elements [1, 2 ^ (30 :: Int)]) $ \memory -> ioProperty $ do
+  modifyMaxSuccess (const 10)
+    . prop "are those of the plain version, with memory for one bucket at a time and for all"
+    $ forAll genRecords
+    $ \records -> forAll (elements [1, 2 ^ (30 :: Int)]) $ \memory -> ioProperty $ do
       -- an address is in one bucket
       let (some, others) = (filter ((< 3) . (`B.index` 1)) records, filter ((>= 3) . (`B.index` 1)) records)
-      (=== fmap sort (plainRows (keyed128 seed) fees firsts 3 (B.concat (sort records)))) . Right <$> rowsOf memory fees [some, others]
+      (=== fmap sort (plainRows (keyed128 seed) fees firsts 3 (B.concat (sort records))))
+        . Right
+        <$> rowsOf memory fees [some, others]
   it "join the outputs and the spends of one transaction, and leave out the fee of one that only pays" $ do
     let a = compact 2
         records = [record a (2, 0) 10 (Just (2, 3)), record a (2, 3) 5 Nothing, record a (2, 3) 1 (Just (4, 0))]
@@ -101,25 +108,44 @@ spec = describe "the records of the addresses" $ do
     rowsOf 1 fees [[B.drop 1 good]] `shouldThrow` (const True :: FileError -> Bool)
   it "are planned in buckets of a size, within the files that may be open, and in the memory of a bucket" $ do
     let size = addressBucketBytes
-    [addressBucketsFor 100 0, addressBucketsFor 100 size, addressBucketsFor 100 (size + 1), addressBucketsFor 100 (1000 * size), addressBucketsFor 0 size]
+    [ addressBucketsFor 100 0,
+      addressBucketsFor 100 size,
+      addressBucketsFor 100 (size + 1),
+      addressBucketsFor 100 (1000 * size),
+      addressBucketsFor 0 size
+      ]
       `shouldBe` [1, 1, 2, 100, 1]
     -- the bucket, and two entries of 24 bytes for each record
     addressTaskBytes (addressRecordSize * 1000) `shouldSatisfy` (>= (addressRecordSize + 48) * 1000)
 
 -- | The records of the address records, sorted by address, with a list of
 -- them all and a map for each address.
-plainRows :: (ByteString -> ByteString) -> ByteString -> VS.Vector Word64 -> Int -> ByteString -> Either String [(ByteString, ByteString)]
+plainRows ::
+  (ByteString -> ByteString) ->
+  ByteString ->
+  VS.Vector Word64 ->
+  Int ->
+  ByteString ->
+  Either String [(ByteString, ByteString)]
 plainRows keyed feeBytes starts bits bytes =
   concat <$> mapM one (groupBy ((==) `on` B.take compactAddressSize) records)
   where
     records =
-      [B.take addressRecordSize (B.drop (i * addressRecordSize) bytes) | i <- [0 .. B.length bytes `div` addressRecordSize - 1]]
+      [ B.take addressRecordSize (B.drop (i * addressRecordSize) bytes)
+      | i <-
+          [0 .. B.length bytes `div` addressRecordSize - 1]
+      ]
     one [] = Right []
     one rs@(r : _) = do
-      address <- maybe (Left "an address record has a tag that no script has") Right (expandAddress (B.take compactAddressSize r))
+      address <-
+        maybe
+          (Left "an address record has a tag that no script has")
+          Right
+          (expandAddress (B.take compactAddressSize r))
       key <- addressKeyFrom (B.take addressKeySize (keyed address))
       fundings <- mapM funding rs
-      let entries = M.fromListWith plusEntry [(e.number, e) | (paid, spent) <- fundings, e <- paid : maybe [] pure spent]
+      let ofFunding (paid, spent) = paid : maybe [] pure spent
+          entries = M.fromListWith plusEntry [(e.number, e) | e <- concatMap ofFunding fundings]
           unspent = [paid | (paid, Nothing) <- fundings]
           balance =
             BalVal

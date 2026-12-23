@@ -117,7 +117,8 @@ spec = do
         `shouldBe` replicate 5 (Left Truncated)
     it "says of a transaction cut at any byte that it is cut" $
       sequence_
-        [ [size | size <- [0 .. BS.length bytes - 1], sizeOfTx True (BS.take size bytes) /= Left Truncated] `shouldBe` []
+        [ [size | size <- [0 .. BS.length bytes - 1], sizeOfTx True (BS.take size bytes) /= Left Truncated]
+            `shouldBe` []
         | bytes <- [hex (plainTx "00000000"), hex (witnessTx "01" "010107")]
         ]
     it "refuses bytes that no transaction starts with, and a witness on a network that has none" $ do

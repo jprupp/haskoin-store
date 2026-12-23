@@ -105,7 +105,8 @@ spec = describe "the rules of the chain" $ do
                 (LockTime 0)
         second <- mine db [spend]
         Q.getTxRef db (txHash spend) >>= (`shouldSatisfy` maybe False (const True))
-        Q.getUnspent db (\_ _ -> fail "a spent output was read") (OutPoint coinbase 0) >>= (`shouldBe` Nothing) . fmap (const ())
+        Q.getUnspent db (\_ _ -> fail "a spent output was read") (OutPoint coinbase 0)
+          >>= (`shouldBe` Nothing) . fmap (const ())
         revert db
         Q.getBestBlock db `shouldReturn` Just first
         fmap (.main) <$> Q.getBlock db second `shouldReturn` Just False
@@ -427,44 +428,49 @@ plan = choose (0, 3) >>= \m -> vectorOf m payment
 -- folder draws when it is made.
 revertedProperty :: forall n. (KnownNetwork n) => Network n -> [Plan] -> Int -> [Plan] -> IO Property
 revertedProperty net plans k extra =
-  withSystemTempDirectory "haskoin-store-revert-" $ \dir -> withSystemTempDirectory "haskoin-store-revert-" $ \dir' -> do
-    openWith small net dir (\_ -> return ())
-    listDirectory dir >>= mapM_ (\f -> copyFile (dir </> f) (dir' </> f))
-    openWith small net dir $ \db0 -> do
-      let db = db0 {spanBits = 3}
-      startChain db
-      first <- tablesOf db
-      (coins, snapshots, hashes) <- foldM (block db) ([[]], [first], []) (zip [1 :: Int ..] plans)
-      let n = length plans
-          gone = drop (n - k) hashes
-          idsOf d = mapM (fmap (fmap (.txs)) . Q.getBlock d)
-      goneIds <- idsOf db gone
-      replicateM_ k (revert db)
-      -- the blocks taken back are off the main chain
-      mains <- forM gone $ \h -> fmap (.main) <$> Q.getBlock db h
-      reverted <- tablesOf db
-      let expected = snapshots !! (n - k)
-      (_, _, again) <- foldM (block db) ([coins !! (n - k)], [], []) (zip [n - k + 1 ..] extra)
-      seen <- tablesOf db
-      goneLater <- idsOf db gone
-      ours <- idsOf db (take (n - k) hashes <> again)
-      (wanted, theirs) <-
-        openWith small net dir' $ \other0 -> do
-          let other = other0 {spanBits = 3}
-          startChain other
-          (_, _, made) <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
-          (,) <$> tablesOf other <*> idsOf other made
-      -- a block taken back is forgotten once the best one is as many
-      -- above it as the blocks kept, unless it is in the chain again
-      let top = n - k + length extra
-          stillKept = zipWith3 (\height h ids -> if height + k > top || h `elem` again then ids else Nothing) [n - k + 1 ..] gone
-      return $
-        mains
-          === map (const (Just False)) gone
-          .&&. counterexample (firstDifference expected reverted) (reverted == expected)
-          .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
-          .&&. counterexample "the ids of the blocks taken back" (goneLater === stillKept goneIds)
-          .&&. counterexample "the ids of the chain" (ours === theirs)
+  withSystemTempDirectory "haskoin-store-revert-" $ \dir ->
+    withSystemTempDirectory "haskoin-store-revert-" $ \dir' -> do
+      openWith small net dir (\_ -> return ())
+      listDirectory dir >>= mapM_ (\f -> copyFile (dir </> f) (dir' </> f))
+      openWith small net dir $ \db0 -> do
+        let db = db0 {spanBits = 3}
+        startChain db
+        first <- tablesOf db
+        (coins, snapshots, hashes) <- foldM (block db) ([[]], [first], []) (zip [1 :: Int ..] plans)
+        let n = length plans
+            gone = drop (n - k) hashes
+            idsOf d = mapM (fmap (fmap (.txs)) . Q.getBlock d)
+        goneIds <- idsOf db gone
+        replicateM_ k (revert db)
+        -- the blocks taken back are off the main chain
+        mains <- forM gone $ \h -> fmap (.main) <$> Q.getBlock db h
+        reverted <- tablesOf db
+        let expected = snapshots !! (n - k)
+        (_, _, again) <- foldM (block db) ([coins !! (n - k)], [], []) (zip [n - k + 1 ..] extra)
+        seen <- tablesOf db
+        goneLater <- idsOf db gone
+        ours <- idsOf db (take (n - k) hashes <> again)
+        (wanted, theirs) <-
+          openWith small net dir' $ \other0 -> do
+            let other = other0 {spanBits = 3}
+            startChain other
+            (_, _, made) <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
+            (,) <$> tablesOf other <*> idsOf other made
+        -- a block taken back is forgotten once the best one is as many
+        -- above it as the blocks kept, unless it is in the chain again
+        let top = n - k + length extra
+            stillKept =
+              zipWith3
+                (\height h ids -> if height + k > top || h `elem` again then ids else Nothing)
+                [n - k + 1 ..]
+                gone
+        return $
+          mains
+            === map (const (Just False)) gone
+            .&&. counterexample (firstDifference expected reverted) (reverted == expected)
+            .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
+            .&&. counterexample "the ids of the blocks taken back" (goneLater === stillKept goneIds)
+            .&&. counterexample "the ids of the chain" (ours === theirs)
   where
     small = FolderOptions {keep = k, foldEvery = 1, joinAbove = 1024 * 1024}
     scripts = case net.bech32Prefix of

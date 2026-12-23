@@ -189,7 +189,10 @@ settledPlaces :: DatabaseReader n -> IO (Maybe (BlockHeight, BlockHash))
 settledPlaces r =
   unsettledMoves (readerFolder r) >>= \case
     Just (step, []) ->
-      either (throwIO . userError . ("The hash of the step of the files does not decode: " <>)) (return . Just . (step.height,)) (decode step.hash)
+      either
+        (throwIO . userError . ("The hash of the step of the files does not decode: " <>))
+        (return . Just . (step.height,))
+        (decode step.hash)
     _ -> return Nothing
 
 -- | The places that the folder recorded for a block, kept with one taken

@@ -457,7 +457,8 @@ pinArgs tip = \case
 -- that spends it.
 poolRead :: Connection -> FleetKeys -> Int -> Pin -> ByteString -> [ByteString] -> IO [ByteString]
 poolRead conn keys tsize p what args =
-  pinned p $ \state -> splitAt 3 <$> run conn (evalScript readScript [] (what : keys.prefix : num tsize : state <> args))
+  pinned p $ \state ->
+    splitAt 3 <$> run conn (evalScript readScript [] (what : keys.prefix : num tsize : state <> args))
 
 -- | The ids of every transaction of the pool at the version of the state
 -- of a request, in the order of their bytes, given the size of an id and

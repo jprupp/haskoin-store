@@ -79,9 +79,9 @@ the code with optimisation, which is what users run.
 **Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless Podman for the specs that start a node or
 Valkey; without it, those tests fail, never skip.
 
-To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Web.Paging/" --times`.
-`--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each property once;
-the suite tries ten (the default, in `test/Main.hs`).
+To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Web.Paging/"
+--times`. `--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each
+property once; the suite tries ten (the default, in `test/Main.hs`).
 
 ## 2. The whole suite on the development build
 
@@ -241,7 +241,8 @@ the store and the image built; the others are quick without them:
   machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 
 The suite's `Haskoin.Store.QuadletSpec` checks the same files against the networks table (ports, names, image,
-updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready once it has accepted its database, before it builds one.
+updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready once it has accepted its database,
+before it builds one.
 
 **Needs:** Nix with flakes on.
 
@@ -340,11 +341,11 @@ its own. None builds the store, and none belongs to the deep suite:
   `nix/quadlet.nix` writes), `packages-quadlet-dryrun` (Quadlet reads the packaged units), `packaging-refresh` and
   `packaging-shellcheck` (the package scripts, against stubs), `install-pod-stubs`, `install-pod-targets` and
   `install-pod-shellcheck` (the install script), and `coreos-butane` (the Butane examples).
-- `packaging/check`, long, so run it as a job (`job run packaging-check -- packaging/check`, `job` of jprupp/tools): it builds the
-  packages in containers with a stand-in image and tests `packages-build`, `packages-repo`, `packages-publish`,
-  `packages-hooks` and, for each of the seven targets, `packages-install` (the repository added as the recipe says,
-  install, upgrade, removal, purge). Throwaway keys only. At a release, the hook before the tag runs all of these
-  but `packages-install`, which is for the freeze.
+- `packaging/check`, long, so run it as a job (`job run packaging-check -- packaging/check`, `job` of jprupp/tools):
+  it builds the packages in containers with a stand-in image and tests `packages-build`, `packages-repo`,
+  `packages-publish`, `packages-hooks` and, for each of the seven targets, `packages-install` (the repository added as
+  the recipe says, install, upgrade, removal, purge). Throwaway keys only. At a release, the hook before the tag runs
+  all of these but `packages-install`, which is for the freeze.
 
 ### What is not covered
 

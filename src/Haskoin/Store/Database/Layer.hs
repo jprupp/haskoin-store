@@ -97,7 +97,12 @@ keepingLayer logger dir folder action = do
       tryAny work >>= \case
         Left e ->
           logAt LevelWarn logger . T.unwords $
-            ["Could not", verb, T.pack file <> ",", "so the newest blocks are imported again at a start:", T.pack (show e)]
+            [ "Could not",
+              verb,
+              T.pack file <> ",",
+              "so the newest blocks are imported again at a start:",
+              T.pack (show e)
+            ]
         Right count ->
           unless (count == 0) . logAt LevelInfo logger $
             T.unwords [past, T.pack (show count), "blocks that only the memory of the store has"]

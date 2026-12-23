@@ -152,9 +152,11 @@ spec = do
   -- the files of the two nodes differ: Bitcoin Core's are masked with a
   -- key, and only Bitcoin Cash Node's undo records hold tokens
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
-    describe ("A store that shares the folder of a running node, on " <> name kind) $
-      it "follows blocks and a reorganisation, serves spent outputs of its undo files, and starts again on its own files" $
-        inPlace kind
+    describe ("A store that shares the folder of a running node, on " <> name kind)
+      $ it
+        "follows blocks and a reorganisation, serves spent outputs of its undo files, and starts again \
+        \on its own files"
+      $ inPlace kind
   -- what a node writes after a crash, and what the store does with it, is
   -- the same on both
   describe "A store that shares the files of a node killed with SIGKILL, on Bitcoin Core" $
@@ -225,7 +227,11 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
     let paths =
           ["/block/height/" <> show h | h <- [0 .. top]]
             <> ["/transaction/" <> T.unpack t | t <- txids]
-            <> ["/address/" <> T.unpack a <> what | a <- [to, miner], what <- ["/balance", "/transactions?limit=200", "/unspent?limit=200"]]
+            <> [ "/address/" <> T.unpack a <> what
+               | a <- [to, miner],
+                 what <-
+                   ["/balance", "/transactions?limit=200", "/unspent?limit=200"]
+               ]
     first <- mapM (answer server) paths
     [path | (path, (status, _)) <- zip paths first, status /= 200] `shouldBe` []
     waitChecked cfg store
@@ -271,7 +277,8 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
     -- the blocks taken back are kept for the life of the process only:
     -- those of a height are compared without them
     answer server path =
-      fmap (\case Array v -> toJSON (filter ((/= Just (Bool False)) . field "mainchain") (toList v)); other -> other) <$> getJSON server path
+      fmap (\case Array v -> toJSON (filter ((/= Just (Bool False)) . field "mainchain") (toList v)); other -> other)
+        <$> getJSON server path
     rebuildOf :: SomeException -> Maybe RebuildNeeded
     rebuildOf e
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner
@@ -453,7 +460,8 @@ killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
     left <- forM lostBlocks $ \(h, _) -> getJSON server ("/block/" <> T.unpack h <> "?notx=true")
     left `shouldSatisfy` all (\(code, b) -> code == 404 || field "mainchain" b == Just (Bool False))
     (balanceStatus, balance) <- getJSON server ("/address/" <> T.unpack gone <> "/balance")
-    (balanceStatus, field "confirmed" balance, field "received" balance) `shouldBe` (200, Just (Number 0), Just (Number 0))
+    (balanceStatus, field "confirmed" balance, field "received" balance)
+      `shouldBe` (200, Just (Number 0), Just (Number 0))
     (status, best) <- getJSON server "/block/best?notx=true"
     (status, textField "hash" best) `shouldBe` (200, Just (blockHashToHex newTop))
     -- the new blocks become durable at the node's next flush, given

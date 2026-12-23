@@ -370,7 +370,13 @@ addTx :: forall n. (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> E
 addTx inp e t =
   Effects
     { balances = foldl' (\m (a, v) -> M.insertWith (flip addBalVal) a v m) e.balances balanceChanges,
-      rows = foldl' (\m (a, en) -> M.insertWith (M.unionWith plusEntry) (a, spanOf inp.spanBits en.number) (M.singleton en.number en) m) e.rows entries,
+      rows =
+        foldl'
+          ( \m (a, en) ->
+              M.insertWith (M.unionWith plusEntry) (a, spanOf inp.spanBits en.number) (M.singleton en.number en) m
+          )
+          e.rows
+          entries,
       made = foldl' (\m (k, v) -> M.insert k v m) e.made coinsMade,
       taken = foldl' (flip S.insert) e.taken coinsTaken,
       tokBals = foldl' (\m (k, v) -> M.insertWith (flip addTokBalVal) k v m) e.tokBals tokenChanges,
@@ -404,11 +410,22 @@ addTx inp e t =
     coinsTaken = [(a, s.number, o.index) | (o, s, _, Just a) <- ins]
     spentTokens = [(a, tk, o, s) | (o, s, out, a) <- ins, Just tk <- [tokensOf out.script]]
     madeTokens = [(a, tk, i, o) | ((i, o, a), Just tk) <- zip outs p.tokens]
-    categories = S.toList (S.fromList ([tk.category | (_, tk, _, _) <- spentTokens] <> [tk.category | (_, tk, _, _) <- madeTokens]))
-    holders = S.toList (S.fromList ([(a, tk.category) | (Just a, tk, _, _) <- spentTokens] <> [(a, tk.category) | (Just a, tk, _, _) <- madeTokens]))
+    categories =
+      S.toList
+        (S.fromList ([tk.category | (_, tk, _, _) <- spentTokens] <> [tk.category | (_, tk, _, _) <- madeTokens]))
+    holders =
+      S.toList
+        ( S.fromList
+            ( [(a, tk.category) | (Just a, tk, _, _) <- spentTokens]
+                <> [(a, tk.category) | (Just a, tk, _, _) <- madeTokens]
+            )
+        )
     tokenChanges =
       [((a, c), TokBalVal 0 0 0 1 0) | (a, c) <- holders]
-        <> [((a, tk.category), addTokBalVal (tokensIn tk) (TokBalVal 0 0 0 0 tk.amount.get)) | (Just a, tk, _, _) <- madeTokens]
+        <> [ ((a, tk.category), addTokBalVal (tokensIn tk) (TokBalVal 0 0 0 0 tk.amount.get))
+           | (Just a, tk, _, _) <-
+               madeTokens
+           ]
         <> [((a, tk.category), tokensOut tk) | (Just a, tk, _, _) <- spentTokens]
     catOutsMade = [((tk.category, n, i), OutVal o.value.get o.script) | (_, tk, i, o) <- madeTokens]
     catOutsTaken = [(tk.category, s.number, o.index) | (_, tk, o, s) <- spentTokens]

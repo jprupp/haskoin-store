@@ -288,18 +288,36 @@ answers net g r = do
       line key value = key <> ": " <> value
   best <- line "best block" . named <$> r.bestBlock
   atHeights <- mapM (\h -> line ("blocks at height " <> T.pack (show h)) . named <$> r.blocksAt h) [0 .. top + 1]
-  heads <- mapM (\(l, h, _) -> line ("head of " <> T.pack l) . named . fmap headOf <$> r.blockHead (headerHash h)) blocks
+  heads <-
+    mapM (\(l, h, _) -> line ("head of " <> T.pack l) . named . fmap headOf <$> r.blockHead (headerHash h)) blocks
   datas <- mapM (\(l, h, _) -> line ("block " <> T.pack l) . named . fmap dataOf <$> r.blockData (headerHash h)) blocks
   unknownHead <- line "head of an unknown block" . named . fmap headOf <$> r.blockHead unknownBlock
   refs <- mapM (\(l, t) -> line ("place of " <> T.pack l) . named <$> r.txRef (txHash t)) txs
   unknownRef <- line "place of an unknown transaction" . named <$> r.txRef unknownTx
-  spenders <- mapM (\(l, p) -> line ("spender of " <> T.pack l <> ":" <> T.pack (show p.index)) . named <$> r.spender p) outpoints
-  unspents <- mapM (\(l, p) -> line ("unspent output " <> T.pack l <> ":" <> T.pack (show p.index)) . named <$> r.unspent p) outpoints
+  spenders <-
+    mapM
+      (\(l, p) -> line ("spender of " <> T.pack l <> ":" <> T.pack (show p.index)) . named <$> r.spender p)
+      outpoints
+  unspents <-
+    mapM
+      (\(l, p) -> line ("unspent output " <> T.pack l <> ":" <> T.pack (show p.index)) . named <$> r.unspent p)
+      outpoints
   perAddress <- concat <$> mapM (addressLines needles) (zip addrs (map snd addrLabels))
   perCategory <- concat <$> mapM (categoryLines needles) g.categories
   let names = [line (T.pack ("address " <> show i)) (T.pack (plain a)) | (a, i) <- zip addrs [1 :: Int ..]]
   return $
-    names <> [best] <> atHeights <> heads <> datas <> [unknownHead] <> refs <> [unknownRef] <> spenders <> unspents <> perAddress <> perCategory
+    names
+      <> [best]
+      <> atHeights
+      <> heads
+      <> datas
+      <> [unknownHead]
+      <> refs
+      <> [unknownRef]
+      <> spenders
+      <> unspents
+      <> perAddress
+      <> perCategory
   where
     headerOf (Block h _) = h
     txsOf (Block _ ts) = ts
@@ -342,4 +360,5 @@ answers net g r = do
 
 -- | The text of a value, with each needle in it replaced by its label.
 nameWith :: (Show a) => [(Text, Text)] -> a -> Text
-nameWith needles v = foldl (\acc (needle, label) -> T.replace needle ("<" <> label <> ">") acc) (T.pack (show v)) needles
+nameWith needles v =
+  foldl (\acc (needle, label) -> T.replace needle ("<" <> label <> ">") acc) (T.pack (show v)) needles

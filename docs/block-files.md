@@ -110,19 +110,20 @@ makes later are read too.
 
 ## The places
 
-The follower finds each new block in the node's files through its watch (`Haskoin.Store.Node.Watch`), reads
-and checks it there ([shared-files.md](shared-files.md), "Finding a block"), and imports it with the places the
-watch found (`importBlockAt` of `Haskoin.Store.Database.Logic`). The places of the block and of its undo record go into its step
-with everything else it writes. So the database never names the places of a block it does not have, and has the
-places of every block it imported.
+The follower finds each new block in the node's files through its watch (`Haskoin.Store.Node.Watch`), reads and checks
+it there ([shared-files.md](shared-files.md), "Finding a block"), and imports it with the places the watch found
+(`importBlockAt` of `Haskoin.Store.Database.Logic`). The places of the block and of its undo record go into its step
+with everything else it writes. So the database never names the places of a block it does not have, and has the places
+of every block it imported.
 
 The genesis block has no undo record, as in the nodes. A block taken back in a reorganisation leaves the database
 with its step, and its records stay in the node's files. A block imported again gets its places again, as the node
 has them.
 
-The manifest records the node's folder in the tag `block-mode` (`settleBlockMode`). A start that would read another folder is refused
-and nothing changes (`ModeChanged`), since every place belongs to the first folder. Name the recorded folder
-with `--node-blocks` if it is still the node's. A folder that moved or was made again needs a new bootstrap.
+The manifest records the node's folder in the tag `block-mode` (`settleBlockMode`). A start that would read another
+folder is refused and nothing changes (`ModeChanged`), since every place belongs to the first folder. Name the
+recorded folder with `--node-blocks` if it is still the node's. A folder that moved or was made again needs a new
+bootstrap.
 
 ## Reading
 

@@ -169,9 +169,9 @@ and the error of the system. So does a folder of Bitcoin without `xor.dat`
 or with a key of the wrong size ([block-files.md](block-files.md), "Opening
 the folder").
 
-The first start records the folder in the manifest of the database (the tag `block-mode`): the node's blocks folder and block index,
-as absolute paths. A start that would read another folder is refused with exit code 1 (`ModeChanged`) and
-nothing changes, since every place in the database belongs to the first folder. Name the recorded folder with
+The first start records the folder in the manifest of the database (the tag `block-mode`): the node's blocks folder
+and block index, as absolute paths. A start that would read another folder is refused with exit code 1 (`ModeChanged`)
+and nothing changes, since every place in the database belongs to the first folder. Name the recorded folder with
 `--node-blocks` if it is still the node's; to read another, build a new database.
 
 ## Finding a block

@@ -126,12 +126,12 @@ the node is behind. It takes back one block at a time, reading no file of the no
 each. Reorganisations are rare, so the import of a block on the tip, the path that must be fast, pays nothing
 for them.
 
-Each block is checked before it is imported: its bytes must hash to the block asked for, it must have the
-transactions of its Merkle root, and it must build on the tip. A block that does not build on the tip means the
-node moved: the store asks again. The store records the places of the block and its undo record when it imports the block and copies nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store
-updates its watch of the node's files before each walk, and checks the places of its chain after the node
-restarted, and at its first walk unless it did so before in the same run of the node
-([shared-files.md](shared-files.md)).
+Each block is checked before it is imported: its bytes must hash to the block asked for, it must have the transactions
+of its Merkle root, and it must build on the tip. A block that does not build on the tip means the node moved: the
+store asks again. The store records the places of the block and its undo record when it imports the block and copies
+nothing ([block-files.md](block-files.md)). No rule of the chain is checked. The store updates its watch of the node's
+files before each walk, and checks the places of its chain after the node restarted, and at its first walk unless it
+did so before in the same run of the node ([shared-files.md](shared-files.md)).
 
 A read that gives wrong bytes, or that the node's files cannot give, ends the walk at once with that problem.
 A read of a block that the node forgot since it named it gives nothing, and the walk asks again.
@@ -239,9 +239,10 @@ lasts meanwhile, and `/health` says why.
 | An import cannot use the undo record of its block (`UndoNotRead`), as when the node removed the file since the block was found | `Walked` | A change of the node's files, the node's next best block, or a new session of the link |
 | An import or a revert fails for another reason (`ImportFailed`), as when the store lacks a coin that a block spends | `Lasting` | Nothing: only a new bootstrap mends the coins |
 
-A stop of kind `Walked` is cleared by the walk that follows the node again. Only the first row comes from a
-crash of the node: the others are faults of the node, of its files or of the store's own coins. A walk that fails for another reason (a call the node did not answer, a node going down) is no stop: the
-follower logs a warning and walks again at the next event.
+A stop of kind `Walked` is cleared by the walk that follows the node again. Only the first row comes from a crash of
+the node: the others are faults of the node, of its files or of the store's own coins. A walk that fails for another
+reason (a call the node did not answer, a node going down) is no stop: the follower logs a warning and walks again at
+the next event.
 
 ### A reorganisation too deep
 

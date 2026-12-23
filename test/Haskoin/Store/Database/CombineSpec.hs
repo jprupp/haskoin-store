@@ -63,29 +63,42 @@ spec = describe "the records of the sediment folder" $ do
     prop "tx records, txids, tx numbers and spenders" $
       forAll ((,,,) <$> genTxRecord <*> arbitraryTxHash <*> arbitrary <*> (Spender <$> arbitrary <*> arbitrary)) $
         \(r, h, n, s) ->
-          (decodeTxRecord (encodeTxRecord r), decodeTxId (encodeTxId h), decodeTxNumber (encodeTxNumber n), decodeSpender (encodeSpender s))
+          ( decodeTxRecord (encodeTxRecord r),
+            decodeTxId (encodeTxId h),
+            decodeTxNumber (encodeTxNumber n),
+            decodeSpender (encodeSpender s)
+          )
             === (Right r, Right h, Right n, Right s)
-    prop "keys of the runs" $
-      forAll ((,,,,) <$> genAddressKey <*> arbitraryTxHash <*> arbitrary <*> arbitrary <*> genHolderAddress) $ \(a, c, n, i, h) ->
+    prop "keys of the runs"
+      $ forAll
+        ((,,,,) <$> genAddressKey <*> arbitraryTxHash <*> arbitrary <*> arbitrary <*> genHolderAddress)
+      $ \(a, c, n, i, h) ->
         conjoin
           [ decodeAddressesKey (balanceKey a) === Right (BalanceOf a),
             decodeAddressesKey (rowKey a (min n (maxBound - 1))) === Right (RowOf a (min n (maxBound - 1))),
             decodeCoinKey (coinKey a n i) === Right (a, n, i),
-            conjoin [decodeTokensKey (tokensKey k) === Right k | k <- [TokBalOf a c, HolderOf c h, CatTxOf c n, CatOutOf c n i]],
+            conjoin
+              [ decodeTokensKey (tokensKey k) === Right k
+              | k <-
+                  [TokBalOf a c, HolderOf c h, CatTxOf c n, CatOutOf c n i]
+              ],
             map (BS.length . tokensKey) [TokBalOf a c, HolderOf c h, CatTxOf c n, CatOutOf c n i] === replicate 4 66
           ]
     prop "the keys of the holders of a category sort as the bytes of their addresses" $
       forAll ((,,) <$> arbitraryTxHash <*> genHolderAddress <*> genHolderAddress) $ \(c, a, b) ->
         compare (tokensKey (HolderOf c a)) (tokensKey (HolderOf c b)) === compare a b
-    prop "values of the runs" $
-      forAll ((,,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number <*> arbitraryTxHash) $ \(b, t, address, amount, txid) ->
+    prop "values of the runs"
+      $ forAll
+        ((,,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number <*> arbitraryTxHash)
+      $ \(b, t, address, amount, txid) ->
         conjoin
           [ decodeBalance (encodeBalance b) === Right b,
             decodeTokBal (encodeTokBal t) === Right t,
             decodeOutVal (encodeOutVal (OutVal amount "\x6a\x01")) === Right (OutVal amount "\x6a\x01"),
             decodeCoin address (encodeCoin address txid amount "\x6a") === Right (txid, amount, "\x6a"),
             case addressToScriptBS address of
-              Just script -> decodeCoin address (encodeCoin address txid amount script) === Right (txid, amount, script)
+              Just script ->
+                decodeCoin address (encodeCoin address txid amount script) === Right (txid, amount, script)
               Nothing -> property True
           ]
     it "refuses records of another size and a balance with bytes after it" $ do
@@ -95,7 +108,8 @@ spec = describe "the records of the sediment folder" $ do
       decodeBalance (hex "000000") `shouldBe` Left "a number cut short"
       decodeTokBal (BS.replicate 39 0) `shouldBe` Left "a token balance of 39 bytes"
       decodeAddressesKey (BS.replicate 15 0) `shouldBe` Left "a key of addresses of 15 bytes"
-      decodeOutVal (encodeOutVal (OutVal 1 "\x6a") <> "\0") `shouldBe` Left "an unspent output of a category with bytes after it"
+      decodeOutVal (encodeOutVal (OutVal 1 "\x6a") <> "\0")
+        `shouldBe` Left "an unspent output of a category with bytes after it"
     it "refuses a key of tokens whose end is not zeros, or a holder of an unknown kind of address" $ do
       let changeLast k = BS.init k <> BS.singleton 1
       mapM_
@@ -165,7 +179,10 @@ spec = describe "the records of the sediment folder" $ do
       combineTokens holder (encodeTokBal (TokBalVal 1 0 1 1 1)) (encodeTokBal (TokBalVal 2 0 0 1 2))
         `shouldBe` encodeTokBal (TokBalVal 3 0 1 2 3)
     it "keeps token balances and holders of zeros" $
-      combineTokens tokBal (encodeTokBal (TokBalVal 1 0 1 1 0)) (encodeTokBal (TokBalVal (negate 1) 0 (negate 1) (negate 1) 0))
+      combineTokens
+        tokBal
+        (encodeTokBal (TokBalVal 1 0 1 1 0))
+        (encodeTokBal (TokBalVal (negate 1) 0 (negate 1) (negate 1) 0))
         `shouldBe` BS.replicate 40 0
     it "takes the newer transaction or output of a category, and an empty one deletes" $ do
       combineTokens catTx catTxMarker "" `shouldBe` ""
@@ -187,7 +204,13 @@ spec = describe "the records of the sediment folder" $ do
 
 -- | A combine is associative where older, middle and newer records give
 -- the same, whichever two combine first.
-associative :: (ByteString -> ByteString -> ByteString -> ByteString) -> ByteString -> ByteString -> ByteString -> ByteString -> Property
+associative ::
+  (ByteString -> ByteString -> ByteString -> ByteString) ->
+  ByteString ->
+  ByteString ->
+  ByteString ->
+  ByteString ->
+  Property
 associative f key a b c = f key (f key a b) c === f key a (f key b c)
 
 -------------------------------------------------------------------------------
@@ -197,8 +220,14 @@ associative f key a b c = f key (f key a b) c === f key a (f key b c)
 goldens :: [(String, ByteString, [Text])]
 goldens =
   [ ("a block record", encodeBlockRecord block0, blockHex <> ["000000000000000000000000"]),
-    ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["0000006400000028", "01", "000000"]),
-    ("a tx record", encodeTxRecord (TxRecord category 1 0x0203 0x04050607), [countHex, "00000001", "00000203", "04050607"]),
+    ( "a block record with an undo record",
+      encodeBlockRecord block0 {undo = Just (Place 0 100 40)},
+      blockHex <> ["0000006400000028", "01", "000000"]
+    ),
+    ( "a tx record",
+      encodeTxRecord (TxRecord category 1 0x0203 0x04050607),
+      [countHex, "00000001", "00000203", "04050607"]
+    ),
     ("a txid", encodeTxId category, [countHex]),
     ("a tx number", encodeTxNumber 0x01020304, ["01020304"]),
     ("a spender (stamp, then input; both big-endian)", encodeSpender (Spender 0x01020304 5), ["01020304", "00000005"]),
@@ -208,15 +237,30 @@ goldens =
     ("the key of a row", rowKey akey 5, [akeyHex, "fffffffa"]),
     ("the key of a coin", coinKey akey 7 2, [akeyHex, "fffffff802000000"]),
     ("the key of a token balance", tokensKey (TokBalOf akey category), ["13", akeyHex, countHex, zeros 21]),
-    ("the key of a holder of a pay to public key hash", tokensKey (HolderOf category (addressBytes p2pkh)), ["14", countHex, "00a79b7a52e65daf53d3a04d9120eb5cd6268bc674", zeros 12]),
-    ("the key of a holder of a pay to script hash of 32 bytes", tokensKey (HolderOf category (addressBytes sh32)), ["14", countHex, "05", encodeHex (encode (sha256 ("script" :: ByteString)))]),
+    ( "the key of a holder of a pay to public key hash",
+      tokensKey (HolderOf category (addressBytes p2pkh)),
+      ["14", countHex, "00a79b7a52e65daf53d3a04d9120eb5cd6268bc674", zeros 12]
+    ),
+    ( "the key of a holder of a pay to script hash of 32 bytes",
+      tokensKey (HolderOf category (addressBytes sh32)),
+      ["14", countHex, "05", encodeHex (encode (sha256 ("script" :: ByteString)))]
+    ),
     ("the key of a transaction of a category", tokensKey (CatTxOf category 7), ["15", countHex, "fffffff8", zeros 29]),
-    ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff8", "02000000", zeros 25]),
+    ( "the key of an output of a category",
+      tokensKey (CatOutOf category 7 2),
+      ["16", countHex, "fffffff8", "02000000", zeros 25]
+    ),
     ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
-    ("a row", rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0], ["2345030111700203e8", "2344500102030405"]),
+    ( "a row",
+      rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0],
+      ["2345030111700203e8", "2344500102030405"]
+    ),
     ("a coin of a standard script", encodeCoin p2pkh category 0x0102 p2pkhScript, ["0000000000000102", countHex]),
     ("a coin of another script", encodeCoin p2pkh category 0x0102 "\x6a", ["0000000000000102", countHex, "6a"]),
-    ("a token balance", encodeTokBal (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]),
+    ( "a token balance",
+      encodeTokBal (TokBalVal 1 2 3 4 5),
+      [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]
+    ),
     ("a transaction of a category", catTxMarker, ["01"]),
     ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
   ]
@@ -225,7 +269,8 @@ goldens =
 -- chain work, then the numbers, all most significant byte first.
 blockHex :: [Text]
 blockHex =
-  [ "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000",
+  [ "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd\
+    \7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000",
     countHex,
     "0000000000000000000000000000000000000000000000000000000000000002",
     "0000011d00000474" <> "00000001",
@@ -239,7 +284,11 @@ blockHex =
 block0 :: BlockRecord
 block0 =
   BlockRecord
-    { header = fromHex "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000" :: BlockHeader,
+    { header =
+        fromHex
+          "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd\
+          \7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000" ::
+          BlockHeader,
       hash = fromHex countHex,
       work = 2,
       size = 285,

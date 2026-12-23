@@ -118,7 +118,14 @@ data BlockArrays = BlockArrays
 -- has. Takes the number of the first output of each height, then the
 -- count of outputs. Throws t'FileError' for facts of a block that is not
 -- the chain's, or a block that has none.
-blockArrays :: (KnownNetwork n) => Network n -> BlockArrays -> V.Vector ChainBlock -> VS.Vector Word64 -> [FilePath] -> IO ()
+blockArrays ::
+  (KnownNetwork n) =>
+  Network n ->
+  BlockArrays ->
+  V.Vector ChainBlock ->
+  VS.Vector Word64 ->
+  [FilePath] ->
+  IO ()
 blockArrays net files chain firstOutputs factFiles = do
   seen <- newIORef (0 :: Int)
   withBinaryFile files.blocks ReadWriteMode $ \blocks ->
@@ -127,7 +134,11 @@ blockArrays net files chain firstOutputs factFiles = do
         forM_ factFiles $ \path -> do
           bytes <- B.readFile path
           forM_ (factsIn path bytes) $ \f -> do
-            b <- maybe (throwIO (FileError path "a block of the facts is not in the chain")) pure (chain V.!? fromIntegral f.height)
+            b <-
+              maybe
+                (throwIO (FileError path "a block of the facts is not in the chain"))
+                pure
+                (chain V.!? fromIntegral f.height)
             unless (b.block.hash == f.hash) $ throwIO (FileError path "a block of the facts is not that of its height")
             let h = fromIntegral f.height
                 first = firsts V.! h
@@ -136,8 +147,13 @@ blockArrays net files chain firstOutputs factFiles = do
               throwIO (FileError path "the facts of a block do not have its transactions")
             putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
             putAt txs (fromIntegral first * txRecordSize) . B.concat $
-              concat [[B.take 32 (B.drop (32 * i) f.txids), B.take txPlaceSize (B.drop (txPlaceSize * i) f.places)] | i <- [0 .. count - 1]]
-            numbers <- either (throwIO . FileError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
+              concat
+                [ [B.take 32 (B.drop (32 * i) f.txids), B.take txPlaceSize (B.drop (txPlaceSize * i) f.places)]
+                | i <-
+                    [0 .. count - 1]
+                ]
+            numbers <-
+              either (throwIO . FileError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
             B.hPut txids . B.concat $
               [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber number
               | (i, number) <- zip [0 ..] numbers
@@ -195,4 +211,7 @@ chainSubsidy net chain = blockSubsidy net switched
       | V.null chain = Nothing
       | otherwise =
           runIdentity $
-            fasterBlocksHeight net (\h -> pure (chain V.! fromIntegral h).block.header.timestamp) (fromIntegral (V.length chain - 1))
+            fasterBlocksHeight
+              net
+              (\h -> pure (chain V.! fromIntegral h).block.header.timestamp)
+              (fromIntegral (V.length chain - 1))

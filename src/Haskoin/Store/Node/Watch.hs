@@ -837,8 +837,10 @@ absorb watch blockWalks undoWalks = foldl' undoWalk (foldl' blockWalk watch bloc
           found = [(headerHash r.header, r.place) | r <- rs]
           others = IntMap.foldlWithKey' (\seen at hash -> forgetPlace hash n at seen) w.seen replaced
        in w
-            { seen = foldl' (\seen (hash, place) -> Map.insertWith Set.union hash (Set.singleton place) seen) others found,
-              seenEnds = IntMap.insert n (foldl' (\m (hash, place) -> IntMap.insert (end place) hash m) ends found) w.seenEnds,
+            { seen =
+                foldl' (\seen (hash, place) -> Map.insertWith Set.union hash (Set.singleton place) seen) others found,
+              seenEnds =
+                IntMap.insert n (foldl' (\m (hash, place) -> IntMap.insert (end place) hash m) ends found) w.seenEnds,
               walked = walkedTo (stopOf from 0 rs) upto n w.walked
             }
     undoWalk w (n, from, upto, rs) =
@@ -846,7 +848,8 @@ absorb watch blockWalks undoWalks = foldl' undoWalk (foldl' blockWalk watch bloc
           (replaced, _) = endingIn from upto held.byEnd
           found = [Held {place = r.place, txCount = r.txCount, checksum} | (r, checksum) <- rs]
        in w
-            { seenUndo = IntMap.insert n (foldl' heldInsert (foldl' heldDelete held (IntMap.keys replaced)) found) w.seenUndo,
+            { seenUndo =
+                IntMap.insert n (foldl' heldInsert (foldl' heldDelete held (IntMap.keys replaced)) found) w.seenUndo,
               undoWalked = walkedTo (stopOf from checksumSize (map fst rs)) upto n w.undoWalked
             }
     walkedTo stop upto n = if isNothing upto then IntMap.insert n stop else id
@@ -1197,7 +1200,14 @@ answerFor folder spends memo watch recorded hash = case blockPlace of
 -- Only the check of the store's chain gives the recorded undo record: a
 -- block taken in, even one taken back and taken again, is told by the
 -- coins that the store holds unspent ('Spends'), with their heights.
-copyOfRecorded :: WatchFolder n -> Memo n -> Watch -> Block n -> Int -> Maybe Place -> Attempt WatchFailure (Maybe Place)
+copyOfRecorded ::
+  WatchFolder n ->
+  Memo n ->
+  Watch ->
+  Block n ->
+  Int ->
+  Maybe Place ->
+  Attempt WatchFailure (Maybe Place)
 copyOfRecorded folder memo watch block number = \case
   Just recorded
     | recorded.file == number,

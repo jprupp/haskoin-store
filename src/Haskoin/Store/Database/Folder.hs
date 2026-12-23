@@ -367,7 +367,9 @@ heldFrom :: Folder -> Network n -> Int -> Maybe DataMetrics -> View -> IO (Held 
 heldFrom folder net spanBits metrics v = mask_ $ do
   let cv = chainViewOf folder v
   blocks <-
-    modifyMVar folder.latest (\before -> readBlocks cv before >>= either (throwIO . BrokenBlocks) (\b -> return (b, b)))
+    modifyMVar
+      folder.latest
+      (\before -> readBlocks cv before >>= either (throwIO . BrokenBlocks) (\b -> return (b, b)))
       `onException` S.release v
   let onMain :: LeftBlock -> Bool
       onMain l = Blocks.hashAt blocks l.head.height == Just l.hash

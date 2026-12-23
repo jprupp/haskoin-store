@@ -222,7 +222,13 @@ coinPartOf q known i =
       made =
         sortOn
           (Down . order)
-          [ Unspent {block = MemRef t.time, outpoint = OutPoint (poolId k) index, value = Satoshi 7, script, address = Just a}
+          [ Unspent
+              { block = MemRef t.time,
+                outpoint = OutPoint (poolId k) index,
+                value = Satoshi 7,
+                script,
+                address = Just a
+              }
           | (k, t) <- zip [0 ..] q.pool,
             (index, i') <- zip [0 ..] t.pays,
             i' == i
@@ -236,7 +242,8 @@ coinPartOf q known i =
     script = scripts !! i
 
 unspentOf :: PlainOutput n -> Unspent n
-unspentOf o = Unspent {block = o.made, outpoint = o.point, value = Satoshi o.value, script = o.script, address = o.address}
+unspentOf o =
+  Unspent {block = o.made, outpoint = o.point, value = Satoshi o.value, script = o.script, address = o.address}
 
 chainCoins :: Known -> Address 'BtcRegTest -> [PlainOutput 'BtcRegTest]
 chainCoins known a = Map.findWithDefault [] a known.coins

@@ -32,7 +32,14 @@ import Sediment (StepId (..))
 import Sediment qualified as S
 import Sediment.Handle (Opened (..), Sediment (..), View (..))
 import Sediment.Manifest (FileName, fileNameText)
-import Sediment.Manifest.Typed (ArrayEntry (..), IndexEntry (..), Manifest (..), RunEntry (..), SlotsEntry (..), Tier (..))
+import Sediment.Manifest.Typed
+  ( ArrayEntry (..),
+    IndexEntry (..),
+    Manifest (..),
+    RunEntry (..),
+    SlotsEntry (..),
+    Tier (..),
+  )
 import Sediment.Recent qualified as Recent
 import System.Directory (getFileSize)
 import System.FilePath ((</>))
@@ -96,6 +103,15 @@ folderStats folder = do
     tableFile name kind tier file records beside = do
       bytes <- sizeOf file
       directory <- traverse sizeOf beside
-      return DbFile {table = T.decodeLatin1 name, kind, recent = tier == Recent, file = T.pack (fileNameText file), bytes, records, directory}
+      return
+        DbFile
+          { table = T.decodeLatin1 name,
+            kind,
+            recent = tier == Recent,
+            file = T.pack (fileNameText file),
+            bytes,
+            records,
+            directory
+          }
     sizeOf :: FileName -> IO Word64
     sizeOf name = fromIntegral <$> getFileSize (folder.sediment.folder </> fileNameText name)

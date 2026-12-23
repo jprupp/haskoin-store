@@ -228,7 +228,11 @@ connectDB cfg files f = do
           (cfg.net.chain == BitcoinCash)
           cfg.gap
           database
-          FolderOptions {keep = fromIntegral cfg.keep, foldEvery = storeOptions.foldEvery, joinAbove = storeOptions.joinAbove}
+          FolderOptions
+            { keep = fromIntegral cfg.keep,
+              foldEvery = storeOptions.foldEvery,
+              joinAbove = storeOptions.joinAbove
+            }
           stats
           $ \db -> keepingLayer (withSource "Database" cfg.logger) database (readerFolder db) (run db)
   creatingDatabase cfg.folder opened $ \db0 -> do

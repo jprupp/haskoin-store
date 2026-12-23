@@ -235,7 +235,8 @@ spec = describe "the reader of a node's block files" $ do
           -- the file ends inside the checksum of the last record
           later <- B.readFile (path u2)
           B.writeFile (path u2) (B.take (u2.offset + u2.size + 31) later)
-          readUndoData reader u2 b2.header.prev `shouldReturn` Left (fileName UndoFile u2.file <> " is not there, or ends inside the record")
+          readUndoData reader u2 b2.header.prev
+            `shouldReturn` Left (fileName UndoFile u2.file <> " is not there, or ends inside the record")
           closeBlockReader reader
 
     onBitcoin $
@@ -249,7 +250,8 @@ spec = describe "the reader of a node's block files" $ do
           forM_ files $ \path -> renameFile path (path <> ".gone")
           readBlockBytes reader v.block `shouldReturn` Nothing
           readUndoBytes reader undoAt `shouldReturn` Nothing
-          readUndoData reader undoAt b.header.prev `shouldReturn` Left (fileName UndoFile undoAt.file <> " is not there, or ends inside the record")
+          readUndoData reader undoAt b.header.prev
+            `shouldReturn` Left (fileName UndoFile undoAt.file <> " is not there, or ends inside the record")
           withListedFile reader BlockFile v.block.file (.size) `shouldReturn` Nothing
           withNodeFile reader BlockFile v.block.file (.size) `shouldThrow` isDoesNotExistError
           forM_ files $ \path -> renameFile (path <> ".gone") path

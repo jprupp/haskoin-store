@@ -133,7 +133,8 @@ addressBucketBytes = 32 * 1024 * 1024
 -- of 68; the two buffers of its writer; and 8 MiB for the spare of the
 -- sort and the entries of one row.
 addressTaskBytes :: Int -> Int
-addressTaskBytes bucket = bucket + 2 * entrySize * (bucket `div` addressRecordSize) + 2 * writerBuffer + 8 * 1024 * 1024
+addressTaskBytes bucket =
+  bucket + 2 * entrySize * (bucket `div` addressRecordSize) + 2 * writerBuffer + 8 * 1024 * 1024
 
 -- | The most bytes that an address record gives the run @addresses@, with
 -- the sizes that a bucket keeps: a row of its own for the transaction
@@ -201,11 +202,19 @@ withFees path size use
   | otherwise = bracket open (`c_unmap_file` fromIntegral size) $ \bytes -> use $ \number ->
       if 8 * (fromIntegral number + 1) > size
         then outside path size number
-        else foldM (\n i -> (\byte -> n `shiftL` 8 .|. fromIntegral (byte :: Word8)) <$> peekByteOff bytes (8 * fromIntegral number + i)) (0 :: Word64) [7, 6 .. 0 :: Int]
+        else
+          foldM
+            ( \n i ->
+                (\byte -> n `shiftL` 8 .|. fromIntegral (byte :: Word8))
+                  <$> peekByteOff bytes (8 * fromIntegral number + i)
+            )
+            (0 :: Word64)
+            [7, 6 .. 0 :: Int]
   where
     open = withCString path $ \cpath -> do
       bytes <- c_map_file cpath (fromIntegral size)
-      when (bytes == nullPtr) . throwIO $ FileError path "the file of the fees cannot be mapped, or is not of the size that it was given"
+      when (bytes == nullPtr) . throwIO $
+        FileError path "the file of the fees cannot be mapped, or is not of the size that it was given"
       pure bytes
 
 outside :: FilePath -> Int -> Word32 -> IO a
@@ -327,7 +336,9 @@ addressRowsOf path keyed feeOf firsts bits records count put =
               fee <- if spent > 0 then feeOf number else pure 0
               let !entry = entryOf (fromIntegral number) paid spent fee
               case row of
-                newest : _ | spanOf bits newest.number /= spanOf bits entry.number -> writeRow row >> go (txs + 1) [entry] next
+                newest : _
+                  | spanOf bits newest.number /= spanOf bits entry.number ->
+                      writeRow row >> go (txs + 1) [entry] next
                 _ -> go (txs + 1) (entry : row) next
         writeRow = \case
           [] -> pure ()
@@ -358,7 +369,10 @@ expandAddress compact = case B.uncons compact of
     | t == 4 -> case B.unpack (B.take 2 rest) of
         [version, len]
           | len >= 2 && len <= 40 ->
-              Just (B.concat [B.pack [t, version], B.replicate 7 0, B.singleton len, B.take (fromIntegral len) (B.drop 2 rest)])
+              Just
+                ( B.concat
+                    [B.pack [t, version], B.replicate 7 0, B.singleton len, B.take (fromIntegral len) (B.drop 2 rest)]
+                )
         _ -> Nothing
   _ -> Nothing
 
@@ -374,11 +388,14 @@ beAt size from offset = go 0 0
   where
     go !n i
       | i >= size = pure n
-      | otherwise = peekByteOff from (offset + i) >>= \byte -> go (n `shiftL` 8 .|. fromIntegral (byte :: Word8)) (i + 1)
+      | otherwise =
+          peekByteOff from (offset + i) >>= \byte ->
+            go (n `shiftL` 8 .|. fromIntegral (byte :: Word8)) (i + 1)
 {-# INLINE beAt #-}
 
 pokeBe32 :: Ptr Word8 -> Int -> Word32 -> IO ()
-pokeBe32 to offset n = forM_ [0 .. 3] $ \i -> pokeByteOff to (offset + i) (fromIntegral (n `shiftR` (24 - 8 * i)) :: Word8)
+pokeBe32 to offset n = forM_ [0 .. 3] $ \i ->
+  pokeByteOff to (offset + i) (fromIntegral (n `shiftR` (24 - 8 * i)) :: Word8)
 
 -- | Compares bytes: 0 when they are the same. The one of the C library.
 foreign import ccall unsafe "string.h memcmp"

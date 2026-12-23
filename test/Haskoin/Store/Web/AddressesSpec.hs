@@ -92,7 +92,8 @@ pagesOf :: [Int] -> (PagesOf RefPage, [TxRef])
 pagesOf sizes = case zipWith page [0 ..] sizes of
   [] -> error "no first page"
   [first] -> (Pages first [], refPageList first)
-  first : more -> (Pages first (map (return . Just) more <> [return Nothing, return Nothing]), concatMap refPageList (first : more))
+  first : more ->
+    (Pages first (map (return . Just) more <> [return Nothing, return Nothing]), concatMap refPageList (first : more))
   where
     page k size =
       RefPage
@@ -109,6 +110,7 @@ bodyOf item stream = go ((jsonList item).send stream).body
       Prepared body -> body >>= go
       InPieces p -> do
         pieces <- filter (not . BL.null) <$> untilNothing p.actions
-        return (BB.toLazyByteString (p.before <> mconcat (intersperse p.between (map BB.lazyByteString pieces)) <> p.after))
+        return
+          (BB.toLazyByteString (p.before <> mconcat (intersperse p.between (map BB.lazyByteString pieces)) <> p.after))
     untilNothing [] = return []
     untilNothing (a : as) = a >>= maybe (return []) (\b -> (b :) <$> untilNothing as)

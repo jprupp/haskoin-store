@@ -35,7 +35,8 @@ spec = describe "The blocks in memory" $ do
             blocks = more others (Blocks.truncate kept (Blocks.indexed (added [0 .. fromIntegral n - 1])))
         forM_ [blocks, Blocks.indexed blocks] $ \these -> do
           checks these (take left [0 ..] <> others)
-          [Blocks.heightOf these (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]] `shouldSatisfy` all (== Nothing)
+          [Blocks.heightOf these (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]]
+            `shouldSatisfy` all (== Nothing)
   it "find thousands of blocks by hash, in the table or added since" $ do
     let blocks = more [5000 .. 5100] (Blocks.indexed (added [0 .. 4999]))
     checks blocks [0 .. 5100]
@@ -44,29 +45,37 @@ spec = describe "The blocks in memory" $ do
     property . withMaxSuccess 10 . forAll (counts 2500) $ \ks ->
       forM_ [id, Blocks.indexed] $ \tables ->
         findsNumbers (tables (moreOf ks Blocks.noBlocks)) ks
-  it "find it by their marks when many blocks have one transaction and the rest thousands, and in blocks added since" $ do
-    let small = replicate 1500 1
-        large = take 1000 (cycle [4095, 4096, 4097, 1, 2048])
-        since = replicate 200 1 <> [9000, 1]
-    forM_ [small, large, small <> large, large <> small, [1], [7]] $ \ks -> do
-      let blocks = Blocks.indexed (moreOf ks Blocks.noBlocks)
-      findsNumbers blocks ks
-      findsNumbers (moreOf since blocks) (ks <> since)
-      findsNumbers (Blocks.indexed (moreOf (since <> since) blocks)) (ks <> since <> since)
+  it "find it by their marks when many blocks have one transaction and the rest thousands, and in blocks added since" $
+    do
+      let small = replicate 1500 1
+          large = take 1000 (cycle [4095, 4096, 4097, 1, 2048])
+          since = replicate 200 1 <> [9000, 1]
+      forM_ [small, large, small <> large, large <> small, [1], [7]] $ \ks -> do
+        let blocks = Blocks.indexed (moreOf ks Blocks.noBlocks)
+        findsNumbers blocks ks
+        findsNumbers (moreOf since blocks) (ks <> since)
+        findsNumbers (Blocks.indexed (moreOf (since <> since) blocks)) (ks <> since <> since)
   it "find it after blocks were forgotten on each side of the start of a chunk, and others taken there" $
     property . withMaxSuccess 5 $
       forAll ((,) <$> counts 2500 <*> counts 1100) $ \(ks, others) ->
         -- the marks are of the first blocks, of none, or of the first 2,000
         -- and not of the rest
-        forM_ [Blocks.indexed (moreOf ks Blocks.noBlocks), moreOf ks Blocks.noBlocks, moreOf (drop 2000 ks) (Blocks.indexed (moreOf (take 2000 ks) Blocks.noBlocks))] $ \blocks ->
-          forM_ (1 : 2 : [near + chunk | chunk <- [Blocks.chunkRows, 2 * Blocks.chunkRows], near <- [-1, 0, 1]]) $ \kept -> do
-            let left = Blocks.truncate kept blocks
-                taken = moreOf others left
-            findsNumbers left (take kept ks)
-            -- the numbers of the blocks forgotten are of no block
-            map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
-            findsNumbers taken (take kept ks <> others)
-            findsNumbers (Blocks.indexed taken) (take kept ks <> others)
+        forM_
+          [ Blocks.indexed (moreOf ks Blocks.noBlocks),
+            moreOf ks Blocks.noBlocks,
+            moreOf (drop 2000 ks) (Blocks.indexed (moreOf (take 2000 ks) Blocks.noBlocks))
+          ]
+          $ \blocks ->
+            forM_
+              (1 : 2 : [near + chunk | chunk <- [Blocks.chunkRows, 2 * Blocks.chunkRows], near <- [-1, 0, 1]])
+              $ \kept -> do
+                let left = Blocks.truncate kept blocks
+                    taken = moreOf others left
+                findsNumbers left (take kept ks)
+                -- the numbers of the blocks forgotten are of no block
+                map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
+                findsNumbers taken (take kept ks <> others)
+                findsNumbers (Blocks.indexed taken) (take kept ks <> others)
   it "give the places of numbers in any order, close together and far apart" $
     property . withMaxSuccess 10 . forAll (counts 700) $ \ks ->
       -- one number in so many, from all of them to a few in the whole chain
@@ -76,11 +85,13 @@ spec = describe "The blocks in memory" $ do
             newestFirst = [end - 1 - k | k <- [0, apart .. end - 1]]
         shuffled <- generate (shuffle (take 1000 newestFirst))
         forM_ [[], newestFirst, reverse newestFirst, shuffled] $ \numbers ->
-          VU.toList <$> Blocks.placesOf blocks (VU.fromList numbers) `shouldBe` maybe (Left 0) Right (mapM (placeIn blocks) numbers)
+          VU.toList <$> Blocks.placesOf blocks (VU.fromList numbers)
+            `shouldBe` maybe (Left 0) Right (mapM (placeIn blocks) numbers)
   it "give the first of some numbers that no block holds" $ do
     let blocks = moreOf [2, 1, 3] Blocks.noBlocks
     Blocks.placesOf blocks (VU.fromList [5, 0, 7, 6]) `shouldBe` Left 7
-    Blocks.placesOf blocks (VU.fromList [5, 3, 2, 1, 0]) `shouldBe` Right (VU.fromList [(2, 2), (2, 0), (1, 0), (0, 1), (0, 0)])
+    Blocks.placesOf blocks (VU.fromList [5, 3, 2, 1, 0])
+      `shouldBe` Right (VU.fromList [(2, 2), (2, 0), (1, 0), (0, 1), (0, 0)])
     Blocks.placesOf Blocks.noBlocks (VU.fromList [0]) `shouldBe` Left 0
   it "give of each block what its whole record has" $
     property . withMaxSuccess 10 $
@@ -137,7 +148,8 @@ checks blocks seeds = do
   map (fmap (.hash) . Blocks.rowAt blocks) heights `shouldBe` map (Just . hashOf) seeds
   map (Blocks.heightOf blocks . hashOf) seeds `shouldBe` map Just heights
   (Blocks.newest blocks >>= Blocks.heightOf blocks . (.hash)) `shouldBe` Just (fromIntegral n - 1)
-  map (Blocks.heightOfNumber blocks) (concat [[firstOf h, firstOf h + 2] | h <- heights]) `shouldBe` concat [[Just h, Just h] | h <- heights]
+  map (Blocks.heightOfNumber blocks) (concat [[firstOf h, firstOf h + 2] | h <- heights])
+    `shouldBe` concat [[Just h, Just h] | h <- heights]
   Blocks.heightOfNumber blocks (firstOf (fromIntegral n)) `shouldBe` Nothing
   let numbers = [Blocks.Numbers {height = h, first = firstOf h, end = firstOf (h + 1)} | h <- heights]
   map (Blocks.numbersAt blocks) heights `shouldBe` map Just numbers
@@ -154,9 +166,10 @@ findsNumbers blocks ks = do
       numbers = [Blocks.Numbers {height, first, end} | (height, first, end) <- zip3 [0 ..] (firsts ks) ends]
   Blocks.size blocks `shouldBe` length ks
   map (Blocks.numbersAt blocks) [0 .. fromIntegral (length ks) - 1] `shouldBe` map Just numbers
-  forM_ [(.first), \b -> (b.first + b.end) `div` 2, \b -> b.end - 1] $ \numberOf ->
+  forM_ [(.first), \b -> (b.first + b.end) `div` 2, \b -> b.end - 1] $ \numberOf -> do
     -- the first block that is not found as it should be
-    take 1 [(want, got) | want <- numbers, let { got = Blocks.blockOfNumber blocks (numberOf want) }, got /= Just want] `shouldBe` []
+    let found want = Blocks.blockOfNumber blocks (numberOf want)
+    take 1 [(want, found want) | want <- numbers, found want /= Just want] `shouldBe` []
   Blocks.blockOfNumber blocks (last (firsts ks)) `shouldBe` Nothing
 
 -- | The height and the position of a tx number, by a search for its block.
@@ -186,7 +199,8 @@ recordsFrom height = BS.concat . zipWith record [height ..]
 
 -- | Blocks with these numbers of transactions after others.
 moreOf :: [Word32] -> Blocks.Blocks -> Blocks.Blocks
-moreOf ks blocks = either error id (Blocks.append (BS.concat (zipWith3 of' [size ..] ks (scanl (+) next (map fromIntegral ks)))) blocks)
+moreOf ks blocks =
+  either error id (Blocks.append (BS.concat (zipWith3 of' [size ..] ks (scanl (+) next (map fromIntegral ks)))) blocks)
   where
     size = fromIntegral (Blocks.size blocks)
     next = maybe 0 (\b -> b.first + fromIntegral b.count) (Blocks.newest blocks)

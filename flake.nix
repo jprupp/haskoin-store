@@ -23,11 +23,11 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/8559ae1a5d442c5e76c4b231c287177506321179";
+      url = "github:jprupp/haskoin-core/1407a58cd317c52bef25ad8ac4071c9b725a32ba";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/d9f899b3c50b268bf84dae004abd52d242e1a2c9";
+      url = "github:jprupp/haskoin-client/e1de89fd3e31399acbbba5dbbf96f28522e072fc";
       flake = false;
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
@@ -38,15 +38,15 @@
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
     # checksums until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/a274ac7efc396e9356008b61f3f8a86e75631e95";
+      url = "github:jprupp/sediment/2d60b32ff250c8a5f82643e734c8f62092548d5f";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/15ecb083118b9790886889243e4362f61a59fd8d";
+      url = "github:jprupp/warpy/037a8d709e2d33552dbf2177eae59708a44bea0a";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/574a09268920be74f09968eeb66138a6b1cae2c1";
+      url = "github:jprupp/warpy-server/60e84487a7195bacef6faa1742594209a17af3b4";
       flake = false;
     };
     nqe = {

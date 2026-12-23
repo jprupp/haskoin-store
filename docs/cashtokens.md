@@ -13,8 +13,8 @@ does. The cost: each token balance is written twice, and every store of a fleet 
 
 ## Words used here
 
-The shared words (store, fleet, the chain, the pool) are in [README.md](README.md). How a block writes a change without reading the
-record ("combine") is in [block-import.md](block-import.md).
+The shared words (store, fleet, the chain, the pool) are in [README.md](README.md). How a block writes a change
+without reading the record ("combine") is in [block-import.md](block-import.md).
 
 | Word | What it means here |
 | --- | --- |

@@ -204,7 +204,16 @@ import Haskoin.Store.Node.Rpc
   )
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (isRegtest, nodeSynced)
-import System.Directory (doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeFile, removePathForcibly, renameDirectory, renamePath)
+import System.Directory
+  ( doesDirectoryExist,
+    doesFileExist,
+    doesPathExist,
+    listDirectory,
+    removeFile,
+    removePathForcibly,
+    renameDirectory,
+    renamePath,
+  )
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
@@ -245,7 +254,8 @@ data PrepareStep
     NeedsIndex
   deriving (Eq, Show)
 
--- | The decision, from the network, the state of the database, what the node last said of its chain and of its index. Pure:
+-- | The decision, from the network, the state of the database, what the node last said of its
+-- chain and of its index. Pure:
 -- see the head of the module.
 prepareStep :: Network n -> DatabaseState -> NodeState -> IndexState -> PrepareStep
 prepareStep net database node index = case database of

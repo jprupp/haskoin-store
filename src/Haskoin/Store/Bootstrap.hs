@@ -389,7 +389,14 @@ leftForGood chain = minimum [c.block.place.file | c :: ChainBlock <- toList (V.d
 -- buckets of the addresses. The spenders of the outputs of the blocks of
 -- a file are one range of the file of spenders, read from start to end.
 -- Gives the paths of the buckets.
-spreadAddresses :: Build n -> Int -> Int -> V.Vector ChainBlock -> VS.Vector Word64 -> VS.Vector Word64 -> IO [FilePath]
+spreadAddresses ::
+  Build n ->
+  Int ->
+  Int ->
+  V.Vector ChainBlock ->
+  VS.Vector Word64 ->
+  VS.Vector Word64 ->
+  IO [FilePath]
 spreadAddresses b atOnce count chain firstOutputs firstTxs = do
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
@@ -543,11 +550,26 @@ folderWith f b node = do
       bits <- B.readFile (unspentFile folders)
       let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
           tasks = extractAtOnce cores memory (B.length bits)
-      (,) buckets <$> extractCoins tasks (tasks + (tasks + 3) `div` 4) node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
+      (,) buckets
+        <$> extractCoins
+          tasks
+          (tasks + (tasks + 3) `div` 4)
+          node
+          blocks
+          (txsFile folders)
+          bits
+          b.buildDir
+          buckets
+          (\_ _ -> pure ())
     b.tell "writing the coins"
     -- a record of the run is larger than that of its coin by 12 bytes, or
     -- smaller when it leaves the script out
-    coinRecords <- newKeyBuckets tables "coin-records" coinsKeySize (keyBucketsFor limit (fromIntegral found.written + 12 * found.coins))
+    coinRecords <-
+      newKeyBuckets
+        tables
+        "coin-records"
+        coinsKeySize
+        (keyBucketsFor limit (fromIntegral found.written + 12 * found.coins))
     let coinTasks = max 1 (min cores (memory `div` 2 `div` coinTaskBytes))
     coins <- coinRecordsOf coinTasks b.net keyed firstTxs b.buildDir buckets coinRecords
     unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins

@@ -1076,7 +1076,8 @@ answersTest bed = do
       T.lines . T.decodeUtf8Lenient <$> B.readFile headsFile `shouldReturn` heads
       stored <- readStored
       failures <- concat <$> mapM (compareOne stored) numbered
-      files <- sort . map (takeWhile (/= '.')) . filter (`notElem` ["index.txt", "heads.txt"]) <$> listDirectory answersDir
+      files <-
+        sort . map (takeWhile (/= '.')) . filter (`notElem` ["index.txt", "heads.txt"]) <$> listDirectory answersDir
       let wanted = sort (map (T.unpack . number . fst) numbered)
           extra =
             ["a stored answer that no request makes: " <> T.pack f | f <- files \\ wanted]
@@ -1256,7 +1257,8 @@ largeTest bed = do
   coin <- takeCoin w "bank"
   others <- forM [0 .. 7] $ \i -> mkTx w ["bank"] [(L i, 10000)]
   let spending point outs = Tx 1 [TxIn point "" (Sequence maxBound)] outs [] (LockTime 0)
-      pays = spending coin.point [TxOut (Satoshi 3000) (B.replicate 10000 0x51), TxOut (Satoshi 0) (B.replicate 40000 0x51)]
+      pays =
+        spending coin.point [TxOut (Satoshi 3000) (B.replicate 10000 0x51), TxOut (Satoshi 0) (B.replicate 40000 0x51)]
       spends = spending (OutPoint (txHash pays) 0) [TxOut (Satoshi 2000) script]
       txs = pays : spends : others
       ids = map (txHashToHex . txHash) txs
@@ -1311,7 +1313,9 @@ hugeTest bed = do
       spend point outs = Tx 1 [TxIn point "" (Sequence maxBound)] outs [] (LockTime 0)
       parts = spend coin.point (replicate (most + 1) (TxOut (Satoshi 3000) script))
       payment i =
-        spend (OutPoint (txHash parts) (fromIntegral i)) (TxOut (Satoshi 1000) one : [TxOut (Satoshi 1000) two | i < most])
+        spend
+          (OutPoint (txHash parts) (fromIntegral i))
+          (TxOut (Satoshi 1000) one : [TxOut (Satoshi 1000) two | i < most])
   mineAt w (stamp 1 3600) (parts : map payment [0 .. most])
   names <- mapM (fmap addrToText . addressOf bed) [L 1, L 2]
   let paths =

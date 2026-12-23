@@ -34,7 +34,8 @@ spec = describe "the spread of the fundings" $ do
     let chain = [[1], [2], [1]]
         fundings = [Funding {output = 0, route = 7, address = B.replicate 44 3, amount = 9}]
         refused why (FileError _ given) = given == why
-    spread chain (1, [Nothing]) 1 fundings `shouldThrow` refused "a funding is outside the part of the join that was given"
+    spread chain (1, [Nothing]) 1 fundings
+      `shouldThrow` refused "a funding is outside the part of the join that was given"
     spread chain (0, [Just (3, 0)]) 1 fundings `shouldThrow` refused "a spender is past the transactions of the chain"
 
 -- | A chain: for each height, the count of outputs of each of its

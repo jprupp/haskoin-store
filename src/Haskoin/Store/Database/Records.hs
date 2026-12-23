@@ -446,7 +446,8 @@ word64At (BI.BS memory _) offset = case targetByteOrder of
 -- | A number of a place in 4 bytes, or an error.
 word32 :: String -> Int -> Word32
 word32 what n
-  | n < 0 || n > fromIntegral (maxBound :: Word32) = error ("block record: " <> what <> " " <> show n <> " outside 4 bytes")
+  | n < 0 || n > fromIntegral (maxBound :: Word32) =
+      error ("block record: " <> what <> " " <> show n <> " outside 4 bytes")
   | otherwise = fromIntegral n
 
 -- | The head of a block of the main chain at a height: its slot is its
@@ -1138,7 +1139,8 @@ countEntries bytes = go 0 0
 -- significant first: forty bytes.
 --
 -- The import of a block writes a difference instead of reading a balance
--- to change it. A difference is of this type and these bytes, with five differences in place of the five numbers: each is
+-- to change it. A difference is of this type and these bytes, with five differences in place of
+-- the five numbers: each is
 -- added to its number modulo 2^64, so that a number goes down by the two's
 -- complement of what is taken off. 'combineAddresses' adds them up, and a
 -- reader never sees one.

@@ -359,7 +359,15 @@ readBlocks view before = case view.step of
         n = min missing (Blocks.chunkRows - from `mod` Blocks.chunkRows)
     short total bytes n from =
       unwords
-        ["the view has", show total, "blocks, and gives", show bytes, "bytes of", show n, "of them from height", show from]
+        [ "the view has",
+          show total,
+          "blocks, and gives",
+          show bytes,
+          "bytes of",
+          show n,
+          "of them from height",
+          show from
+        ]
     -- how many blocks from the genesis block up are the same, of so many
     lastShared 0 = return 0
     lastShared n = do
@@ -682,7 +690,13 @@ historySkipC c a start skip = historyRowsC c a start .| go skip
 -- of each address asked for, from a number down, so many at most. The
 -- histories are read with the help of the cores that are free, each one's
 -- numbers at once.
-numbersTogether :: (KnownNetwork n) => Fan -> Chain n -> [VU.Vector Word64] -> [(Address n, Maybe Word64, Int)] -> IO (VU.Vector Word64)
+numbersTogether ::
+  (KnownNetwork n) =>
+  Fan ->
+  Chain n ->
+  [VU.Vector Word64] ->
+  [(Address n, Maybe Word64, Int)] ->
+  IO (VU.Vector Word64)
 numbersTogether fan c known asked = do
   found <- shared fan Grain {least = 16, size = 4} (fmap union . mapM numbers) asked
   return (union (known <> found))
@@ -775,7 +789,12 @@ historyPages c a start skip most size make = do
     -- the numbers of a row, newest first, after the offset if it is not
     -- used up: a row whose numbers are all passed over is counted, not
     -- decoded, unless it is the row of the start
-    eat :: Either Int () -> [VU.Vector Word64] -> Int -> (Word32, ByteString) -> IO (Either Int (), [VU.Vector Word64], Int)
+    eat ::
+      Either Int () ->
+      [VU.Vector Word64] ->
+      Int ->
+      (Word32, ByteString) ->
+      IO (Either Int (), [VU.Vector Word64], Int)
     eat skipping acc !got (sp, v) = case skipping of
       Left n
         | n > 0,
@@ -798,7 +817,13 @@ chainRefsC :: (KnownNetwork n) => Chain n -> Places -> Address n -> Maybe Word64
 chainRefsC c p a start = historyC c a start .| mapMC (placeOf p . (.number))
 
 -- | 'chainRefsC' with the slot of each, its number ('placeAt').
-chainPlacesC :: (KnownNetwork n) => Chain n -> Places -> Address n -> Maybe Word64 -> ConduitT i (BlockRef, Word64) IO ()
+chainPlacesC ::
+  (KnownNetwork n) =>
+  Chain n ->
+  Places ->
+  Address n ->
+  Maybe Word64 ->
+  ConduitT i (BlockRef, Word64) IO ()
 chainPlacesC c p a start = historyC c a start .| mapMC (placeAt p . (.number))
 
 -- | The places of the newest transactions of each of some addresses, at
@@ -831,7 +856,8 @@ getSpanEntries c sp = mapM entries
             Nothing -> return []
             Just row -> case decodeEntries c.spanBits sp row of
               Right es -> return es
-              Left e -> throwIO (userError ("row of the history of " <> named bytes <> ", span " <> show sp <> ": " <> e))
+              Left e ->
+                throwIO (userError ("row of the history of " <> named bytes <> ", span " <> show sp <> ": " <> e))
     named bytes = either (const (show bytes)) show (decodeSmall bytes :: Either String (Address n))
 
 -------------------------------------------------------------------------------
@@ -998,7 +1024,15 @@ checkSlots c = return $ case Blocks.newest c.blocks of
         held = c.view.count txsName
      in if held >= needed
           then Right ()
-          else Left ("The array " <> show txsName <> " holds " <> show held <> " records, and the best block names transactions up to " <> show needed)
+          else
+            Left
+              ( "The array "
+                  <> show txsName
+                  <> " holds "
+                  <> show held
+                  <> " records, and the best block names transactions up to "
+                  <> show needed
+              )
 
 -- | The output number of the first output of a transaction, and how many
 -- outputs it has: up to those of the next transaction, or all that are
@@ -1169,7 +1203,16 @@ getUnspent c body p =
                 out : _
                   | isCoin c.net out.script -> do
                       count c $ \s -> incrementCounter s.dataUnspentCount 1
-                      return (Just Unspent {block = t.ref, outpoint = p, value = out.value, script = out.script, address = eitherToMaybe (scriptToAddressBS out.script)})
+                      return
+                        ( Just
+                            Unspent
+                              { block = t.ref,
+                                outpoint = p,
+                                value = out.value,
+                                script = out.script,
+                                address = eitherToMaybe (scriptToAddressBS out.script)
+                              }
+                        )
                   | otherwise -> return Nothing
                 [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
             _ -> return Nothing
@@ -1191,7 +1234,13 @@ startOf c = maybe (return Nothing) (startNumber c)
 -- | Transactions of an address in the chain, newest first, from where a
 -- page starts, each with its slot ('chainPlacesC'): the rows of
 -- @Query.Pooled.chainTxsC@.
-chainTxsC :: (KnownNetwork n) => Chain n -> Places -> Maybe BlockRef -> Address n -> ConduitT i (BlockRef, Word64) IO ()
+chainTxsC ::
+  (KnownNetwork n) =>
+  Chain n ->
+  Places ->
+  Maybe BlockRef ->
+  Address n ->
+  ConduitT i (BlockRef, Word64) IO ()
 chainTxsC c places from a = liftIO (startOf c from) >>= chainPlacesC c places a
 
 -- | Unspent outputs of an address in the chain, newest first, from where a
@@ -1211,7 +1260,13 @@ chainUnspentsPastC c from a skip = liftIO (coinRows c from a skip) >>= go
 
 -- | The rows of the unspent outputs of an address after so many: each
 -- call gives the next ones, as many as it asks for, fewer at the end.
-coinRows :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> IO (Int -> IO [(ByteString, ByteString)])
+coinRows ::
+  (KnownNetwork n) =>
+  Chain n ->
+  Maybe BlockRef ->
+  Address n ->
+  Int ->
+  IO (Int -> IO [(ByteString, ByteString)])
 coinRows c from a skip = do
   start <- startOf c from
   pull <- c.view.range coinsName (maybe (padded coinsKeySize prefix) (\n -> coinKey ak (fromIntegral n) 0) start)
@@ -1257,7 +1312,16 @@ unspentsPast c from a skip most = do
 -- function: what @Query.Pooled.coinPagesOf@ gives for one address that
 -- the pool does not touch. A page takes its rows in its turn, and decodes
 -- them after it, with no other read: a row has the txid of its output.
-unspentPages :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
+unspentPages ::
+  (KnownNetwork n) =>
+  Chain n ->
+  Maybe BlockRef ->
+  Address n ->
+  Int ->
+  Int ->
+  Int ->
+  (Unspent n -> a) ->
+  IO (Pages a)
 unspentPages c from a skip most size make = do
   rows <- coinRows c from a skip
   let page left = do
@@ -1283,7 +1347,13 @@ data Ordered a = Ordered !Word64 !a
 -- addresses are read with the help of the cores that are free, each one's
 -- outputs at once, and what they give is held whole and put in order once:
 -- for lists that are not long ('Haskoin.Store.Database.Query.Pooled.coinsPast').
-unspentsTogether :: (KnownNetwork n) => Fan -> Chain n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
+unspentsTogether ::
+  (KnownNetwork n) =>
+  Fan ->
+  Chain n ->
+  Maybe BlockRef ->
+  [(Address n, Int, Unspent n -> Maybe a)] ->
+  IO [a]
 unspentsTogether fan c from asked = do
   found <- shared fan Grain {least = 16, size = 4} (fmap (inOrder . concat) . mapM outputs) asked
   return [x | Ordered _ x <- inOrder (concat found)]
@@ -1297,7 +1367,8 @@ unspentsTogether fan c from asked = do
     -- the outputs of one address come in order, and those of the addresses
     -- of a chunk after its sort: the sort of a list merges what it finds in
     -- order, so each only merges. The thread that sorts does all of it.
-    inOrder xs = let sorted = List.sortBy (\(Ordered a _) (Ordered b _) -> compare a b) xs in length sorted `seq` sorted
+    inOrder xs =
+      let sorted = List.sortBy (\(Ordered a _) (Ordered b _) -> compare a b) xs in length sorted `seq` sorted
 
 -------------------------------------------------------------------------------
 -- Tokens of Bitcoin Cash
@@ -1325,19 +1396,32 @@ getAddressTokens c a =
 -- balance per address, as a stream that the consumer reads as far as it
 -- needs. They come in the order of the addresses' bytes: the key holds the address itself. A record stays
 -- when its tokens are gone.
-withCategoryHolders :: (KnownNetwork n) => Chain n -> TxHash -> (ConduitT () (Address n, TokBalVal) IO () -> IO a) -> IO a
+withCategoryHolders ::
+  (KnownNetwork n) =>
+  Chain n ->
+  TxHash ->
+  (ConduitT () (Address n, TokBalVal) IO () -> IO a) ->
+  IO a
 withCategoryHolders c cat f =
   f (prefixC c.view tokensName prefix (padded tokensKeySize prefix) .| mapMC holder)
   where
     prefix = holderPrefix cat
     holder (k, v) =
       orFail "a key of tokens" (decodeTokensKey k) >>= \case
-        HolderOf _ bytes -> (,) <$> orFail "the address of a holder" (decode bytes) <*> orFail "a token balance of a holder" (decodeTokBal v)
+        HolderOf _ bytes ->
+          (,)
+            <$> orFail "the address of a holder" (decode bytes)
+            <*> orFail "a token balance of a holder" (decodeTokBal v)
         other -> throwIO (userError ("a key of tokens under the holders of a category: " <> show other))
 
 -- | The tx numbers of the keys of a category that sort by @~tx number@,
 -- from where a page starts, with what else each key holds.
-categoryC :: Chain n -> Maybe BlockRef -> ByteString -> (Word32 -> ByteString) -> ConduitT i (TokensKey, ByteString) IO ()
+categoryC ::
+  Chain n ->
+  Maybe BlockRef ->
+  ByteString ->
+  (Word32 -> ByteString) ->
+  ConduitT i (TokensKey, ByteString) IO ()
 categoryC c from prefix keyAt = do
   start <- liftIO (startOf c from)
   let key = maybe (padded tokensKeySize prefix) (keyAt . fromIntegral) start
@@ -1347,7 +1431,11 @@ categoryC c from prefix keyAt = do
 -- page starts.
 chainCatTxsC :: Chain n -> Maybe BlockRef -> TxHash -> ConduitT i TxRef IO ()
 chainCatTxsC c from cat =
-  categoryC c from (catTxPrefix cat) (tokensKey . CatTxOf cat) .| concatMapC number .| batchesC 32 .| mapMC refs .| concatC
+  categoryC c from (catTxPrefix cat) (tokensKey . CatTxOf cat)
+    .| concatMapC number
+    .| batchesC 32
+    .| mapMC refs
+    .| concatC
   where
     number = \case
       (CatTxOf _ n, _) -> Just (fromIntegral n :: Word64)
@@ -1361,7 +1449,11 @@ chainCatTxsC c from cat =
 -- page starts. Those that the pool uses up are among them.
 chainCatUnspentsC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> TxHash -> ConduitT i (Unspent n) IO ()
 chainCatUnspentsC c from cat =
-  categoryC c from (catOutPrefix cat) (\n -> tokensKey (CatOutOf cat n 0)) .| concatMapC output .| batchesC 32 .| mapMC outs .| concatC
+  categoryC c from (catOutPrefix cat) (\n -> tokensKey (CatOutOf cat n 0))
+    .| concatMapC output
+    .| batchesC 32
+    .| mapMC outs
+    .| concatC
   where
     output = \case
       (CatOutOf _ n i, v) -> Just (fromIntegral n :: Word64, i, v)
@@ -1373,6 +1465,12 @@ chainCatUnspentsC c from cat =
         return (ref, i, value, script)
       ids <- idsOfNumbers c [n | (n, _, _) <- rows]
       return
-        [ Unspent {block, outpoint = OutPoint h i, value = Satoshi value, script, address = eitherToMaybe (scriptToAddressBS script)}
+        [ Unspent
+            { block,
+              outpoint = OutPoint h i,
+              value = Satoshi value,
+              script,
+              address = eitherToMaybe (scriptToAddressBS script)
+            }
         | ((block, i, value, script), h) <- zip decoded ids
         ]

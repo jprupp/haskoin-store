@@ -177,7 +177,13 @@ spec = describe "The reads of the chain" $ do
       four <- newFan 4
       threads <- newIORef []
       withFixed db $ \fixed -> do
-        let noted = beforeReads (myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))) fixed {fan = four}
+        let noted =
+              beforeReads
+                (myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ())))
+                fixed
+                  { fan =
+                      four
+                  }
         _ <- Q.getBalances noted (replicate 31 addr)
         _ <- chainTxsWith noted (\_ _ -> return ()) (replicate 7 (txHash (coinbase 1)))
         _ <- chainTxBytes noted (replicate 23 (txHash (coinbase 1)))
@@ -193,7 +199,13 @@ spec = describe "The reads of the chain" $ do
           -- the pool still has a transaction of the chain, and spends an
           -- output of another
           inPool = [(txHash tx, pooled tx) | tx <- [coinbase 2, paying 2, paying 3]]
-          pool = emptyPool {bodies = return . map (\h -> (lookup h inPool, if h == txHash (coinbase 3) then spentBy (paying 9) else IntMap.empty))}
+          pool =
+            emptyPool
+              { bodies =
+                  return
+                    . map
+                      (\h -> (lookup h inPool, if h == txHash (coinbase 3) then spentBy (paying 9) else IntMap.empty))
+              }
           known =
             [ (txHash tx, (ref, tx, spenders))
             | (ref, tx, spenders) <-

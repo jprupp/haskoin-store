@@ -209,34 +209,35 @@ spec = do
         [Right f] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
         fmap (.pooled) f.keyRead `shouldBe` Just [(0, 5, fakeAddr 0 5), (1, 3, fakeAddr 1 3)]
         fmap (.loose) f.keyRead `shouldBe` Just [(fakeAddr 0 5, 0, 5)]
-      it "tests the pool only at a state that can still be read, and takes one if the request has none" $ \(conn, fresh) -> do
-        keys <- fresh
-        let paid = fakeAddr 0 0
-            key name = keys.prefix <> name
-            read' asked pin = treeWallet @'BtcRegTest conn keys.prefix pin (Newest 5 Nothing) asked ["k"] []
-            pooled pin =
-              read' True pin >>= \case
-                [Right f] -> return (map (\(_, _, a) -> a) . (.pooled) <$> f.keyRead)
-                other -> fail (show other)
-            tipMoved TipMoved = True
-        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state small1))) `shouldReturn` Stored
-        _ <- Redis.runRedis conn $ do
-          _ <- Redis.sadd (key "pool:addrs") (encode paid :| [])
-          Redis.mset
-            ( (key "pool:epoch", "word")
-                :| [(key "pool:floor", "5"), (key "pool:published", "7"), (key "fleet:tip", block 10)]
-            )
-        (pinAt (block 10) ("word", 5) >>= pooled) `shouldReturn` Just [paid]
-        -- below the floor, and of a counter that is gone
-        forM_ [("word", 4), ("another", 7)] $ \state' -> do
-          pin <- pinAt (block 10) state'
-          read' True pin `shouldThrow` tipMoved
-          length <$> read' False pin `shouldReturn` 1
-        -- a first read takes the version that goes with the tip
-        first <- newPin (block 10)
-        pooled first `shouldReturn` Just [paid]
-        readMVar first.taken `shouldReturn` Just ("word", 7)
-        (newPin (block 11) >>= read' True) `shouldThrow` tipMoved
+      it "tests the pool only at a state that can still be read, and takes one if the request has none" $
+        \(conn, fresh) -> do
+          keys <- fresh
+          let paid = fakeAddr 0 0
+              key name = keys.prefix <> name
+              read' asked pin = treeWallet @'BtcRegTest conn keys.prefix pin (Newest 5 Nothing) asked ["k"] []
+              pooled pin =
+                read' True pin >>= \case
+                  [Right f] -> return (map (\(_, _, a) -> a) . (.pooled) <$> f.keyRead)
+                  other -> fail (show other)
+              tipMoved TipMoved = True
+          treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state small1))) `shouldReturn` Stored
+          _ <- Redis.runRedis conn $ do
+            _ <- Redis.sadd (key "pool:addrs") (encode paid :| [])
+            Redis.mset
+              ( (key "pool:epoch", "word")
+                  :| [(key "pool:floor", "5"), (key "pool:published", "7"), (key "fleet:tip", block 10)]
+              )
+          (pinAt (block 10) ("word", 5) >>= pooled) `shouldReturn` Just [paid]
+          -- below the floor, and of a counter that is gone
+          forM_ [("word", 4), ("another", 7)] $ \state' -> do
+            pin <- pinAt (block 10) state'
+            read' True pin `shouldThrow` tipMoved
+            length <$> read' False pin `shouldReturn` 1
+          -- a first read takes the version that goes with the tip
+          first <- newPin (block 10)
+          pooled first `shouldReturn` Just [paid]
+          readMVar first.taken `shouldReturn` Just ("word", 7)
+          (newPin (block 11) >>= read' True) `shouldThrow` tipMoved
       it "finds the pages and bound of the descent in memory, from any start, and with coins" $ \(conn, fresh) -> do
         keys <- fresh
         let wide = Wallet {igap = 20, gap = 32, ext = [0, 20 .. 5000], chg = [0, 7 .. 300], newExt = [], newChg = []}

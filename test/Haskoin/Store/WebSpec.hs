@@ -6,7 +6,7 @@ import Control.Concurrent (forkIO, getNumCapabilities, myThreadId, threadCapabil
 import Control.Concurrent.Async (Async, asyncThreadId, cancel, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (ErrorCall (..), bracket, finally, toException, try)
+import Control.Exception (ErrorCall (..), bracket, finally, toException, try, uninterruptibleMask_)
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
@@ -412,7 +412,8 @@ spec = do
       -- and no page past the one that tells is read
       readIORef many `shouldReturn` 3
       (_, one) <- pagesOf [most + 1]
-      needsTurn (unlessHuge most False (PagedEncoded 9 (map (fmap (fmap (map (Encoded mempty)))) one))) `shouldReturn` True
+      needsTurn (unlessHuge most False (PagedEncoded 9 (map (fmap (fmap (map (Encoded mempty)))) one)))
+        `shouldReturn` True
     it "is left as it is, unread, when the request has its turn" $ do
       (count, large) <- pagesOf [2048, 2048, 2048]
       unlessHuge most True (Paged 9 large) >>= \case
@@ -769,15 +770,19 @@ spec = do
         ended <- newEmptyMVar
         let app _ _ = (putMVar answering () >> sleepForever) `finally` ending
             -- the request ends once the server waits for it, or has ended
-            -- without
-            ending = readMVar server >>= blockedWithin 10 [BlockedOnSTM] >>= putMVar ended
+            -- without. The server stops the request again when it has not
+            -- ended in a second, and waits in that stop: nothing cuts this
+            -- short, however slow the machine
+            waiting = [BlockedOnSTM, BlockedOnException]
+            ending = uninterruptibleMask_ $ readMVar server >>= blockedWithin 10 waiting >>= putMVar ended
         withAsync (ownedConnections (\settings -> runSettingsSocket settings sock app)) $ \t -> do
           putMVar server (asyncThreadId t)
           manager <- newManager defaultManagerSettings
           withAsync (get' manager port "/") $ \_ -> do
             takeMVar answering
             cancel t
-            tryReadMVar ended `shouldReturn` Just (Just (ThreadBlocked BlockedOnSTM))
+            seen <- tryReadMVar ended
+            seen `shouldSatisfy` (`elem` [Just (Just (ThreadBlocked why)) | why <- [BlockedOnSTM, BlockedOnException]])
     -- as over TLS, with a client that has stopped reading: Warp waits to say
     -- goodbye, and then for the client to close
     it "end though what ends them waits for the client, and waits again" $

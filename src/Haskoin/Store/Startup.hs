@@ -477,7 +477,8 @@ explainDatabase dir open action = do
       where
         why = show e
         -- the file is said too: it may not be one of the database
-        about = "Cannot open the database in " <> T.pack dir <> ": " <> maybe "" ((<> ": ") . T.pack) (ioeGetFileName e)
+        about =
+          "Cannot open the database in " <> T.pack dir <> ": " <> maybe "" ((<> ": ") . T.pack) (ioeGetFileName e)
 
 -- | Run an action that binds the web server to this address (as the
 -- operator gave it, such as @127.0.0.1:3000@ or a socket's path), and

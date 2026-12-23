@@ -6,10 +6,10 @@ page in step with the code.
 
 ## In short
 
-A store is a few dozen threads, a database (a folder of flat files and a layer of recent blocks in memory) that one of them writes, and a Redis that every store of a
-fleet (the stores that share one Redis) shares. In Redis are the tip, the block that every store answers from,
-and the pool, the transactions not yet in a block. One store at a time, the keeper, writes the pool and moves
-the tip.
+A store is a few dozen threads, a database (a folder of flat files and a layer of recent blocks in memory) that one of
+them writes, and a Redis that every store of a fleet (the stores that share one Redis) shares. In Redis are the tip,
+the block that every store answers from, and the pool, the transactions not yet in a block. One store at a time, the
+keeper, writes the pool and moves the tip.
 
 Such a program breaks in two ways. Two parts change the same thing at once (store A and store B both add 1 to a
 count of 5, and it ends at 6). Or one part acts on what another has just changed (A reads that nobody keeps the
@@ -113,7 +113,8 @@ So the record adds no shared state and no rule beyond the link's below.
 
 One thread, the follower's, walks the node's chain each time that it is woken
 ([node.md](node.md#what-makes-the-store-ask-the-node)). It alone puts blocks on the database, through the importer
-(`Haskoin.Store.BlockStore.Import`). A thread of the folder, the settler, folds the oldest steps into the files and joins them when the folder says that one is due.
+(`Haskoin.Store.BlockStore.Import`). A thread of the folder, the settler, folds the oldest steps into the files and
+joins them when the folder says that one is due.
 
 | State | Who writes it | Rule |
 | --- | --- | --- |

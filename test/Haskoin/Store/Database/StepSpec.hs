@@ -119,7 +119,11 @@ spending :: [[OutPoint]] -> [Block 'BtcRegTest]
 spending spends = map fst (scanl next (genesisBlock @'BtcRegTest, genesisNode btcRegTest) bodies)
   where
     next (_, node) = nextBlock node.height node.header
-    bodies = [[], [], [Tx 1 [TxIn o "" (Sequence maxBound) | o <- os] [TxOut (Satoshi 1000) script] [] (LockTime 0) | os <- spends]]
+    bodies =
+      [ [],
+        [],
+        [Tx 1 [TxIn o "" (Sequence maxBound) | o <- os] [TxOut (Satoshi 1000) script] [] (LockTime 0) | os <- spends]
+      ]
 
 -- | The genesis block, two blocks of a coinbase, and a block of @k@
 -- transactions: the first spends the coinbase of height 1, each of the
@@ -212,7 +216,8 @@ locate m o = do
   let position = fromIntegral n - b.first
       end
         | position + 1 < fromIntegral b.count =
-            (.firstOutput) . either error id . R.decodeTxRecord . fromJust $ record m txsName R.txRecordSize (fromIntegral n + 1)
+            (.firstOutput) . either error id . R.decodeTxRecord . fromJust $
+              record m txsName R.txRecordSize (fromIntegral n + 1)
         | otherwise = b.outputCount
   unless' (r.firstOutput + o.index < end)
   let output = b.firstOutput + fromIntegral r.firstOutput + fromIntegral o.index
@@ -285,7 +290,13 @@ plainModel net keyed spanBits chain' =
           [ (blocksName, B.concat (map blockRecord chain'.blocks)),
             (txsName, B.concat (concatMap txRecords chain'.blocks))
           ],
-      slots = M.fromList [(o.number, R.encodeSpender Spender {tx = fromIntegral n, input}) | o <- chain'.outputs, Just (n, input) <- [o.spender]],
+      slots =
+        M.fromList
+          [ (o.number, R.encodeSpender Spender {tx = fromIntegral n, input})
+          | o <-
+              chain'.outputs,
+            Just (n, input) <- [o.spender]
+          ],
       grown = fromIntegral (length chain'.outputs),
       bound = fromIntegral (length chain'.txs),
       index = M.fromList [(R.txidKey t.txid, [R.encodeTxNumber (fromIntegral t.number)]) | t <- chain'.txs],
@@ -321,7 +332,13 @@ plainModel net keyed spanBits chain' =
       let sizes = [B.length (encode tx) | tx <- b.block.txs]
           start = 80 + B.length (encode (VarInt (fromIntegral (length sizes))))
           undoPlaces = either error id (blockTxPlaces net start sizes b.undo)
-       in [ R.encodeTxRecord R.TxRecord {txid = txHash tx, offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}
+       in [ R.encodeTxRecord
+              R.TxRecord
+                { txid = txHash tx,
+                  offset = fromIntegral offset,
+                  coins = coinsAt undoPlaces i,
+                  firstOutput = fromIntegral firstOutput
+                }
           | (i, tx, offset, firstOutput) <- zip4 [0 ..] b.block.txs (scanl (+) start sizes) (scanl (+) 0 (outputsOf b))
           ]
     coinsAt undoPlaces i = maybe (error "no place of a transaction") snd (T.txPlace undoPlaces i)
@@ -338,11 +355,19 @@ plainModel net keyed spanBits chain' =
       ]
     tokens =
       concat
-        [ [(R.tokensKey (R.TokBalOf (key a) c), R.encodeTokBal v), (R.tokensKey (R.HolderOf c (R.addressBytes a)), R.encodeTokBal v)]
+        [ [ (R.tokensKey (R.TokBalOf (key a) c), R.encodeTokBal v),
+            (R.tokensKey (R.HolderOf c (R.addressBytes a)), R.encodeTokBal v)
+          ]
         | ((a, c), v) <- M.toList (tokenBalances chain')
         ]
-        <> [(R.tokensKey (R.CatTxOf c (fromIntegral t.number)), R.catTxMarker) | c <- categories chain', t <- categoryTxs chain' c]
-        <> [ (R.tokensKey (R.CatOutOf c (fromIntegral o.maker) o.point.index), R.encodeOutVal (R.OutVal o.value o.script))
+        <> [ (R.tokensKey (R.CatTxOf c (fromIntegral t.number)), R.catTxMarker)
+           | c <-
+               categories chain',
+             t <- categoryTxs chain' c
+           ]
+        <> [ ( R.tokensKey (R.CatOutOf c (fromIntegral o.maker) o.point.index),
+               R.encodeOutVal (R.OutVal o.value o.script)
+             )
            | c <- categories chain',
              o <- categoryCoins chain' c
            ]
@@ -370,9 +395,10 @@ sameTables expected found
              runOf expected /= runOf found
            ]
     firstDiff :: (Ord k, Show k, Eq v, Show v) => Map k v -> Map k v -> String
-    firstDiff a b = case [(k, M.lookup k a, M.lookup k b) | k <- nub (M.keys a <> M.keys b), M.lookup k a /= M.lookup k b] of
-      (k, x, y) : _ -> "at " <> show k <> ": expected " <> show x <> ", found " <> show y
-      [] -> "no difference"
+    firstDiff a b =
+      case [(k, M.lookup k a, M.lookup k b) | k <- nub (M.keys a <> M.keys b), M.lookup k a /= M.lookup k b] of
+        (k, x, y) : _ -> "at " <> show k <> ": expected " <> show x <> ", found " <> show y
+        [] -> "no difference"
 
 -------------------------------------------------------------------------------
 -- Chains
@@ -406,7 +432,14 @@ paymentBlocks net plans = genesisBlock @n : go (genesisNode net) [] plans
           made = [(OutPoint (txHash coinbase) 0, 5000000000)]
        in block : go node (left <> made) rest
     scripts
-      | net.segWit = [script, p2sh 0x33, script, "\x00\x14" <> B.replicate 20 0x44, "\x51\x20" <> B.replicate 32 0x55, "\x6a\x01\x01"]
+      | net.segWit =
+          [ script,
+            p2sh 0x33,
+            script,
+            "\x00\x14" <> B.replicate 20 0x44,
+            "\x51\x20" <> B.replicate 32 0x55,
+            "\x6a\x01\x01"
+          ]
       | otherwise = [script, p2sh 0x33, script, "\x76\xa9\x14" <> B.replicate 20 0x66 <> "\x88\xac", "\x6a\x01\x01"]
     p2sh b = "\xa9\x14" <> B.replicate 20 b <> "\x87"
     paying coins [] = ([], coins)
@@ -433,7 +466,11 @@ paymentBlocks net plans = genesisBlock @n : go (genesisNode net) [] plans
 tokenBlocks :: [Block 'BchRegTest]
 tokenBlocks = genesisBlock @'BchRegTest : map fst (drop 1 built)
   where
-    built = scanl (\(_, node) txs -> nextBlock node.height node.header txs) (genesisBlock @'BchRegTest, genesisNode bchRegTest) bodies
+    built =
+      scanl
+        (\(_, node) txs -> nextBlock node.height node.header txs)
+        (genesisBlock @'BchRegTest, genesisNode bchRegTest)
+        bodies
     bodies = [[], [], [mint1], [move1], [mint2, move2]]
     coinbaseOf h = txHash (coinbaseTx h :: Tx 'BchRegTest)
     c1 = coinbaseOf 1
@@ -455,6 +492,8 @@ tokenBlocks = genesisBlock @'BchRegTest : map fst (drop 1 built)
       pay
         [OutPoint (txHash mint2) 0]
         [ TxOut (Satoshi 1000) (holding (TokenData c2 (TokenAmount 600) Nothing) alice),
-          TxOut (Satoshi 500) (holding (TokenData c2 (TokenAmount 400) Nothing) ("\x21\x02" <> B.replicate 32 0x77 <> "\xac")),
+          TxOut
+            (Satoshi 500)
+            (holding (TokenData c2 (TokenAmount 400) Nothing) ("\x21\x02" <> B.replicate 32 0x77 <> "\xac")),
           TxOut (Satoshi 1000) (holding (TokenData c2 (TokenAmount 0) (minted c2).nft) bob)
         ]

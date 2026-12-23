@@ -56,7 +56,15 @@ import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, logWarn, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Notify (notifyReady)
-import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, RebuildNeeded, askAgain, newAsk, prepare)
+import Haskoin.Store.Prepare
+  ( DatabaseRefused,
+    PrepareConfig (..),
+    PrepareFailed,
+    RebuildNeeded,
+    askAgain,
+    newAsk,
+    prepare,
+  )
 import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), fasterBlocksTimeOf, nodeNetworkFor, withFasterBlocksTime)
 import Haskoin.Store.Runtime (runtimeMetrics)
@@ -647,7 +655,12 @@ main = handle startupError $ do
     -- start it again
     startupError e
       | Just (s :: RebuildNeeded) <- rebuildOf e = do
-          hPutStrLn stderr ("haskoin-store: " <> displayException s <> " The store stops, to build its database again at its next start.")
+          hPutStrLn
+            stderr
+            ( "haskoin-store: "
+                <> displayException s
+                <> " The store stops, to build its database again at its next start."
+            )
           exitWith (ExitFailure 75)
     startupError e = case startupOf e of
       Just msg -> do
@@ -729,7 +742,9 @@ run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
     forM_ cfg.blockCacheMB $ \_ ->
-      logWarn logger "Ignored: --block-cache-mb (or BLOCK_CACHE_MB). The store has no block cache any more, and the option can go"
+      logWarn
+        logger
+        "Ignored: --block-cache-mb (or BLOCK_CACHE_MB). The store has no block cache any more, and the option can go"
     given <- either (throwIO . StartupError) return (givenOf cfg)
     fasterBlocksTime <- either (throwIO . StartupError) return (activationOf cfg)
     environment <- currentEnvironment

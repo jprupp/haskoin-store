@@ -211,9 +211,9 @@ happens to the pool when the tip moves: [fleet-mempool.md](fleet-mempool.md), "I
 
 The database holds the chain and nothing else: no mempool, and no bytes of any transaction. It is a **sediment
 folder**: flat files that are written once and never changed, and a small text file, the **manifest**, that names the
-files that make up the database now. A new manifest is written beside the old one and renamed over it, and that
-rename is the only commit. The files are made by the library `sediment`; the store gives it the tables below and the
-rules that join records (`Haskoin.Store.Database.Schema`, the bytes of every record in `Haskoin.Store.Database.Records`).
+files that make up the database now. A new manifest is written beside the old one and renamed over it, and that rename
+is the only commit. The files are made by the library `sediment`; the store gives it the tables below and the rules
+that join records (`Haskoin.Store.Database.Schema`, the bytes of every record in `Haskoin.Store.Database.Records`).
 
 The newest blocks are not in the files yet: 100 to 116 at the tip. Each block that the store imports is one **step**:
 what that block adds to every table. The steps not yet on disk are the **recent layer**, an immutable value in memory.
@@ -241,10 +241,10 @@ imports the blocks again from the node's files.
 
 A **tx number** is the count of transactions before a transaction in the main chain, in 4 bytes; an **output number**
 is the same count of outputs. Both are the same on every store and after every rebuild. The first two tables are
-**arrays**: record number *n* is at offset *n* times the record size. `spenders` is a table of **slots**, written as the
-blocks come, which a later block fills. Each slot has a stamp, the spender's tx number, and a view has a bound, its
-count of transactions: a slot whose stamp is at or above the bound reads as empty, so a view never sees a spender that
-a newer block wrote. `addresses`, `coins` and `tokens` are **sorted runs**: records sorted by their key bytes, in
+**arrays**: record number *n* is at offset *n* times the record size. `spenders` is a table of **slots**, written as
+the blocks come, which a later block fills. Each slot has a stamp, the spender's tx number, and a view has a bound,
+its count of transactions: a slot whose stamp is at or above the bound reads as empty, so a view never sees a spender
+that a newer block wrote. `addresses`, `coins` and `tokens` are **sorted runs**: records sorted by their key bytes, in
 files, with the layer holding the newest. To read a list, the store jumps to the first key that starts the right way
 (a **seek**) and reads on in order (a **scan**), and the library joins what the layer, the recent files and the base
 say. The store never sees the tiers.
@@ -272,32 +272,33 @@ how much each moved, all without reading a transaction. So the history keeps num
   in proportion to them. The rest of a record (the header, the work, the sizes, the amounts) is read from the folder in
   the same view when a block is asked for, so it belongs to the same step as the row.
 - **The block of a number** is found in those rows, which hold the number of the first transaction of each block
-  (`blockOfNumber`). The second table has the height of the block at every number that is a multiple of a power of two,
-  so a search looks only at the blocks between two of its heights, one or two where blocks are full. A place in the
-  chain, with a height and a position, is worked out from the number the same way. A page of a history searches only for
-  a number that is not in the block of the number before it (`placesOf`). It keeps the places and the ids in arrays
-  (`RefPage`), and the JSON of an answer of many pages is written from them.
+  (`blockOfNumber`). The second table has the height of the block at every number that is a multiple of a power of
+  two, so a search looks only at the blocks between two of its heights, one or two where blocks are full. A place in
+  the chain, with a height and a position, is worked out from the number the same way. A page of a history searches
+  only for a number that is not in the block of the number before it (`placesOf`). It keeps the places and the ids in
+  arrays (`RefPage`), and the JSON of an answer of many pages is written from them.
 - **A number names a transaction only together with a block.** A block taken back frees its numbers, and the block that
   replaces it uses them again. So every reader has the block: its view, or the block hash of a tree in Redis.
 
 ### Addresses
 
-A key of `addresses` or `coins` names an address by 12 bytes: the first 12 bytes of SipHash-2-4 of the address bytes, keyed
-with the seed of the folder. The seed makes the key one that nobody can choose to collide with another. The key of a
-holder of a CashTokens category is the exception: it holds the address bytes themselves, because the API lists holders in
-the order of those bytes. The key of `addresses` is 16 bytes: the address key and 4 bytes that say what the record is. 0 is
-the balance of the address, and `~span` is a row of its history. Both sort under the address, balance first.
+A key of `addresses` or `coins` names an address by 12 bytes: the first 12 bytes of SipHash-2-4 of the address bytes,
+keyed with the seed of the folder. The seed makes the key one that nobody can choose to collide with another. The key
+of a holder of a CashTokens category is the exception: it holds the address bytes themselves, because the API lists
+holders in the order of those bytes. The key of `addresses` is 16 bytes: the address key and 4 bytes that say what the
+record is. 0 is the balance of the address, and `~span` is a row of its history. Both sort under the address, balance
+first.
 
 ### Balances, without a read
 
-A block changes the balance of every address that it pays or spends from. Reading each balance to change it was most of
-the reads of a block. So a step holds, for each address, a record that has only the change to each of the five numbers of
-a balance. When two records of one key meet, the library calls a function of the store (`combine`) that adds them. It
-meets in the layer, at a fold and at a join, and when a key is read. A balance is a few numbers, each in as many bytes as
-it needs. A change may hold a number that wrapped below zero: the sums are modulo 2^64, so a change is a sum. A row of
-history joins in the same way: the entries of the newer record go in front of those of the older one, and two entries of
-one number become one. The other tables keep the newer record; an empty record deletes. `Haskoin.Store.Database.Records`
-holds all of these rules.
+A block changes the balance of every address that it pays or spends from. Reading each balance to change it was most
+of the reads of a block. So a step holds, for each address, a record that has only the change to each of the five
+numbers of a balance. When two records of one key meet, the library calls a function of the store (`combine`) that
+adds them. It meets in the layer, at a fold and at a join, and when a key is read. A balance is a few numbers, each in
+as many bytes as it needs. A change may hold a number that wrapped below zero: the sums are modulo 2^64, so a change
+is a sum. A row of history joins in the same way: the entries of the newer record go in front of those of the older
+one, and two entries of one number become one. The other tables keep the newer record; an empty record deletes.
+`Haskoin.Store.Database.Records` holds all of these rules.
 
 ### A transaction's bytes, from the node's files
 
@@ -311,21 +312,21 @@ record), are read in the node's files (`Haskoin.Store.Database.Bodies`), in thes
 | 3 | the row of the block (in memory) | the block that holds the number, and the places of its block record and undo record |
 | 4 | two reads of the node's files | the bytes, and the coins |
 
-If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that the store
-recorded. So the bytes are taken only if they hash to the id.
+If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that the
+store recorded. So the bytes are taken only if they hash to the id.
 
-The unspent output of an outpoint has no row of its own. It is read from the transaction in the node's files, if the slot
-of its output in `spenders` is empty.
+The unspent output of an outpoint has no row of its own. It is read from the transaction in the node's files, if the
+slot of its output in `spenders` is empty.
 
-**Taking a block back.** A view above the files is dropped, not undone: the store drops the steps above the parent of the
-block, and no file is read or written. The block is kept in memory, with the ids of its transactions, as a block taken
-back, for the requests that still read the views of before and for the fleet, which needs it to find the way between two tips.
-That memory is lost at a restart. The store takes back up to 100 blocks this way, which is as many as the layer holds.
-A deeper reorganisation is a rebuild ([A reorganisation](#a-reorganisation)).
+**Taking a block back.** A view above the files is dropped, not undone: the store drops the steps above the parent of
+the block, and no file is read or written. The block is kept in memory, with the ids of its transactions, as a block
+taken back, for the requests that still read the views of before and for the fleet, which needs it to find the way
+between two tips. That memory is lost at a restart. The store takes back up to 100 blocks this way, which is as many
+as the layer holds. A deeper reorganisation is a rebuild ([A reorganisation](#a-reorganisation)).
 
 **The tags.** The manifest also holds a few lines of the store's own: the version of the layout (`store-version`), the
-node's folders (`block-mode`, [block-files.md](block-files.md)) and the first block file that the node may still write in
-(`left-for-good`, [shared-files.md](shared-files.md)).
+node's folders (`block-mode`, [block-files.md](block-files.md)) and the first block file that the node may still write
+in (`left-for-good`, [shared-files.md](shared-files.md)).
 
 ## Extended public keys
 
@@ -450,17 +451,17 @@ sequenceDiagram
   end
 ```
 
-The store takes one block back at a time, and asks the node again after each: two questions more for each block
-taken back. Taking a block back drops its step from the recent layer. It reads no file, not the node's and not the
-folder's, so it works even when the node has forgotten the block. The store keeps the 100 newest blocks in the layer for
-this. Reorganisations are rare, and a block taken back is never on the path of the import of a new block on top of the
-tip, which is the one that must be fast.
+The store takes one block back at a time, and asks the node again after each: two questions more for each block taken
+back. Taking a block back drops its step from the recent layer. It reads no file, not the node's and not the folder's,
+so it works even when the node has forgotten the block. The store keeps the 100 newest blocks in the layer for this.
+Reorganisations are rare, and a block taken back is never on the path of the import of a new block on top of the tip,
+which is the one that must be fast.
 
-**A reorganisation deeper than 100 blocks** is a rebuild. The follower writes the marker `rebuild` in the store's folder
-for the network, the store stops as at any stop, and the program exits with status 75, which whatever starts the store
-starts again. At that start the store deletes its database and builds it again from the node's files, as for an empty one
-([bootstrap.md](bootstrap.md)). `/health` answers 503 with the check `preparation` meanwhile. To its fleet, this store
-stopped and a new one joined.
+**A reorganisation deeper than 100 blocks** is a rebuild. The follower writes the marker `rebuild` in the store's
+folder for the network, the store stops as at any stop, and the program exits with status 75, which whatever starts
+the store starts again. At that start the store deletes its database and builds it again from the node's files, as for
+an empty one ([bootstrap.md](bootstrap.md)). `/health` answers 503 with the check `preparation` meanwhile. To its
+fleet, this store stopped and a new one joined.
 
 A move of the fleet tip over more than 50 blocks (`farthest` of `Haskoin.Store.Fleet`) does not read the way
 between the two tips: the member starts the pool again from the new tip ([fleet-mempool.md](fleet-mempool.md),
