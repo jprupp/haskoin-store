@@ -785,7 +785,7 @@ parseStart p (Just s) = case s of
   StartParamHash {hash = h} ->
     p.query.getTxData (TxHash h) >>= \case
       Just _ -> return (Just (AtTx (TxHash h)))
-      Nothing -> fmap (AtBlock . (.height)) <$> p.query.getBlockHead (H.BlockHash h)
+      Nothing -> fmap AtBlock <$> p.query.getBlockHeight (H.BlockHash h)
   StartParamHeight {height = h} -> return (Just (AtBlock (fromIntegral h)))
   StartParamTime {time = q} ->
     fmap (AtBlock . (.height)) <$> C.blockAtOrBefore (coinbaseOnly True p.query) q

@@ -32,6 +32,8 @@ module Haskoin.Store.Database.Chain
     count,
     getBestBlock,
     getBlocksAtHeight,
+    getBlockTime,
+    getBlockHeight,
     recordAt,
     getBlockHead,
     getBlock,
@@ -430,6 +432,23 @@ getBlocksAtHeight c h = do
   unless (null found) $ count c $ \s -> incrementCounter s.dataBlockCount (length found)
   return found
 
+-- | The time in the header of the block of the main chain at a height, from
+-- memory. It is what 'Haskoin.Network.fasterBlocksHeight' asks for to find
+-- where a chain of Bitcoin Cash switched to one-minute blocks, for the subsidy
+-- of a block. A height above the best block is an error, rather than a time
+-- that would move the switch.
+getBlockTime :: Chain n -> BlockHeight -> IO Word32
+getBlockTime c height = maybe (throwIO (userError missing)) return (Blocks.timeAt c.blocks height)
+  where
+    missing = "The database has no block of the main chain at height " <> show height
+
+-- | The height of a block, of the main chain or taken back, from memory.
+getBlockHeight :: Chain n -> BlockHash -> IO (Maybe BlockHeight)
+getBlockHeight c h =
+  return $! case Blocks.heightOf c.blocks h of
+    Nothing -> (.head.height) <$> leftBlock c h
+    found -> found
+
 -- | The head of a block, without the ids of its transactions: of the main
 -- chain, which takes a read of its record ('recordAt'), or one taken back.
 -- Its slot is its first tx number.
@@ -482,8 +501,8 @@ txIdPages c b n = [txIdsFrom c b start k | (start, k) <- spans]
 txIdsFrom :: Chain n -> BlockHead -> Int -> Int -> IO [TxHash]
 txIdsFrom c b start n
   | n <= 0 = return []
-  | Just r <- Blocks.rowAt c.blocks =<< Blocks.heightOf c.blocks h = do
-      let from = r.first + fromIntegral start
+  | Just block <- Blocks.numbersAt c.blocks =<< Blocks.heightOf c.blocks h = do
+      let from = block.first + fromIntegral start
       bytes <- c.view.element txsName from n
       unless (BS.length bytes == n * txRecordSize) $ throwIO (TxIdsMissing from n)
       orFail "txs" (mapM idIn (records txRecordSize bytes))
@@ -532,40 +551,44 @@ rowEntries c a sp bytes =
 
 -- | What finds the block of a tx number: the blocks in memory, and the
 -- block found last, as the numbers of a history come many to a block.
-data Places = Places !Blocks !(IORef Found)
-
--- | The first number of the block found last, the first after it, and
--- its height.
-data Found = Found !Word64 !Word64 !BlockHeight | NoneFound
+data Places = Places !Blocks !(IORef Blocks.Numbers)
 
 -- | Run an action with the t'Places' of a chain.
 withPlaces :: Chain n -> (Places -> IO a) -> IO a
-withPlaces c f = newIORef NoneFound >>= f . Places c.blocks
+withPlaces c f = newIORef Blocks.noNumbers >>= f . Places c.blocks
 
 -- | The place in the chain of the transaction of a number. A number of no
 -- block is an error: the folder contradicts itself.
 placeOf :: Places -> Word64 -> IO BlockRef
-placeOf p n = fst <$> placeAt p n
+placeOf (Places blocks found) n = do
+  before <- readIORef found
+  if n `Blocks.within` before
+    then return $! placeIn before n
+    else do
+      block <- numbered blocks n
+      writeIORef found block
+      return $! placeIn block n
 
 -- | 'placeOf' with the slot of the transaction, where its id is: its
 -- number, in @txs@.
 placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
-placeAt (Places blocks last') n =
-  readIORef last' >>= \case
-    Found first end height | n >= first && n < end -> return (at first height, n)
-    _ -> case Blocks.blockOfNumber blocks n of
-      Just b -> do
-        writeIORef last' (Found b.first b.end b.height)
-        return (at b.first b.height, n)
-      Nothing -> throwIO (NumberUnknown n)
-  where
-    at first height = BlockRef {height, position = fromIntegral (n - first)}
+placeAt p n = do
+  ref <- placeOf p n
+  return (ref, n)
 
 -- | The place of a number, without a t'Places'.
 refOf :: Chain n -> Word64 -> IO BlockRef
-refOf c n = case Blocks.blockOfNumber c.blocks n of
-  Just b -> return BlockRef {height = b.height, position = fromIntegral (n - b.first)}
-  Nothing -> throwIO (NumberUnknown n)
+refOf c n = do
+  block <- numbered c.blocks n
+  return $! placeIn block n
+
+-- | The block that holds a number: one of no block is an error.
+numbered :: Blocks -> Word64 -> IO Blocks.Numbers
+numbered blocks n = maybe (throwIO (NumberUnknown n)) return (Blocks.blockOfNumber blocks n)
+
+-- | The place of a number of a block.
+placeIn :: Blocks.Numbers -> Word64 -> BlockRef
+placeIn block n = BlockRef {height = block.height, position = fromIntegral (n - block.first)}
 
 -- | A number that no block of the main chain holds: the folder
 -- contradicts itself.
@@ -855,15 +878,14 @@ twoRecords c n = c.view.element txsName n 2 >>= orFail "txs" . mapM decodeTxReco
 
 -- | The transaction of a number, given its record and the next one.
 placed :: Chain n -> Word64 -> [TxRecord] -> IO Placed
-placed c n recs = case (Blocks.blockOfNumber c.blocks n, recs) of
-  (Nothing, _) -> throwIO (NumberUnknown n)
-  (Just b, t : rest)
-    | n + 1 == b.end -> return (made b t Nothing)
-    | u : _ <- rest -> return (made b t (Just u))
-  _ -> throwIO (TxIdsMissing n 2)
-  where
-    made b record next =
-      Placed {number = n, ref = BlockRef {height = b.height, position = fromIntegral (n - b.first)}, record, next}
+placed c n recs = do
+  block <- numbered c.blocks n
+  let made record next = Placed {number = n, ref = placeIn block n, record, next}
+  case recs of
+    t : rest
+      | n + 1 == block.end -> return (made t Nothing)
+      | u : _ <- rest -> return (made t (Just u))
+    _ -> throwIO (TxIdsMissing n 2)
 
 -- | The tx numbers that @txids@ gives for a key, each once: to be confirmed.
 candidatesOf :: Chain n -> ByteString -> IO [Word64]
@@ -982,11 +1004,13 @@ checkSlots c = return $ case Blocks.newest c.blocks of
 -- outputs it has: up to those of the next transaction, or all that are
 -- left of its block for the last one.
 outputsOf :: Chain n -> Placed -> IO (Word64, Word32)
-outputsOf c t = case Blocks.rowAt c.blocks t.ref.height of
+outputsOf c t = case Blocks.outputsAt c.blocks t.ref.height of
   Nothing -> throwIO (PlaceUnknown t.ref)
-  Just r ->
+  Just (ofBlock, outputs) -> do
     let first = t.record.firstOutput
-     in return (r.firstOutput + fromIntegral first, maybe r.outputCount (.firstOutput) t.next - first)
+        !from = ofBlock + fromIntegral first
+        !n = maybe outputs (.firstOutput) t.next - first
+    return (from, n)
 
 -- | The input of a block that spends an output, if one does: the slot of
 -- the output in @spenders@, with the id of the spender from @txs@.

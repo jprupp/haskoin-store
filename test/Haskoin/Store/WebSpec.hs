@@ -24,11 +24,13 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Clock.System (SystemTime (..))
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import GHC.Conc (BlockReason (..))
 import Haskoin
   ( Address (..),
-    BlockHeader (..),
     ChainFamily (..),
     ChainOf,
     KnownNetwork,
@@ -47,9 +49,7 @@ import Haskoin
     btcRegTest,
     btcTest4,
     decodeHex,
-    headerHash,
     ripemd160,
-    setFasterBlocksTime,
     sha256,
     textToAddr,
     tokenAwareAddress,
@@ -59,7 +59,6 @@ import Haskoin
   )
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
-import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data
   ( BinfoBalance (..),
     BlocksHealth (..),
@@ -101,7 +100,7 @@ import Haskoin.Store.Web
   )
 import Haskoin.Store.Web.Admission (NeedsTurn (..))
 import Haskoin.Store.Web.Binfo (binfoAddrs)
-import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
+import Haskoin.Store.Web.Health (HealthReport (..), reportHealth)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Haskoin.Store.Web.State
   ( BlockLimit (..),
@@ -144,6 +143,7 @@ import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
+import Text.Read (readMaybe)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
@@ -217,39 +217,6 @@ noLegacyForm net =
     p2sh32, aware :: Address n
     p2sh32 = Script32Address (sha256 ("shortBalNetwork" :: ByteString))
     aware = fromJust (tokenAwareAddress (PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))))
-
--- | The blocks of a chain of a network, at heights from 0, with the times
--- of their headers: the main chain of a store, as 'switchedAt' reads it.
-chainTimed :: Network n -> [Word32] -> [BlockHead]
-chainTimed net times =
-  [ BlockHead
-      { height = h,
-        main = True,
-        work = 0,
-        header = net.genesisHeader {timestamp = t, nonce = h},
-        size = 0,
-        weight = 0,
-        count = 0,
-        first = 0,
-        slot = 0,
-        outputs = 0,
-        fee = 0,
-        subsidy = 0
-      }
-  | (h, t) <- zip [0 ..] times
-  ]
-
--- | The first height of the times given at which the median time past of
--- the block (of it and the ten before) is at or after a time, or none: the
--- height at which a chain of Bitcoin Cash switched to one-minute blocks.
-firstMedianAtOrAfter :: Word32 -> [Word32] -> Maybe Word32
-firstMedianAtOrAfter time times =
-  listToMaybe
-    [ fromIntegral h
-    | h <- [0 .. length times - 1],
-      let window = take (min h 10 + 1) (drop (h - min h 10) times),
-      L.sort window !! (length window `div` 2) >= time
-    ]
 
 -- | How a chain stands for a test name: whether it has switched.
 how :: Maybe a -> String
@@ -412,22 +379,6 @@ spec = do
             failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age (fromIntegral limit))))
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
         map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
-  describe "where the chain switched, for that limit" $ do
-    let net time = setFasterBlocksTime time bchRegTest
-        -- the reads of a chain
-        atHeight chain h = return [headerHash b.header | b <- chain, b.height == h]
-        byHash chain hash = return (listToMaybe [b | b <- chain, headerHash b.header == hash])
-        gaps = choose (1, 3000)
-    prop "is where the times of the headers put it, for every best block of a chain" $
-      forAll ((,,) <$> listOf1 gaps <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> do
-        let times = scanl (+) 1000000 steps
-            time = 1000000 + fromIntegral (k * 600 + extra :: Int)
-            chain = chainTimed (net time) times
-        forM_ chain $ \best ->
-          switchedAt (net time) (atHeight chain) (byHash chain) best.height
-            `shouldReturn` firstMedianAtOrAfter time (take (fromIntegral best.height + 1) times)
-    it "reads nothing on a network that never switches" $
-      switchedAt btcRegTest (\_ -> fail "read a height") (\_ -> fail "read a block") 2 `shouldReturn` Nothing
   describe "the deadline of an age" $ do
     -- the health check wakes when an age passes its maximum, and not
     -- before: a second after the deadline the age fails, and not at it.

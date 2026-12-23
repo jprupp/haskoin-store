@@ -244,6 +244,8 @@ pooledRead r pool =
     { net = r.net,
       getBestBlock = Q.getBestBlock r,
       getBlocksAtHeight = Q.getBlocksAtHeight r,
+      getBlockTime = Q.getBlockTime r,
+      getBlockHeight = Q.getBlockHeight r,
       getBlock = Q.getBlock r,
       getBlockHead = Q.getBlockHead r,
       getBlockTxIds = \size b -> Q.txIdPages r b size,
@@ -322,6 +324,8 @@ chainRead r =
     { net = r.net,
       getBestBlock = one (.getBestBlock),
       getBlocksAtHeight = \h -> one (\q -> q.getBlocksAtHeight h),
+      getBlockTime = \h -> one (\q -> q.getBlockTime h),
+      getBlockHeight = \h -> one (\q -> q.getBlockHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
       -- each page on a view of its own, as the other queries, but always

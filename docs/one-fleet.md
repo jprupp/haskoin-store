@@ -68,7 +68,7 @@ xpub request ──▶ tree in Redis (made at once if missing) + pool ──▶ 
   `Haskoin.Store.Fleet.Member`).
 - **Requests** take the tip when they start. A read that finds the tip moved has the request answered again from
   the new tip. No answer mixes two blocks. A height or newest block that an answer gives is the tip's too
-  (`requestBlock` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
+  (`requestHeight` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
   `Haskoin.Store.Common`): never the newest block of the store or of its node, which run ahead of the tip at
   every block. An answer in pieces holds the view until its last piece is written, over HTTP/2 too
   (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction)

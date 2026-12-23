@@ -180,6 +180,7 @@ import Data.Bits
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe qualified as BU
 import Data.Bytewise
   ( Put,
@@ -423,13 +424,14 @@ workOf :: ByteString -> Integer
 workOf bytes = foldl' (\acc at -> acc `shiftL` 64 .|. fromIntegral (word64At bytes at)) 0 [0, 8, 16, 24]
 
 -- | The 8 bytes at an offset of some bytes, which must have them, as a number, most
--- significant byte first.
+-- significant byte first. It keeps nothing alive by a closure, as a read of
+-- memory always ends (@unsafeWithForeignPtr@).
 word64At :: ByteString -> Int -> Word64
-word64At bytes offset = case targetByteOrder of
+word64At (BI.BS memory _) offset = case targetByteOrder of
   LittleEndian -> byteSwap64 word
   BigEndian -> word
   where
-    word = unsafeDupablePerformIO (BU.unsafeUseAsCString bytes (`peekByteOff` offset))
+    word = unsafeDupablePerformIO (BI.unsafeWithForeignPtr memory (`peekByteOff` offset))
 
 -- | A number of a place in 4 bytes, or an error.
 word32 :: String -> Int -> Word32

@@ -150,7 +150,7 @@ data OwnBest = OwnBest
     -- | the time of its header
     time :: !Word32,
     -- | where the chain up to it switched to one-minute blocks, if it has,
-    -- for the limit of @max-age@: finding it reads some two hundred headers
+    -- for the limit of @max-age@
     switched :: !(Maybe BlockHeight)
   }
   deriving (Eq, Show)

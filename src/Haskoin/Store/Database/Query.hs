@@ -19,6 +19,8 @@ module Haskoin.Store.Database.Query
   ( -- * Blocks
     getBestBlock,
     getBlocksAtHeight,
+    getBlockTime,
+    getBlockHeight,
     getBlockHead,
     getBlock,
     blockTxIds,
@@ -116,6 +118,15 @@ getBestBlock r = withChain r C.getBestBlock
 -- process took back.
 getBlocksAtHeight :: DatabaseReader n -> BlockHeight -> IO [BlockHash]
 getBlocksAtHeight r h = withChain r (`C.getBlocksAtHeight` h)
+
+-- | The time in the header of the block of the main chain at a height. A
+-- height above the best block is an error.
+getBlockTime :: DatabaseReader n -> BlockHeight -> IO Word32
+getBlockTime r h = withChain r (`C.getBlockTime` h)
+
+-- | The height of a block, of the main chain or taken back.
+getBlockHeight :: DatabaseReader n -> BlockHash -> IO (Maybe BlockHeight)
+getBlockHeight r h = withChain r (`C.getBlockHeight` h)
 
 -- | The head of a block, of the main chain or taken back.
 getBlockHead :: DatabaseReader n -> BlockHash -> IO (Maybe BlockHead)
