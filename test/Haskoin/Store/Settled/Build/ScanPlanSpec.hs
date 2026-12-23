@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The plan of step 2 of the first build, for a few machines, on a
 -- made-up chain of the size of mainnet, and the size of the regtest
 -- chain.

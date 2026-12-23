@@ -14,8 +14,9 @@
 -- ('Live'), or one view that does not change ('Fixed'): that of a request,
 -- of the fleet, or of 'withSnapshotReader'. A stream of the queries (a
 -- history, the coins of an address) reads one view for as long as it runs,
--- so it is refused on a 'Live' reader, loudly: 'withFixed' gives the
--- reader of one view to run it with.
+-- the pages of a query are all of one view, and a tx number means nothing
+-- outside of its view. So those are refused on a 'Live' reader, loudly:
+-- 'withFixed' gives the reader of one view to run them with.
 module Haskoin.Store.Database.Reader
   ( -- * The reader
     DatabaseReader (..),
@@ -147,21 +148,22 @@ withChain r f = case r.db of
   Live folder -> withHeld folder r.net r.spanBits r.metrics (f . (.chain))
 
 -- | The chain of a reader of one view, for a stream that reads it for as
--- long as it runs. A 'Live' reader throws t'LiveStream', naming what asked.
+-- long as it runs, pages, or a query of tx numbers. A 'Live' reader throws
+-- t'LiveStream', naming what asked.
 fixedChain :: String -> DatabaseReader n -> Chain n
 fixedChain what r = case r.db of
   Fixed held -> held.chain
   Live _ -> throw (LiveStream what)
 
--- | A stream asked of a reader of the newest view, which has no one view to
--- read for as long as the stream runs: a fault of the caller, which should
--- have taken one with 'withFixed'.
+-- | A stream, pages or a query of tx numbers asked of a reader of the
+-- newest view, which has no one view for them: a fault of the caller, which
+-- should have taken one with 'withFixed'.
 newtype LiveStream = LiveStream String
   deriving (Show)
 
 instance Exception LiveStream where
   displayException (LiveStream what) =
-    "A stream of the database (" <> what <> ") was asked of a live reader: it needs one view (withFixed)"
+    "A read of the database (" <> what <> ") was asked of a live reader: it needs one view (withFixed)"
 
 -- | Run an action with a reader of one view: the reader itself if it reads
 -- one, or one of the newest view of the folder, released when the action

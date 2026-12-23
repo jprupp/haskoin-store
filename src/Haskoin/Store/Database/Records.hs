@@ -24,7 +24,7 @@
 --
 -- = The records
 --
--- * __Arrays__ (@blocks@, @txs@, @ids@) and __slots__ (@spenders@): records
+-- * __Arrays__ (@blocks@, @txs@) and __slots__ (@spenders@): records
 --   of a fixed size, numbers most significant byte first, as the stamp
 --   of a slot must be (the sediment library reads stamps most significant
 --   byte first).
@@ -89,6 +89,7 @@ module Haskoin.Store.Database.Records
     -- * Transactions
     TxRecord (..),
     txRecordSize,
+    txPlaceSize,
     encodeTxRecord,
     decodeTxRecord,
     encodeTxId,
@@ -457,11 +458,12 @@ recordHead height r =
 -- Transactions
 -------------------------------------------------------------------------------
 
--- | A transaction, the record of its tx number in the array @txs@: where
--- it is in its block. Its block is the one whose range of tx numbers
--- holds it.
+-- | A transaction, the record of its tx number in the array @txs@: its id
+-- and where it is in its block. Its block is the one whose range of tx
+-- numbers holds it.
 data TxRecord = TxRecord
-  { -- | where its bytes start in the block record
+  { txid :: !TxHash,
+    -- | where its bytes start in the block record
     offset :: !Word32,
     -- | where the coins that it spends start in the undo record
     coins :: !Word32,
@@ -470,22 +472,30 @@ data TxRecord = TxRecord
   }
   deriving stock (Show, Eq, Generic)
 
--- | Bytes of a record of @txs@: three numbers of 4 bytes, most
--- significant first.
+-- | Bytes of a record of @txs@: the id of the transaction
+-- ('encodeTxId'), then its place.
 txRecordSize :: Int
-txRecordSize = 12
+txRecordSize = 32 + txPlaceSize
+
+-- | Bytes of the place of a transaction at the end of its record: three
+-- numbers of 4 bytes, most significant first.
+txPlaceSize :: Int
+txPlaceSize = 12
 
 -- | The bytes of a record of @txs@.
 encodeTxRecord :: TxRecord -> ByteString
-encodeTxRecord r = runPut (mapM_ (putBE @Word32) [r.offset, r.coins, r.firstOutput])
+encodeTxRecord r = encodeTxId r.txid <> runPut (mapM_ (putBE @Word32) [r.offset, r.coins, r.firstOutput])
 
 -- | A record of @txs@ from its bytes.
 decodeTxRecord :: ByteString -> Either String TxRecord
 decodeTxRecord bytes
   | BS.length bytes /= txRecordSize = Left ("a tx record of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (TxRecord <$> getBE @Word32 <*> getBE @Word32 <*> getBE @Word32) bytes
+  | otherwise = do
+      let (h, place) = BS.splitAt 32 bytes
+      txid <- decodeTxId h
+      runGet (TxRecord txid <$> getBE @Word32 <*> getBE @Word32 <*> getBE @Word32) place
 
--- | A record of @ids@: the 32 bytes of a txid, in the order of the
+-- | The 32 bytes of a txid at the start of its record, in the order of the
 -- @Serial@ instance of haskoin-core.
 encodeTxId :: TxHash -> ByteString
 encodeTxId = encode
@@ -494,7 +504,7 @@ encodeTxId = encode
 -- txid, in 7 bytes, the 3 bits after them 0. Those 53 bits are the numeric
 -- transaction identifier of the Blockchain.info API, so the index answers it
 -- too ('txidKeyOfIndex'). About a hundred pairs of transactions of mainnet
--- share a key, and every candidate is confirmed in @ids@.
+-- share a key, and every candidate is confirmed in @txs@.
 txidKey :: TxHash -> ByteString
 txidKey h =
   let bytes = encodeTxId h
@@ -505,7 +515,7 @@ txidKey h =
 txidKeyOfIndex :: Word64 -> ByteString
 txidKeyOfIndex i = BS.take 7 (runPut (putBE @Word64 (i `shiftL` 11)))
 
--- | A txid from a record of @ids@.
+-- | A txid from its 32 bytes.
 decodeTxId :: ByteString -> Either String TxHash
 decodeTxId bytes
   | BS.length bytes /= 32 = Left ("a txid of " <> show (BS.length bytes) <> " bytes")
@@ -738,8 +748,8 @@ decodeBalance bytes = do
 
 -- | An unspent output of an address in @coins@: its amount (8 bytes, most
 -- significant first), its txid (32 bytes), then its script only if it is
--- not the script that haskoin-core makes of the address (pay to a public
--- key, outputs with tokens). The txid is in @ids@ too, under the tx number
+-- not the script that haskoin-core makes of the address (outputs with
+-- tokens). The txid is in @txs@ too, under the tx number
 -- of the key: here a list of unspent outputs reads it with the row, and
 -- not once more for each output.
 encodeCoin :: Address n -> TxHash -> Word64 -> ByteString -> ByteString

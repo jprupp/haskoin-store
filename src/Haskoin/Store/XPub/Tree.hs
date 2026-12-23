@@ -77,18 +77,14 @@ module Haskoin.Store.XPub.Tree
     RangeGroup (..),
     Range (..),
     chainSummary,
-    encodePage,
     decodePage,
-    encodeNode,
     decodeNode,
     encodeRoot,
     decodeRoot,
-    encodeGroup,
     decodeGroup,
 
     -- * Ranges
     rangesOf,
-    mergeRanges,
     encodeMarks,
     decodeMarks,
     groupsOf,
@@ -106,15 +102,12 @@ module Haskoin.Store.XPub.Tree
     PageAt (..),
     Want (..),
     descend,
-    pageSize,
 
     -- * The address lists
-    addressWidth,
     addressList,
     decodeAddresses,
 
     -- * In Redis
-    treeFormat,
     treeKey,
     KeyRead (..),
     Found (..),

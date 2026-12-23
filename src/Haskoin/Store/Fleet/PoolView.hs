@@ -26,7 +26,6 @@ module Haskoin.Store.Fleet.PoolView
     mayHoldAddress,
     mayHoldTx,
     maySpendFrom,
-    viewSize,
 
     -- * The store's view
     Viewing (..),
@@ -254,8 +253,8 @@ listen conn prefix tsize say w = forever $ do
     applyAll v [] = return v
     applyAll v ((at, fields) : more) =
       case readNews fields >>= \news -> maybe (Left "a gap in the news") Right (applyNews v at news) of
-      Right v' -> applyAll v' more
-      Left e -> throwIO (userError e)
+        Right v' -> applyAll v' more
+        Left e -> throwIO (userError e)
     shortNow = redis (cmd ("MGET" : shortKeys)) >>= shortOf
     shortOf = \case
       MultiBulk (Just [a, b, c, d]) -> return (Shortfall (count a) (count b) (count c) (count d))

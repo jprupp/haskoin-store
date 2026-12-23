@@ -67,7 +67,7 @@ import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Haskoin.Store.Database.Folder (FolderFailure (..))
 import Haskoin.Store.Database.Schema (storeVersion, versionTag)
-import Sediment (OpenFailure (..))
+import Sediment (FoldFailure (..), OpenFailure (..))
 import Sediment.Manifest qualified as Lines
 import Sediment.Manifest.Typed (Manifest (..), decodeManifest)
 import Sediment.Names (manifestName)
@@ -257,7 +257,14 @@ folderRefusal = \case
   e@(OtherStoreVersion _ _) -> Just (displayException e <> " " <> action)
   e@(BrokenMended _) -> Just (displayException e <> " Nothing was changed. " <> action)
   BrokenBlocks _ -> Nothing
-  FoldFailed _ -> Nothing
+  e@(FoldFailed (FileDamaged _)) ->
+    Just . unwords $
+      [ displayException e <> ".",
+        "Nothing was changed. The database must be built again:",
+        "check the drive and the memory of this computer, delete the database folder, and start the store.",
+        "haskoin-store --check-database lists every damaged file."
+      ]
+  FoldFailed (FoldFailure _) -> Nothing
   where
     refuse dir what =
       unwords ["The database in", dir, "cannot be opened by this haskoin-store:", what, "Nothing was changed.", action]

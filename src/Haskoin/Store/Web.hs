@@ -126,13 +126,10 @@ module Haskoin.Store.Web
 
     -- * The Date header
     Dated,
-    newDated,
     newDatedAt,
-    dateNow,
     dateNowAt,
 
     -- * Reports
-    onChange,
     onChangeWith,
 
     -- * Health
@@ -733,7 +730,7 @@ withWebApplication config serve = do
           Compression.defaultCompression {Compression.exempt = \req -> pathInfo req == ["events"]}
 
 -- | Give every response the @Date@ header from the store's own clock
--- ('dateNow'), so that Warp does not add its own.
+-- (@dateNow@), so that Warp does not add its own.
 --
 -- Warp keeps the date in a value that it makes again once a second and
 -- does not compute until a response needs it: the first response of the
@@ -741,17 +738,17 @@ withWebApplication config serve = do
 -- stopped in the middle, at the end of its time slice on a busy core,
 -- every response waits until it runs again. This date is made whole by the
 -- first response of each second, which then keeps it for the others
--- ('dateNow'): no response waits for another thread. A thread of its own
+-- (@dateNow@): no response waits for another thread. A thread of its own
 -- that made it would wake an idle store twice a second for no response.
 dated :: IORef Dated -> Middleware
 dated ref app req respond =
   app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
 
--- | The @Date@ header of now, to keep for 'dateNow'.
+-- | The @Date@ header of now, to keep for @dateNow@.
 newDated :: IO (IORef Dated)
 newDated = getCurrentTime >>= newDatedAt
 
--- | 'newDated' at a time given: what a test tells it.
+-- | @newDated@ at a time given: what a test tells it.
 newDatedAt :: UTCTime -> IO (IORef Dated)
 newDatedAt t = evaluate (datedAt t) >>= newIORef
 
@@ -761,7 +758,7 @@ newDatedAt t = evaluate (datedAt t) >>= newIORef
 dateNow :: IORef Dated -> IO C.ByteString
 dateNow ref = getCurrentTime >>= dateNowAt ref
 
--- | 'dateNow' at a time given: what a test tells it.
+-- | @dateNow@ at a time given: what a test tells it.
 dateNowAt :: IORef Dated -> UTCTime -> IO C.ByteString
 dateNowAt ref now = do
   Dated kept header <- readIORef ref
@@ -840,7 +837,7 @@ rerunOnWith pause state run = loopForever $ do
 onChange :: (Eq a) => Int -> STM a -> (a -> IO ()) -> IO b
 onChange gap = onChangeWith (threadDelay gap)
 
--- | 'onChange' with the gap after each report as an action: a test waits
+-- | @onChange@ with the gap after each report as an action: a test waits
 -- for what it says instead of a clock.
 onChangeWith :: (Eq a) => IO () -> STM a -> (a -> IO ()) -> IO b
 onChangeWith pause read' act = go Nothing

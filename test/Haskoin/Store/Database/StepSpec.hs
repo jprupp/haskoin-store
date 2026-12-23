@@ -11,7 +11,7 @@
 -- those of the blocks.
 --
 -- The outputs that a block spends are found in the model as the store
--- will find them: the txid in the index, confirmed in @ids@, the place of
+-- will find them: the txid in the index, confirmed in @txs@, the place of
 -- the output from @txs@ and @blocks@, and an empty slot in @spenders@.
 module Haskoin.Store.Database.StepSpec
   ( spec,
@@ -33,7 +33,7 @@ import Control.Monad (foldM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
-import Data.List (find, nub)
+import Data.List (find, nub, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromJust)
@@ -74,24 +74,40 @@ spec = describe "blockStep" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
       (inp, pb, node) <- lastOf steps
-      orphan (blockStep (withSource (const Nothing) inp) pb node) `shouldBe` True
+      refusal (blockStep (withSource (const Nothing) inp) pb node)
+        `shouldBe` Just (OrphanInput (OutPoint (coinbaseHash 1) 0))
       either (const False) (const True) (blockStep inp pb node) `shouldBe` True
   it "fails as an orphan for an output that a block spends twice" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0, OutPoint (coinbaseHash 2) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
       (inp, pb, node) <- lastOf steps
       let same _ = inp.source (OutPoint (coinbaseHash 1) 0)
-      orphan (blockStep (withSource same inp) pb node) `shouldBe` True
+      refusal (blockStep (withSource same inp) pb node) `shouldBe` Just (OrphanInput (OutPoint (coinbaseHash 2) 0))
+  it "says what is wrong with an undo record that does not fit the block" $ do
+    let blocks = spending [[OutPoint (coinbaseHash 1) 0, OutPoint (coinbaseHash 2) 0]]
+    withSteps btcRegTest blocks $ \_ _ steps -> do
+      (inp, pb, node) <- lastOf steps
+      let refused undo = maybe "" show (refusal (blockStep (withUndo undo inp) pb node))
+          spenders = concatMap (map (show . txHash) . drop 1 . (.txs)) blocks
+          StepInput _ _ _ _ _ _ _ undoRecord _ = inp
+      full <- maybe (fail "the block has no undo record") return undoRecord
+      refused Nothing `shouldContain` "a block that spends coins has no undo data"
+      refused (Just (B.dropEnd 1 full)) `shouldContain` "the undo data ends early"
+      -- a record of one transaction, which spends nothing
+      refused (Just "\1\0") `shouldContain` ("0 coins for the 2 inputs of transaction " <> concat spenders)
   where
     lastOf xs = if null xs then fail "no blocks" else return (last xs)
-    orphan = \case
-      Left Orphan -> True
-      _ -> False
+    refusal = either Just (const Nothing)
 
 -- | The input of a step with another way to find the outputs it spends.
 withSource :: (OutPoint -> Maybe Source) -> StepInput n -> StepInput n
 withSource f (StepInput net keyed spanBits first firstOutput subsidy places undo _) =
   StepInput net keyed spanBits first firstOutput subsidy places undo f
+
+-- | The input of a step with another undo record.
+withUndo :: Maybe ByteString -> StepInput n -> StepInput n
+withUndo undo (StepInput net keyed spanBits first firstOutput subsidy places _ source) =
+  StepInput net keyed spanBits first firstOutput subsidy places undo source
 
 -- | The id of the coinbase of a height.
 coinbaseHash :: BlockHeight -> TxHash
@@ -190,9 +206,8 @@ locate :: Model -> OutPoint -> Maybe Source
 locate m o = do
   payloads <- M.lookup (R.txidKey o.hash) m.index
   n <- either (const Nothing) Just . R.decodeTxNumber =<< lastOf payloads
-  ident <- record m idsName 32 (fromIntegral n)
-  unless' (ident == R.encodeTxId o.hash)
   r <- either (const Nothing) Just . R.decodeTxRecord =<< record m txsName R.txRecordSize (fromIntegral n)
+  unless' (r.txid == o.hash)
   b <- find (\b -> b.first <= fromIntegral n && fromIntegral n < b.first + fromIntegral b.count) (blockRecords m)
   let position = fromIntegral n - b.first
       end
@@ -268,8 +283,7 @@ plainModel net keyed spanBits chain' =
     { arrays =
         M.fromList
           [ (blocksName, B.concat (map blockRecord chain'.blocks)),
-            (txsName, B.concat (concatMap txRecords chain'.blocks)),
-            (idsName, B.concat [R.encodeTxId t.txid | t <- chain'.txs])
+            (txsName, B.concat (concatMap txRecords chain'.blocks))
           ],
       slots = M.fromList [(o.number, R.encodeSpender Spender {tx = fromIntegral n, input}) | o <- chain'.outputs, Just (n, input) <- [o.spender]],
       grown = fromIntegral (length chain'.outputs),
@@ -307,8 +321,8 @@ plainModel net keyed spanBits chain' =
       let sizes = [B.length (encode tx) | tx <- b.block.txs]
           start = 80 + B.length (encode (VarInt (fromIntegral (length sizes))))
           undoPlaces = either error id (blockTxPlaces net start sizes b.undo)
-       in [ R.encodeTxRecord R.TxRecord {offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}
-          | (i, offset, firstOutput) <- zip3 [0 .. length sizes - 1] (scanl (+) start sizes) (scanl (+) 0 (outputsOf b))
+       in [ R.encodeTxRecord R.TxRecord {txid = txHash tx, offset = fromIntegral offset, coins = coinsAt undoPlaces i, firstOutput = fromIntegral firstOutput}
+          | (i, tx, offset, firstOutput) <- zip4 [0 ..] b.block.txs (scanl (+) start sizes) (scanl (+) 0 (outputsOf b))
           ]
     coinsAt undoPlaces i = maybe (error "no place of a transaction") snd (T.txPlace undoPlaces i)
     addresses =

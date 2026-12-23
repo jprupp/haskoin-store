@@ -48,8 +48,8 @@ data BlockHead = BlockHead
     count :: !Int,
     -- | the number of its first transaction: how many transactions the
     -- blocks before it in its chain have, 0 for the genesis block. The
-    -- histories of the addresses name transactions by number, each in a
-    -- t'Haskoin.Store.Database.Records.Entry'
+    -- histories of the addresses name transactions by number
+    -- (@Entry@ of "Haskoin.Store.Database.Records")
     first :: !Word64,
     -- | the slot of its first transaction in the table @txs@
     -- ("Haskoin.Store.Database.Schema"): the slots of a block follow each

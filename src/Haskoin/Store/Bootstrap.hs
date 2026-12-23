@@ -193,7 +193,6 @@ import Haskoin.Store.Database.Schema
     blocksName,
     coinsKeySize,
     coinsName,
-    idsName,
     leftForGoodTag,
     spendersName,
     tokensName,
@@ -519,7 +518,6 @@ folderWith f b node = do
       BlockArrays
         { blocks = pathOf builder blocksName,
           txs = pathOf builder txsName,
-          ids = pathOf builder idsName,
           txids = txidsPath
         }
       chain
@@ -547,8 +545,9 @@ folderWith f b node = do
           tasks = extractAtOnce cores memory (B.length bits)
       (,) buckets <$> extractCoins tasks (tasks + (tasks + 3) `div` 4) node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
     b.tell "writing the coins"
-    -- a record of the run is never larger than that of its coin
-    coinRecords <- newKeyBuckets tables "coin-records" coinsKeySize (keyBucketsFor limit (fromIntegral found.written))
+    -- a record of the run is larger than that of its coin by 12 bytes, or
+    -- smaller when it leaves the script out
+    coinRecords <- newKeyBuckets tables "coin-records" coinsKeySize (keyBucketsFor limit (fromIntegral found.written + 12 * found.coins))
     let coinTasks = max 1 (min cores (memory `div` 2 `div` coinTaskBytes))
     coins <- coinRecordsOf coinTasks b.net keyed firstTxs b.buildDir buckets coinRecords
     unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
@@ -571,7 +570,6 @@ folderWith f b node = do
           counts =
             [ (blocksName, fromIntegral top + 1),
               (txsName, txCount),
-              (idsName, txCount),
               (spendersName, outputCount)
             ],
           bounds = [(spendersName, txCount)],

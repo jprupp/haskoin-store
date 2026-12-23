@@ -1,0 +1,174 @@
+-- | Reads of the chain when the chain changes between two of them, and the
+-- lookup of many keys: an answer is of one block and one view, or it is
+-- refused. The changes are made between the reads by the test itself, not
+-- by a thread beside it.
+module Haskoin.Store.Database.ViewReadsSpec (spec) where
+
+import Control.Concurrent (getNumCapabilities, myThreadId)
+import Control.Exception (evaluate)
+import Control.Monad (replicateM_, void)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Bytewise (putBE, runPut)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (nub)
+import Data.Word (Word32)
+import Haskoin
+  ( Address,
+    BlockHash,
+    LockTime (..),
+    Net (BtcRegTest),
+    OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    Tx (..),
+    TxHash,
+    TxIn (..),
+    TxOut (..),
+    btcRegTest,
+    scriptToAddressBS,
+    txHash,
+  )
+import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Common (StoreRead (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), TxData (..), zeroBalance)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
+import Haskoin.Store.Database.Bodies (chainTxData)
+import Haskoin.Store.Database.Chain qualified as C
+import Haskoin.Store.Database.Folder (FolderOptions (..))
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), LiveStream (..), withChain)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Histories (mine, openWith, revert, startChain)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.TestBlocks (coinbaseTx, script)
+import System.FilePath ((</>))
+import Test.Hspec
+
+spec :: Spec
+spec = describe "The reads of the chain" $ do
+  describe "of the ids of a block, from a head read before a reorganisation" $ do
+    it "are those of the block when it was taken back for another" $
+      withDb $ \db -> do
+        replicateM_ 2 (mine db [])
+        b <- headOf db =<< mine db [paying 1]
+        revert db
+        _ <- mine db [paying 2]
+        Q.blockTxIds db b `shouldReturn` idsWith (paying 1)
+    it "are those of the block when it came back to the chain" $
+      withDb $ \db -> do
+        replicateM_ 2 (mine db [])
+        h <- mine db [paying 1]
+        revert db
+        b <- headOf db h
+        b.main `shouldBe` False
+        mine db [paying 1] `shouldReturn` h
+        Q.blockTxIds db b `shouldReturn` idsWith (paying 1)
+    it "are of one block in all its pages, or refused once the block is forgotten" $
+      withDb $ \db -> do
+        replicateM_ 2 (mine db [])
+        h <- mine db [paying 1]
+        b <- headOf db h
+        case (chainRead db).getBlockTxIds 1 b of
+          [page1, page2] -> do
+            one <- page1
+            revert db
+            _ <- mine db [paying 2]
+            two <- page2
+            one <> two `shouldBe` idsWith (paying 1)
+            replicateM_ 3 (mine db [])
+            page2 `shouldThrow` (== C.LeftBlockUnknown h)
+          pages -> expectationFailure (show (length pages) <> " pages")
+  it "of a transaction are all of one view, also when its block is taken back and forgotten between them" $
+    withDb $ \db -> do
+      a <- mine db []
+      _ <- mine db []
+      _ <- mine db [paying 1]
+      -- the block at height 1 is not where the reader looks first, so the
+      -- read asks where it is; the block at height 3 goes then
+      Just right <- getBlockFileVal db a
+      noteMoved db a (BlockFileVal {block = right.block {offset = right.block.offset + 1}, undo = right.undo})
+      asked <- newIORef (0 :: Int)
+      writeIORef db.relocate $ \_ -> do
+        atomicModifyIORef' asked (\n -> (n + 1, ()))
+        revert db
+        replicateM_ 4 (mine db [])
+        return (Just right)
+      found <- chainTxData db [(txHash (coinbase 1), BlockRef 1 0), (txHash (paying 1), BlockRef 3 1)]
+      map (.tx) found `shouldBe` [coinbase 1, paying 1]
+      readIORef asked `shouldReturn` 1
+  it "that give pages, or take or give tx numbers, are refused on a reader of the newest view" $
+    withDb $ \db -> do
+      _ <- mine db []
+      addr <- payee
+      let refused what act = act `shouldThrow` (\(LiveStream w) -> w == what)
+      refused "historyPages" (void (Q.historyPages db addr Nothing 0 10 10 (\_ -> return [()])))
+      refused "unspentPages" (void (Q.unspentPages db Nothing addr 0 10 10 (const ())))
+      refused "getTxIdsIn" (void (Q.getTxIdsIn db [(0, BlockRef 0 0)]))
+      refused "startNumber" (void (Q.startNumber db (BlockRef 0 0) >>= evaluate))
+      refused "getEntriesFrom" (void (Q.getEntriesFrom db 0 [addr]))
+      refused "withPlaces" (Q.withPlaces db (\places -> void (Q.placeAt places 0)))
+  it "of many balances and places are made on several threads, in the order asked" $
+    withDb $ \db -> do
+      replicateM_ 2 (mine db [])
+      addr <- payee
+      cores <- getNumCapabilities
+      others <- mapM (either fail return . scriptToAddressBS . unusedScript) [1 .. 300]
+      let -- a list that is cut in five pieces, or one a core if they are fewer
+          pieces = min 5 cores
+          addrs = take 150 others <> [addr] <> drop 150 others
+          ids = map (txHash . paying) [1 .. 300]
+          asked = take 150 ids <> [txHash (coinbase 2)] <> drop 150 ids <> [txHash (coinbase 1)]
+      threads <- newIORef []
+      let note = myThreadId >>= \t -> atomicModifyIORef' threads (\ts -> (t : ts, ()))
+          used = length . nub <$> readIORef threads <* writeIORef threads []
+      withChain db $ \c -> do
+        let v = c.view
+            c' = c {C.view = v {C.find = \n k -> note >> v.find n k, C.candidates = \n k -> note >> v.candidates n k}}
+        balances <- C.getBalances c' addrs
+        map (.address) balances `shouldBe` addrs
+        [b | b <- balances, b /= zeroBalance b.address] `shouldSatisfy` ((== [addr]) . map (.address))
+        used `shouldReturn` pieces
+        found <- C.findTxs c' asked
+        map (fmap (.ref)) found `shouldBe` [(txHash (coinbase 2), BlockRef 2 0), (txHash (coinbase 1), BlockRef 1 0)]
+        used `shouldReturn` pieces
+        -- a few stay on the thread that asks
+        _ <- C.getBalances c' (take 10 addrs)
+        used `shouldReturn` 1
+
+-- | An empty chain with block files, which keeps two blocks: one taken back
+-- is forgotten when the chain is two blocks past its height.
+withDb :: (DatabaseReader 'BtcRegTest -> IO a) -> IO a
+withDb f = withSystemTempDirectory "haskoin-store-view-reads-" $ \dir ->
+  openWith FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024} btcRegTest (dir </> "db") $ \db ->
+    startChain db >> f db
+
+headOf :: DatabaseReader 'BtcRegTest -> BlockHash -> IO BlockHead
+headOf db h = Q.getBlockHead db h >>= maybe (fail "no head of the block") return
+
+coinbase :: Int -> Tx 'BtcRegTest
+coinbase = coinbaseTx . fromIntegral
+
+-- | A transaction that spends the coinbase of height 1 and pays an amount.
+paying :: Int -> Tx 'BtcRegTest
+paying amount =
+  Tx
+    1
+    [TxIn (OutPoint (txHash (coinbase 1)) 0) "" (Sequence maxBound)]
+    [TxOut (Satoshi (fromIntegral amount)) script]
+    []
+    (LockTime 0)
+
+-- | The ids of a block at height 3 with a transaction.
+idsWith :: Tx 'BtcRegTest -> [TxHash]
+idsWith tx = [txHash (coinbase 3), txHash tx]
+
+-- | The address that every output pays.
+payee :: IO (Address 'BtcRegTest)
+payee = either fail return (scriptToAddressBS script)
+
+-- | A script of an address that nothing pays.
+unusedScript :: Word32 -> ByteString
+unusedScript i = "\x76\xa9\x14" <> B.replicate 16 0x22 <> runPut (putBE i) <> "\x88\xac"

@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 module Haskoin.Store.Web.CertificatesSpec (spec) where
 
 import Data.ByteString.Char8 qualified as BC

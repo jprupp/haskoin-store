@@ -48,8 +48,10 @@ import Haskoin.Store
     runWebSocket,
     withStore,
   )
+import Haskoin.Store.Check (checkDatabase, databasesOf)
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
+import Haskoin.Store.Database.Version (folderRefusal)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, logWarn, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
@@ -129,6 +131,8 @@ data Config = Config
     -- follows
     net :: !(Maybe String),
     version :: !Bool,
+    -- | check the database's files and exit, starting nothing else
+    checkDatabase :: !Bool,
     debug :: !Bool,
     webLimits :: !WebLimits,
     redisURL :: !(Maybe String),
@@ -249,7 +253,7 @@ defConfig = do
     env "BLOCK_CACHE_MB" Nothing (fmap Just . readMaybe)
   replaceOldDatabase <-
     env "REPLACE_OLD_DATABASE" False parseBool
-  return Config {version = False, ..}
+  return Config {version = False, checkDatabase = False, ..}
   where
     tickerString =
       "https://api.blockchain.info/ticker"
@@ -353,6 +357,17 @@ config c = do
       long "version"
         <> short 'v'
         <> help "Show version"
+  checkDatabase <-
+    switch $
+      long "check-database"
+        <> help
+          ( unwords
+              [ "Read the files of the database of the network (of each network in --dir, without --net) and",
+                "compare them with their checksums, print each damaged file and the result, and exit: 0 if all",
+                "are sound, 1 if not. Starts no node, Redis or web server, and is safe beside a running store.",
+                "Files changed in place are not covered"
+              ]
+          )
   debug <-
     flag c.debug True $
       long "debug"
@@ -597,6 +612,15 @@ main = handle startupError $ do
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
+  when c.checkDatabase $ do
+    name <- case c.net of
+      Nothing -> return Nothing
+      Just n -> either (throwIO . StartupError . T.pack) (return . Just . (.name)) (networkReader n)
+    found <- databasesOf c.dir name
+    folders <- either (throwIO . StartupError . T.pack) return found
+    (output, sound) <- checkDatabase folders
+    mapM_ putStrLn output
+    if sound then exitSuccess else exitWith (ExitFailure 1)
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -615,8 +639,8 @@ main = handle startupError $ do
     -- EX_CONFIG of sysexits: the units do not restart it
     -- (RestartPreventExitStatus=78), since only the operator can settle it
     startupError e
-      | Just (s :: DatabaseRefused) <- fromException e = do
-          hPutStrLn stderr ("haskoin-store: " <> displayException s)
+      | Just why <- refusedOf e = do
+          hPutStrLn stderr ("haskoin-store: " <> why)
           exitWith (ExitFailure 78)
     -- EX_TEMPFAIL of sysexits: a reorganisation deeper than the store
     -- keeps left the marker @rebuild@, and the next start builds the
@@ -631,6 +655,13 @@ main = handle startupError $ do
         hPutStrLn stderr ("haskoin-store: " <> msg)
         exitWith (ExitFailure 1)
       Nothing -> throwIO e
+    -- a folder found damaged while the store runs stops it from the
+    -- thread of the folds, which is linked to this one
+    refusedOf :: SomeException -> Maybe String
+    refusedOf e
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = refusedOf inner
+      | Just (s :: DatabaseRefused) <- fromException e = Just (displayException s)
+      | otherwise = fromException e >>= folderRefusal
     rebuildOf :: SomeException -> Maybe RebuildNeeded
     rebuildOf e
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner

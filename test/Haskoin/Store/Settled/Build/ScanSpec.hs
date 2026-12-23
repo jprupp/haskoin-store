@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Step 2 of the first build on the regtest folder, into a temporary
 -- folder: every file is read back and compared with @chain.json@ and with
 -- the records of the reference in Haskell, which

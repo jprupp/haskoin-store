@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- What a bootstrap writes of the blocks and their transactions: the
--- arrays @blocks@, @txs@ and @ids@ of the folder, and the records of the
+-- arrays @blocks@ and @txs@ of the folder, and the records of the
 -- index of the ids ("Haskoin.Store.Database.Schema"), with the encoders
 -- that the import of a block uses.
 --
@@ -45,6 +45,7 @@ import Haskoin.Store.Database.Records
     encodeBlockRecord,
     encodeTxNumber,
     txNumber32,
+    txPlaceSize,
     txRecordSize,
     txidKey,
   )
@@ -65,8 +66,9 @@ data BlockFacts = BlockFacts
     fee :: !Word64,
     -- | the ids of its transactions, in its order, 32 bytes each
     txids :: !ByteString,
-    -- | the places of its transactions, 12 bytes each: the records of the
-    -- array @txs@ ('Haskoin.Store.Database.Records.TxRecord')
+    -- | the places of its transactions, 12 bytes each: the ends of their
+    -- records in the array @txs@, after the ids
+    -- ('Haskoin.Store.Database.Records.TxRecord')
     places :: !ByteString
   }
   deriving (Eq, Show)
@@ -96,17 +98,16 @@ getFacts = do
   fee <- getBE @Word64
   count <- fromIntegral <$> getBE @Word32
   txids <- getByteString (32 * count)
-  places <- getByteString (txRecordSize * count)
+  places <- getByteString (txPlaceSize * count)
   pure BlockFacts {hash, height, size, weight, outputs, fee, txids, places}
 
 -- | The files of a sediment folder that the blocks fill: the arrays
--- @blocks@, @txs@ and @ids@ ("Haskoin.Store.Database.Schema"), and a file
+-- @blocks@ and @txs@ ("Haskoin.Store.Database.Schema"), and a file
 -- of the records of the index @txids@ (key, then payload) that
 -- @Sediment.Build.addIndex@ takes.
 data BlockArrays = BlockArrays
   { blocks :: !FilePath,
     txs :: !FilePath,
-    ids :: !FilePath,
     txids :: !FilePath
   }
 
@@ -122,27 +123,26 @@ blockArrays net files chain firstOutputs factFiles = do
   seen <- newIORef (0 :: Int)
   withBinaryFile files.blocks ReadWriteMode $ \blocks ->
     withBinaryFile files.txs ReadWriteMode $ \txs ->
-      withBinaryFile files.ids ReadWriteMode $ \ids ->
-        withBinaryFile files.txids WriteMode $ \txids ->
-          forM_ factFiles $ \path -> do
-            bytes <- B.readFile path
-            forM_ (factsIn path bytes) $ \f -> do
-              b <- maybe (throwIO (FileError path "a block of the facts is not in the chain")) pure (chain V.!? fromIntegral f.height)
-              unless (b.block.hash == f.hash) $ throwIO (FileError path "a block of the facts is not that of its height")
-              let h = fromIntegral f.height
-                  first = firsts V.! h
-                  count = B.length f.txids `div` 32
-              unless (B.length f.places == txRecordSize * count && count == b.block.txCount) $
-                throwIO (FileError path "the facts of a block do not have its transactions")
-              putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
-              putAt txs (fromIntegral first * txRecordSize) f.places
-              putAt ids (fromIntegral first * 32) f.txids
-              numbers <- either (throwIO . FileError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
-              B.hPut txids . B.concat $
-                [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber number
-                | (i, number) <- zip [0 ..] numbers
-                ]
-              modifyIORef' seen (+ 1)
+      withBinaryFile files.txids WriteMode $ \txids ->
+        forM_ factFiles $ \path -> do
+          bytes <- B.readFile path
+          forM_ (factsIn path bytes) $ \f -> do
+            b <- maybe (throwIO (FileError path "a block of the facts is not in the chain")) pure (chain V.!? fromIntegral f.height)
+            unless (b.block.hash == f.hash) $ throwIO (FileError path "a block of the facts is not that of its height")
+            let h = fromIntegral f.height
+                first = firsts V.! h
+                count = B.length f.txids `div` 32
+            unless (B.length f.places == txPlaceSize * count && count == b.block.txCount) $
+              throwIO (FileError path "the facts of a block do not have its transactions")
+            putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
+            putAt txs (fromIntegral first * txRecordSize) . B.concat $
+              concat [[B.take 32 (B.drop (32 * i) f.txids), B.take txPlaceSize (B.drop (txPlaceSize * i) f.places)] | i <- [0 .. count - 1]]
+            numbers <- either (throwIO . FileError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
+            B.hPut txids . B.concat $
+              [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber number
+              | (i, number) <- zip [0 ..] numbers
+              ]
+            modifyIORef' seen (+ 1)
   done <- readIORef seen
   unless (done == V.length chain) $
     throwIO (FileError files.blocks ("facts of " <> show done <> " blocks, for a chain of " <> show (V.length chain)))

@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reading its addresses at the cap. Until now one request about a public
   xpub with a million used addresses could take a minute and a half and
   4 GB of memory.
+- **A check of the database's files**, `haskoin-store --check-database`: it
+  compares each file that is written once and never changed with the
+  checksum in the manifest, prints a line for each damaged file and a last
+  line with the result (the files and size checked, or that the database
+  must be built again), and exits 0 when all are sound, 1 otherwise. It
+  starts no node, Redis or web server and is safe beside a running store.
+  It does not cover files that are changed in place (arrays, slots, the
+  undo list). A running store checks a file before it merges it with
+  others, and stops with 78 if it is damaged.
 - **A count of lost messages of the mempool**, the StatsD counter
   `store.mempool_lost`: each gap in the node's ZeroMQ messages that the
   mempool mirror hears, which makes it read the node's whole mempool again.
@@ -49,6 +58,21 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   version 35: a folder of version 34, of the development of 4.0.0, is built
   again. Lists of unspent outputs no longer look each id up. On testnet4 the
   database takes 2.6 GB, 0.3 GB more than without the ids.
+- **The spenders of a block's outputs are named in fewer reads.** The ids
+  of a list of transactions are read in the order of the chain, each once,
+  whatever the order of the list.
+- **The id and the place of a transaction are one record**, in the table
+  `txs` of a database of version 36: a folder of version 35, of the
+  development of 4.0.0, is built again. The read that confirms the id of a
+  transaction says where its bytes and its outputs are too, where that took
+  three reads. The size of the database is the same; a list of the ids of a
+  block reads 44 bytes for each id, not 32, in one read as before.
+- **Blocks asked for with `notx=true` read one id, not all.** The ids of
+  all the transactions were read, and all but that of the coinbase left
+  out of the answer.
+- **The transactions of one address are read without its balance.** The
+  balance was read first, to know whether the address was used, and then
+  its history from the same place of the table.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background

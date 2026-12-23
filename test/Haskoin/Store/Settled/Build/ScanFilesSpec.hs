@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The files of step 2 of the first build: their names, and the bytes
 -- of the totals of a block.
 module Haskoin.Store.Settled.Build.ScanFilesSpec (spec) where

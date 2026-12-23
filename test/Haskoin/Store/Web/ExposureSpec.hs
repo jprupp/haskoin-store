@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The rules of @POST \/transactions?protect=true@
 -- ("Haskoin.Store.Web.Exposure"), on transactions made here, with parents
 -- and balances given as the view of a request would have them: no store,

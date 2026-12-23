@@ -1,7 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The table of blocks: records written out in hex, the values that a
 -- record cannot hold, and the blocks of a table of four made-up blocks.
 module Haskoin.Store.Settled.Files.BlocksSpec (spec) where

@@ -1,5 +1,3 @@
-{-# LANGUAGE BangPatterns #-}
-
 -- |
 -- Module      : Haskoin.Store.Database.Blocks
 -- Copyright   : (c) Haskoin Developers

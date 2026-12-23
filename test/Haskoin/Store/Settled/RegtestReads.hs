@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | The regtest data of "Haskoin.Store.Settled.RegtestData" as the readers of
 -- the bootstrap read it: the key of @xor.dat@, the survey of a folder and the blocks of each file of the
 -- main chain. Also the places of @files.json@, in the types of the

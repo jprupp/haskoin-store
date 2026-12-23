@@ -84,7 +84,6 @@ module Haskoin.Store.Fleet.Member
     -- * Extended public keys
     CacheMetrics (..),
     fleetQuery,
-    xpubTrees,
     Wallet (..),
     KeyTotals (..),
     walletRead,
@@ -128,7 +127,7 @@ import Control.Concurrent.STM
     swapTVar,
     writeTVar,
   )
-import Control.Exception (finally, handle, throwIO, try)
+import Control.Exception (handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, join, unless, when)
 import Crypto.Random (getRandomBytes)
 import Data.Bifunctor (first)
@@ -1539,10 +1538,7 @@ answeringFrom m given tip action = case decodeSmall tip of
                       writeIORef checked True
                     _ -> throwIO TipMoved
         found = writeIORef checked True
-    -- what a list read in pages holds is let go here, once the body is
-    -- sent: the view is still held ('atEnd')
     action pin r (viewedPool given (redisPool m.db.net m.redis m.keys pin found)) confirm
-      `finally` (atomicModifyIORef' pin.held ([],) >>= sequence_)
 
 -------------------------------------------------------------------------------
 -- Extended public keys
@@ -1804,7 +1800,7 @@ data Wallet (n :: Net) = Wallet
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
     -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
-    -- for all its pages
+    -- for all its pages, and the loose addresses only with 'Haskoin.Store.XPub.Tree.Funded'
     coinParts :: ![CoinPart n],
     -- | the loose addresses that a key has, with their place: those below
     -- a cut, members of their key, not loose; and those past a cut that
@@ -2118,11 +2114,10 @@ walletRead m pin r pool p xs loose0 = do
       chainNewest =
         HashMap.fromList
           [(s.balance.address, e.number) | k <- keyReads, pg <- k.pages, s <- pg.slots, e <- take 1 s.entries]
-  looseBals <- Q.getBalances r loose
-  let looseParts =
-        [ Part {address = a, origin = Loose, posted = [], history = Tallied b.txs}
-        | (a, b) <- zip loose looseBals
-        ]
+  -- the join of transactions reads what it needs of the loose addresses by
+  -- itself; only the coins need their balances here
+  looseBals <- if p == T.Funded then Q.getBalances r loose else return []
+  let looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
       coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter

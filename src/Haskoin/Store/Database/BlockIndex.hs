@@ -39,6 +39,7 @@
 module Haskoin.Store.Database.BlockIndex
   ( -- * Places
     getBlockFileVal,
+    placesOf,
     getRawBlock,
     holdsBlock,
     noteMoved,
@@ -69,6 +70,7 @@ import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (decode, encode)
 import Data.Char (isHexDigit)
 import Data.IORef (readIORef)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (BlockHash, headerHash)
@@ -110,14 +112,22 @@ getBlockFileVal r h =
     Just v -> return (Just v)
     Nothing -> withChain r $ \c -> return (recordedPlaces c h)
 
+-- | 'getBlockFileVal' of a block whose record the caller has: no view is
+-- taken, so the places are never missing because the newest view has no
+-- such block any more.
+placesOf :: DatabaseReader n -> BlockRecord -> IO BlockFileVal
+placesOf r b = fromMaybe (placesIn b) <$> movedPlaces (readerFolder r) b.hash
+
+-- | The places in the record of a block.
+placesIn :: BlockRecord -> BlockFileVal
+placesIn b = BlockFileVal {block = b.block, undo = b.undo}
+
 -- | The places that the folder recorded for a block, kept with one taken
 -- back.
 recordedPlaces :: Chain n -> BlockHash -> Maybe BlockFileVal
 recordedPlaces c h = ofMain <|> ((.places) <$> leftBlock c h)
   where
-    ofMain = do
-      b <- recordAt c =<< Blocks.heightOf c.blocks h
-      if b.hash == h then Just BlockFileVal {block = b.block, undo = b.undo} else Nothing
+    ofMain = placesIn <$> (recordAt c =<< Blocks.heightOf c.blocks h)
 
 -- | Note where a read found a block in the node's files: kept in memory
 -- only. That is enough. The files left for good do not rise after a start

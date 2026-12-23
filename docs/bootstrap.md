@@ -116,10 +116,10 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    spends. It refuses a spend of an output that does not exist, an output
    spent twice, and a spend before its output.
 5. **The blocks, transactions and spenders** (`Haskoin.Store.Bootstrap.Blocks`): the `blocks` table, one record for
-   each height, with the places of the block and its undo record in the node's files; the `txs` and `ids` tables, one
-   record for each transaction in the order of the chain, so that the position of a record is the tx number; the `txids`
-   index, from the ids of the facts; and the `spenders` table, from the file of the join, with each stamp turned to the
-   order of the other tables (most significant byte first).
+   each height, with the places of the block and its undo record in the node's files; the `txs` table, one record
+   for each transaction, its id and its place, in the order of the chain, so that the position of a record is the
+   tx number; the `txids` index, from the ids of the facts; and the `spenders` table, from the file of the join, with
+   each stamp turned to the order of the other tables (most significant byte first).
 6. **The addresses** (`Haskoin.Store.Bootstrap.Rows`): the fundings of each block file are spread, each with its
    spender read from the flat file, to the buckets of their addresses. The step knows how many transactions the chain
    has before each block, so it turns the place of each funding and of each spend into a tx number. There is a bucket for
@@ -173,6 +173,25 @@ files, so a coin lost, doubled or mangled shows in one of the two numbers.
 `Haskoin.Store.Bootstrap.EqualSpec` builds a database both ways from made-up chains of both networks and
 compares every record, which proves the records of the bootstrap against the steps of the import.
 `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times each step on a made-up chain.
+
+## Checking the files of the database
+
+`haskoin-store --check-database` reads the files of the database and compares each with the checksum that the
+manifest holds of it. It prints a line for each damaged file and a last line with the result: the files and size
+checked, or that the database must be built again. It exits 0 when every file is sound and 1 otherwise. It starts no
+node, Redis or web server and needs none of their settings; it only reads, so it is safe beside a running store.
+Give `--dir` and, for one network, `--net`; without `--net` it checks the database of each network in `--dir`.
+
+A running store makes the same comparison only when it merges files: each file is checked before it is read to be
+written anew. If one is damaged, the store writes nothing, says which file it is, and stops with status 78, which
+systemd does not start again. It checks nothing when it starts or answers a request.
+
+A damaged file is not repaired. Stop the store, delete the `db` folder of the network, and start the store, which
+builds the database again from the node's files, as above.
+
+The check covers the files that are written once and never changed (`.idx`, `.dir`, `.run`, `.keys`). It does not
+cover a file that is changed in place (the arrays, the slots and the undo list): a damage there is not found. It
+checks the files as they are now, and says nothing of what the store read before.
 
 ## What it needs
 

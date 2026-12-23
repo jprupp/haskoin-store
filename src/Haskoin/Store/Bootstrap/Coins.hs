@@ -242,6 +242,12 @@ bucketPath build = (coinsFolder build </>) . printf "%04d"
 -- repeated, and which are therefore not in the set of the node
 -- (@IsBIP30Unspendable@ of @validation.cpp@ of both nodes): 91722 and
 -- 91812. Bitcoin Cash shares them.
+--
+-- A store that imports these blocks one by one does not leave them out,
+-- and still answers the same: each of the four coinbases pays only a bare
+-- public key, which has no address, so none has a row in @coins@, a
+-- balance or a history. The other tables have both transactions of an id
+-- either way, and a read by txid takes the later one.
 isBip30Unspendable :: BlockHeight -> BlockHash -> Bool
 isBip30Unspendable height hash =
   (height == 91722 && is "00000000000271a2dc26e7667f8419f2e15416dc6955e5a6c6cdf3f2574dd08e")

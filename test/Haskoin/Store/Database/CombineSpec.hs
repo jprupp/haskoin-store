@@ -196,7 +196,7 @@ goldens :: [(String, ByteString, [Text])]
 goldens =
   [ ("a block record", encodeBlockRecord block0, blockHex <> ["000000000000000000000000"]),
     ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["0000006400000028", "01", "000000"]),
-    ("a tx record", encodeTxRecord (TxRecord 1 0x0203 0x04050607), ["00000001", "00000203", "04050607"]),
+    ("a tx record", encodeTxRecord (TxRecord category 1 0x0203 0x04050607), [countHex, "00000001", "00000203", "04050607"]),
     ("a txid", encodeTxId category, [countHex]),
     ("a tx number", encodeTxNumber 0x01020304, ["01020304"]),
     ("a spender (stamp, then input; both big-endian)", encodeSpender (Spender 0x01020304 5), ["01020304", "00000005"]),
@@ -212,16 +212,12 @@ goldens =
     ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff8", "02000000", zeros 25]),
     ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
     ("a row", rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0], ["2345030111700203e8", "2344500102030405"]),
-    ("a coin of a standard script", encodeCoin p2pkh coinTxid 0x0102 p2pkhScript, ["0000000000000102", T.replicate 32 "07"]),
-    ("a coin of another script", encodeCoin p2pkh coinTxid 0x0102 "\x6a", ["0000000000000102", T.replicate 32 "07", "6a"]),
+    ("a coin of a standard script", encodeCoin p2pkh category 0x0102 p2pkhScript, ["0000000000000102", countHex]),
+    ("a coin of another script", encodeCoin p2pkh category 0x0102 "\x6a", ["0000000000000102", countHex, "6a"]),
     ("a token balance", encodeTokBal (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]),
     ("a transaction of a category", catTxMarker, ["01"]),
     ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
   ]
-
--- | The txid of the coins above.
-coinTxid :: TxHash
-coinTxid = either error id (decodeTxId (BS.replicate 32 7))
 
 -- | The first 212 bytes of 'block0', up to its undo place: header, hash,
 -- chain work, then the numbers, all most significant byte first.
@@ -357,7 +353,7 @@ genAddressKey :: Gen AddressKey
 genAddressKey = either error id . addressKeyFrom . BS.pack <$> vectorOf 12 arbitrary
 
 genTxRecord :: Gen TxRecord
-genTxRecord = TxRecord <$> arbitrary <*> arbitrary <*> arbitrary
+genTxRecord = TxRecord <$> arbitraryTxHash <*> arbitrary <*> arbitrary <*> arbitrary
 
 genBlockRecord :: Gen BlockRecord
 genBlockRecord = do

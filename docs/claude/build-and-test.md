@@ -145,8 +145,7 @@ Read this when you build, run or write tests.
   bootstrapped database with a followed one. Run `haskell-dev test
   Bootstrap`; its counterexample names the table and the first key.
 - A revert reads the node's files alone (no copy of them): a revert test on a database needs block and undo files, as
-  `revertedProperty` of `LogicSpec` writes with `Integration.BlockWriter`;
-  a reader with `blockFiles = Nothing` fails every revert (`BlockNotInFiles`).
+  `revertedProperty` of `LogicSpec` writes with `Integration.BlockWriter`.
 - A node that forgets its newest blocks: `crash` of `SharedNodeSpec` (kill,
   start, load the wallet) after `gettxoutsetinfo none`, which flushes.
 - The web server's routes are the endpoint values of haskoin-client

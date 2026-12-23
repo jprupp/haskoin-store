@@ -18,8 +18,6 @@
 -- +------------+------------+---------------------------------+-------------------------+
 -- | @txs@      | array      | tx number                       | 'txRecordSize' bytes    |
 -- +------------+------------+---------------------------------+-------------------------+
--- | @ids@      | array      | tx number                       | the txid, 32 bytes      |
--- +------------+------------+---------------------------------+-------------------------+
 -- | @spenders@ | slots      | output number                   | spender, 8 bytes; the   |
 -- |            |            |                                 | stamp is its tx number  |
 -- +------------+------------+---------------------------------+-------------------------+
@@ -49,7 +47,6 @@ module Haskoin.Store.Database.Schema
     -- * Names
     blocksName,
     txsName,
-    idsName,
     spendersName,
     txidsName,
     addressesName,
@@ -57,10 +54,6 @@ module Haskoin.Store.Database.Schema
     tokensName,
 
     -- * Sizes
-    spenderStampSize,
-    txidKeySize,
-    txidFingerprintSize,
-    txNumberSize,
     addressesKeySize,
     coinsKeySize,
     tokensKeySize,
@@ -101,8 +94,7 @@ tables cashTokens =
   Schema
     { arrays =
         [ ArraySpec {name = blocksName, recordSize = blockRecordSize},
-          ArraySpec {name = txsName, recordSize = txRecordSize},
-          ArraySpec {name = idsName, recordSize = 32}
+          ArraySpec {name = txsName, recordSize = txRecordSize}
         ],
       slots = [SlotSpec {name = spendersName, recordSize = spenderSize, stampSize = spenderStampSize}],
       indexes =
@@ -125,13 +117,10 @@ tables cashTokens =
 blocksName :: Name
 blocksName = "blocks"
 
--- | Where each transaction is in its block, by tx number.
+-- | The txid of each transaction and where it is in its block, by tx
+-- number.
 txsName :: Name
 txsName = "txs"
-
--- | The txid of each transaction, by tx number.
-idsName :: Name
-idsName = "ids"
 
 -- | The spender of each output, by output number.
 spendersName :: Name
@@ -189,7 +178,7 @@ tokensKeySize = tokensKeyLength
 -- Raised when a change of the tables makes older folders unreadable, or
 -- wrong ("Haskoin.Store.Database.Version").
 storeVersion :: Word32
-storeVersion = 35
+storeVersion = 36
 
 -- | The tag of the version of the store's data.
 versionTag :: ByteString

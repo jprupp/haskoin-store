@@ -174,7 +174,7 @@ tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t
 -- | The outputs that each transaction of a block spends, in its order,
 -- from its undo record: none for the coinbase. 'Left' when they are not
 -- all there, which the import refuses too
--- ('Haskoin.Store.Prepared.BlockNotInFiles'): no undo record for a block
+-- ('Haskoin.Store.Prepared.UndoNotRead'): no undo record for a block
 -- that spends, a record that does not decode, or one with more or fewer
 -- transactions or coins than the block spends.
 blockSpends :: Network n -> Block n -> Maybe ByteString -> Either String [[Utxo]]

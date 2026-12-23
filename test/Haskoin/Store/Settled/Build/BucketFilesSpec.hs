@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The bucket files of step 2 of the first build: files that several
 -- threads add whole buffers to.
 module Haskoin.Store.Settled.Build.BucketFilesSpec (spec) where

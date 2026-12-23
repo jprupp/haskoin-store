@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Integration.NodeFilesWriter
 -- Copyright   : (c) Haskoin Developers

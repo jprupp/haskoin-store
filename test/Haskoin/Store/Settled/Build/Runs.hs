@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- | Steps 2 and 3 of the first build on a folder of the regtest network,
 -- into the temporary folder of a test: for the specs of the steps. A
 -- spec of a later step runs the steps before it through here, and does

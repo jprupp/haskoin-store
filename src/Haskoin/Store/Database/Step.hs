@@ -9,8 +9,7 @@
 -- What the import of one block adds to the folder of flat files: a step of
 -- the library ("Sediment.Schema"), made of the records of the tables of
 -- "Haskoin.Store.Database.Schema", in the formats of
--- "Haskoin.Store.Database.Records". It is the same data that the import of
--- "Haskoin.Store.Database.Rocks.Logic" writes to RocksDB today, in the new layout.
+-- "Haskoin.Store.Database.Records".
 --
 -- 'blockStep' is pure. It is given what the import has of a block: the
 -- block worked out once, a t'PreparedBlock'; its node; its places in the
@@ -24,8 +23,8 @@
 --
 -- = What a step holds
 --
--- * @blocks@: one record. @txs@ and @ids@: one record per transaction,
---   in the order of the block.
+-- * @blocks@: one record. @txs@: one record per transaction, in the
+--   order of the block.
 -- * @txids@: one entry per transaction, its id and its number.
 -- * @spenders@: grows by the outputs of the block; one fill per input,
 --   at the output number of what it spends; its bound is the count of
@@ -48,8 +47,7 @@
 --
 -- = Two coinbases with one id
 --
--- Two coinbases of 2010 on Bitcoin have the id of an earlier one. The
--- import of RocksDB moves the earlier to the later. A step does not: it
+-- Two coinbases of 2010 on Bitcoin have the id of an earlier one. A step
 -- adds the later as a transaction like any other, with an entry in
 -- @txids@, and the lookup takes the highest number, as the bootstrap does
 -- ("Haskoin.Store.Settled.Build.Twins"). Those blocks are deep under the
@@ -62,6 +60,8 @@ module Haskoin.Store.Database.Step
   )
 where
 
+import Control.Monad (foldM)
+import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -114,7 +114,6 @@ import Haskoin.Store.Database.Records
     encodeOutVal,
     encodeSpender,
     encodeTokBal,
-    encodeTxId,
     encodeTxNumber,
     encodeTxRecord,
     entryOf,
@@ -129,14 +128,13 @@ import Haskoin.Store.Database.Schema
   ( addressesName,
     blocksName,
     coinsName,
-    idsName,
     spendersName,
     tokensName,
     txidsName,
     txsName,
   )
 import Haskoin.Store.Database.Types (BlockFileVal (..), txPlace)
-import Haskoin.Store.NodeFiles (Utxo (..), decodeUndo)
+import Haskoin.Store.NodeFiles (UndoError (..), Utxo (..), decodeUndo)
 import Haskoin.Store.Prepared (ImportException (..), PreparedBlock (..), PreparedTx (..))
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Sediment.Schema (Step (..), StepId (..))
@@ -187,10 +185,10 @@ data Placed n = Placed
     spent :: ![(OutPoint, Source, TxOut)]
   }
 
--- | The step of a block, or why it cannot be imported: 'Orphan' for an
--- input whose output is not in the chain, is spent, or is spent twice in
--- the block; 'BlockNotInFiles' for an undo record that is missing, does
--- not decode, or does not have one coin for each input.
+-- | The step of a block, or why it cannot be imported: 'OrphanInput' for
+-- an output that is not in the chain, is spent, or is spent twice in the
+-- block; 'UndoNotRead' for an undo record that is missing, does not
+-- decode, or does not have one coin for each input.
 blockStep ::
   (KnownNetwork n) =>
   StepInput n ->
@@ -224,29 +222,45 @@ blockStep inp pb node = do
                 }
           else Nothing
       locate o = maybe (inp.source o) Just (local o)
-  places <- either (const (Left BlockNotInFiles)) Right (blockTxPlaces inp.net start (map (.size) txs) inp.undo)
+  places <- Bifunctor.first UndoNotRead (blockTxPlaces inp.net start (map (.size) txs) inp.undo)
   coins <- undoCoins inp.net txs inp.undo
   placed <-
     sequence
       [ do
-          sources <- maybe (Left Orphan) Right (mapM locate p.spends)
+          sources <- mapM (\o -> maybe (Left (OrphanInput o)) (Right . (o,)) (locate o)) p.spends
           if length us /= length p.spends
-            then Left BlockNotInFiles
+            then
+              Left . UndoNotRead $
+                unwords
+                  [ "it has",
+                    show (length us),
+                    "coins for the",
+                    show (length p.spends),
+                    "inputs of transaction",
+                    show p.txid
+                  ]
             else
               Right
                 Placed
                   { number = n,
                     firstOut = fromIntegral fo,
                     prepared = p,
-                    spent = zip3 p.spends sources (map (.output) us)
+                    spent = zipWith (\(o, s) u -> (o, s, u.output)) sources us
                   }
       | (p, n, fo, us) <- zip4 txs numbers firstOuts coins
       ]
-  let fills = [(s.output, encodeSpender Spender {tx = t.number, input = ix}) | t <- placed, (ix, (_, s, _)) <- zip [0 ..] t.spent]
-      filled = M.fromList fills
-  if M.size filled /= length fills then Left Orphan else Right ()
+  -- one spender an output: a second one is refused
+  let fill m (t, ix, o, s) =
+        M.alterF
+          (maybe (Right (Just (encodeSpender Spender {tx = t.number, input = ix}))) (const (Left (OrphanInput o))))
+          s.output
+          m
+  filled <- foldM fill M.empty [(t, ix, o, s) | t <- placed, (ix, (o, s, _)) <- zip [0 ..] t.spent]
   places' <-
-    maybe (Left BlockNotInFiles) Right (mapM (txPlace places) [0 .. count - 1])
+    maybe
+      (Left (UndoNotRead "it does not place the coins of every transaction"))
+      Right
+      (mapM (txPlace places) [0 .. count - 1])
   let effects = foldl' (addTx inp) noEffects placed
       fees = sum (map fee placed)
       record =
@@ -267,7 +281,7 @@ blockStep inp pb node = do
             undo = inp.places.undo
           }
       txRecords =
-        [ encodeTxRecord TxRecord {offset, coins = c, firstOutput = t.firstOut}
+        [ encodeTxRecord TxRecord {txid = t.prepared.txid, offset, coins = c, firstOutput = t.firstOut}
         | (t, (offset, c)) <- zip placed places'
         ]
   return
@@ -275,8 +289,7 @@ blockStep inp pb node = do
       { id = StepId {height = node.height, hash = encode (headerHash node.header)},
         appended =
           [ (blocksName, encodeBlockRecord record),
-            (txsName, B.concat txRecords),
-            (idsName, B.concat (map (encodeTxId . (.txid)) txs))
+            (txsName, B.concat txRecords)
           ],
         grown = [(spendersName, fromIntegral outputCount)],
         fills = [(spendersName, M.toList filled)],
@@ -295,11 +308,14 @@ undoCoins :: Network n -> [PreparedTx n] -> Maybe ByteString -> Either ImportExc
 undoCoins net txs = \case
   Nothing
     | all (null . (.spends)) txs -> Right (map (const []) txs)
-    | otherwise -> Left BlockNotInFiles
+    | otherwise -> Left (UndoNotRead "the block spends coins and has none")
   Just bytes -> case decodeUndo net bytes of
     Right lists
       | length lists + 1 == length txs -> Right ([] : lists)
-    _ -> Left BlockNotInFiles
+      | otherwise ->
+          Left . UndoNotRead $
+            unwords ["it has the coins of", show (length lists), "transactions, for a block of", show (length txs)]
+    Left (BadUndoData why) -> Left (UndoNotRead why)
 
 -- | A tx number in the 4 bytes that the tables keep: an error past
 -- 2^32 - 2 (the largest that fits), which no chain will reach for a long
@@ -349,7 +365,7 @@ noEffects = Effects M.empty M.empty M.empty S.empty M.empty S.empty M.empty S.em
 hasTokens :: Effects n -> Bool
 hasTokens e = not (M.null e.tokBals && S.null e.catTxs && M.null e.catMade && S.null e.catTaken)
 
--- | Add what one transaction does, as 'Haskoin.Store.Database.Rocks.Logic' does it.
+-- | Add what one transaction does.
 addTx :: forall n. (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
 addTx inp e t =
   Effects
@@ -405,7 +421,7 @@ balance confirmed utxo txs received = BalVal confirmed 0 utxo txs received
 
 -- | What an output that holds tokens adds to the token balance of its
 -- address: its fungible amount, its non-fungible token if any, and one
--- output ('Haskoin.Store.Database.Rocks.Logic').
+-- output.
 tokensIn :: TokenData -> TokBalVal
 tokensIn tk = TokBalVal tk.amount.get (if isJust tk.nft then 1 else 0) 1 0 0
 

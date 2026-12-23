@@ -21,7 +21,6 @@ module Haskoin.Store.Database.Stats
     folderStats,
     fileBytes,
     directoryBytes,
-    folderStatsText,
     folderStatsJson,
   )
 where

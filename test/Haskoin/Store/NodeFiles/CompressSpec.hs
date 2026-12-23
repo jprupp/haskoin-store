@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The compact forms of a coin ("Haskoin.Store.NodeFiles.Compress", and
 -- its writer of the tests, "Haskoin.Store.Integration.NodeFilesWriter"):
 -- the vectors of @compress_tests.cpp@ and @coins_tests.cpp@ of Bitcoin Core

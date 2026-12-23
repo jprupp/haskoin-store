@@ -37,6 +37,7 @@ import Haskoin
     TokenAmount (..),
     TokenData (..),
     Tx (..),
+    TxHash,
     TxIn (..),
     TxOut (..),
     bchRegTest,
@@ -59,17 +60,19 @@ import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
+import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Held (..), ownTag, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
-import Haskoin.Store.Database.Records (blockRecordSize, encodeTxId, encodeTxNumber, txRecordSize, txidKey)
-import Haskoin.Store.Database.Schema (Name, blockModeTag, blocksName, idsName, leftForGoodTag, spendersName, txidsName, txsName)
+import Haskoin.Store.Database.Records (TxRecord (..), blockRecordSize, decodeTxId, encodeTxId, encodeTxNumber, encodeTxRecord, txRecordSize, txidKey)
+import Haskoin.Store.Database.Schema (Name, blockModeTag, blocksName, leftForGoodTag, spendersName, txidsName, txsName)
 import Haskoin.Store.Database.StepSpec (Model (..), plainModel)
 import Haskoin.Store.Database.Types
+import Haskoin.Store.Histories (foldAll)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.NodeFiles (Place (..))
@@ -92,10 +95,16 @@ spec = describe "The reads of a view of the sediment folder" $ do
     sameReads bchRegTest ceilingChain >>= quickCheck'
   it "give what the chain says after the import into a folder, with a block taken back and imported again, on chains of Bitcoin" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
-      ioProperty (folderReads btcRegTest blocks)
+      ioProperty (folderReads storeOptions btcRegTest blocks)
   it "give what the chain says after the import into a folder, with a block taken back and imported again, on chains of Bitcoin Cash" $
     property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
-      ioProperty (folderReads bchRegTest blocks)
+      ioProperty (folderReads storeOptions bchRegTest blocks)
+  it "give what the chain says with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin" $
+    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+      ioProperty (folderReads folding btcRegTest blocks)
+  it "give what the chain says with the older blocks in the files and the newest in the recent layer, on chains of Bitcoin Cash" $
+    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+      ioProperty (folderReads folding bchRegTest blocks)
   it "give a block taken back with its transactions, beside the main chain" $
     property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
       ioProperty (leftReads btcRegTest blocks)
@@ -109,7 +118,24 @@ spec = describe "The reads of a view of the sediment folder" $ do
       forAll (choose (0, length blocks + 2)) $ \k -> forAll (choose (0, length blocks)) $ \back ->
         let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
          in ioProperty (subsidyReads (setFasterBlocksTime time bchRegTest) blocks back)
+  it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
+    let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+    (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
+    let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view Blocks.noBlocks
+        gives numbers asked = do
+          C.getTxIdsIn chain [(n, MemRef 0) | n <- numbers] `shouldReturn` map idOf numbers
+          reads' `shouldReturn` [(txsName, from, n) | (from, n) <- asked]
+    gives [] []
+    gives [7] [(7, 1)]
+    gives [10, 3000, 12, 3001, 10, 4999, 11] [(10, 3), (3000, 2), (4999, 1)]
+    -- a number more than 100 past the one before starts a read, and so does
+    -- one 1,024 past the first
+    gives [0, 201, 100] [(0, 101), (201, 1)]
+    gives [1100, 1000 .. 0] [(0, 1001), (1100, 1)]
+    C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
   where
+    folding = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
     quickCheck' p =
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
         Success {} -> return ()
@@ -174,12 +200,12 @@ sameReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
   chain <- C.newChain net keyedHash 3 Nothing [] (viewOf net plain) >>= either fail return
   compareReads net plain chain
 
--- | Run an action with an empty sediment folder and its reader, which reads
--- the block files given.
-withStore :: Network n -> BlockReader n -> (S.Sediment -> NR.DatabaseReader n -> IO a) -> IO a
-withStore net files action =
+-- | Run an action with an empty sediment folder of these settings and its
+-- reader, which reads the block files given.
+withStore :: FolderOptions -> Network n -> BlockReader n -> (S.Sediment -> NR.DatabaseReader n -> IO a) -> IO a
+withStore opts net files action =
   withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
-    withFolder (dir </> "folder") (net.name == bchRegTest.name) storeOptions $ \folder -> do
+    withFolder (dir </> "folder") (net.name == bchRegTest.name) opts $ \folder -> do
       r <- NR.readerOf net 20 3 Nothing folder
       action folder r {NR.blockFiles = Just files}
 
@@ -192,18 +218,23 @@ importPlain r b = L.importBlockAt r b.block b.node b.places >>= either (fail . s
 -- records of a node's files: the reads of the newest view give what the
 -- chain says. The best block is taken back and imported again first: taken
 -- back, the parent is the best block and the block is one taken back at its
--- height; imported again, it is of the main chain.
-folderReads :: (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
-folderReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $ \files plain ->
-  withStore net files $ \folder r -> do
+-- height; imported again, it is of the main chain. All blocks but the
+-- newest @keep@ of the settings are in the files before that, and again
+-- when the reads are compared.
+folderReads :: (KnownNetwork n) => FolderOptions -> Network n -> [[Tx n]] -> IO Property
+folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $ \files plain ->
+  withStore opts net files $ \folder r -> do
     let mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
         blocks = drop 1 plain.blocks
+        fold = foldAll r >> fmap (fromIntegral . (.height)) <$> settledStep folder
+        inFiles = if length blocks > opts.keep then Just (length blocks - opts.keep) else Nothing
     -- tags set before the first step, which carries them
     NI.settleBlockMode (const (return ())) r mode
     NI.setLeftForGood r 3
     L.initBest r >>= either (fail . show) return
     L.initBest r >>= either (fail . show) return
     mapM_ (importPlain r) blocks
+    foldedFirst <- fold
     taken <- case reverse blocks of
       [] -> return (property True)
       best : _ -> do
@@ -220,9 +251,21 @@ folderReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss)
               same "best block after its import again" (Just best.hash) tip',
               same "blocks at its height after its import again" [best.hash] atHeight'
             ]
+    foldedLast <- fold
     matched <- withHeld folder net 3 Nothing $ \held -> compareReads net plain held.chain
     -- the bodies, one by one and by blocks, and the raw blocks
     bodies <- NB.chainTxData r [(t.txid, t.place) | t <- plain.txs]
+    -- transactions by their ids, with the spenders of their outputs, and
+    -- their bytes: the record that confirms an id is the only one read
+    ((spent, inBytes), bytesReads) <- NR.withFixed r $ \fixed -> case fixed.db of
+      NR.Fixed held -> do
+        (view, reads') <- counted held.chain.view
+        let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
+        tds <- NB.chainTxDataSpent at (unknownHash : map (.txid) plain.txs)
+        _ <- reads'
+        raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
+        ((tds, raw),) <$> reads'
+      NR.Live _ -> fail "a live reader for one view"
     byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
     raws <- mapM (NI.getRawBlock r . (.hash)) blocks
     leftForGood <- NI.getLeftForGood r
@@ -234,13 +277,21 @@ folderReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss)
     changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
     return $
       conjoin
-        [ taken,
+        [ same "height of the files" (inFiles, inFiles) (foldedFirst, foldedLast),
+          taken,
           matched,
           same "files left for good, from the tag" (Just 3) leftForGood,
           same "tags set" True (all isJust set),
           same "tags of the newest view" set carried,
           same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
           same "bodies of the transactions" (map txData plain.txs) bodies,
+          same "transactions with spenders" (Map.fromList [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs]) spent,
+          same "bytes of the transactions" (Map.fromList [(t.txid, encode t.tx) | t <- plain.txs]) inBytes,
+          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders)) spent),
+          same
+            "reads of the records of transactions, one for each"
+            (length plain.txs)
+            (length [() | (name, _, _) <- bytesReads, name == txsName]),
           same "bodies of the blocks" [map txData (txsOf plain b) | b <- blocks] byBlocks,
           same "raw blocks" [Just (encode b.block) | b <- blocks] raws
         ]
@@ -251,7 +302,7 @@ folderReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss)
 -- subsidy, before and after.
 subsidyReads :: (KnownNetwork n) => Network n -> [[Tx n]] -> Int -> IO Property
 subsidyReads net txss back =
-  withPlainChain net trunk $ \files plain -> withStore net files $ \folder r -> do
+  withPlainChain net trunk $ \files plain -> withStore storeOptions net files $ \folder r -> do
     let heads chain = withHeld folder net 3 Nothing $ \held ->
           same "heads of the blocks" [Just b.head | b <- chain.blocks] <$> mapM (C.getBlockHead held.chain . (.hash)) chain.blocks
     L.initBest r >>= either (fail . show) return
@@ -314,10 +365,9 @@ viewOf net plain = mapView arrays (model.grown, model.slots) index model.runs ti
     sizeOf name
       | name == blocksName = blockRecordSize
       | name == txsName = txRecordSize
-      | name == idsName = 32
       | otherwise = error ("no array " <> show name)
     -- each txid has the number of another transaction too: a candidate that
-    -- @ids@ does not confirm
+    -- @txs@ does not confirm
     index =
       Map.fromListWith
         (<>)
@@ -362,6 +412,20 @@ mapView arrays (slots, spenders) index runs step =
       | name == spendersName = slots
       | otherwise = maybe 0 (\(size, bytes) -> fromIntegral (B.length bytes `div` size)) (Map.lookup name arrays)
 
+-- | A view that keeps what is read of its arrays, and what was read since
+-- it was asked last: the array, the first record and how many.
+counted :: ChainView -> IO (ChainView, IO [(Name, Word64, Int)])
+counted view = do
+  seen <- newIORef []
+  let element name from n = do
+        atomicModifyIORef' seen (\rs -> ((name, from, n) : rs, ()))
+        view.element name from n
+  return (view {element}, reverse <$> atomicModifyIORef' seen ([],))
+
+-- | The id of a transaction that no block has.
+unknownHash :: TxHash
+unknownHash = txHash (Tx 9 [] [] [] (LockTime 0))
+
 -- | The transactions of a block.
 txsOf :: PlainChain n -> PlainBlock n -> [PlainTx n]
 txsOf plain b = take b.head.count (drop (fromIntegral b.head.first) plain.txs)
@@ -395,6 +459,19 @@ txData t =
       spenders = IntMap.empty
     }
 
+-- | The input that spends an output, if one does.
+spenderOf :: PlainChain n -> PlainOutput n -> Maybe Spender
+spenderOf plain = \o -> (\(n, index) -> Spender {txid = txids Map.! n, index}) <$> o.spender
+  where
+    txids = Map.fromList [(t.number, t.txid) | t <- plain.txs]
+
+-- | The inputs that spend the outputs of a transaction, by output.
+spendersOf :: PlainChain n -> PlainTx n -> IntMap.IntMap Spender
+spendersOf plain = \t -> Map.findWithDefault IntMap.empty t.number made
+  where
+    spender = spenderOf plain
+    made = Map.fromListWith (<>) [(o.maker, IntMap.singleton (fromIntegral o.point.index) s) | o <- plain.outputs, Just s <- [spender o]]
+
 -- | Every read of a view gives what the chain says, on its blocks, its
 -- transactions, its addresses and its categories, and on some that it does
 -- not have.
@@ -402,7 +479,6 @@ compareReads :: forall n. (KnownNetwork n) => Network n -> PlainChain n -> C.Cha
 compareReads net plain chain = do
   let best = fromIntegral (length plain.blocks) - 1 :: Word32
       total = fromIntegral (length plain.txs) :: Word64
-      unknownHash = txHash (Tx 9 [] [] [] (LockTime 0))
       unknownBlock = case genesisBlock @n of
         Block g _ -> headerHash (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
       hashes = unknownBlock : map (.hash) plain.blocks
@@ -414,7 +490,6 @@ compareReads net plain chain = do
         MemRef {} -> Nothing
       upTo start n = maybe True (n <=) start
       places = Map.fromList [(t.number, t.place) | t <- plain.txs]
-      txids = Map.fromList [(t.number, t.txid) | t <- plain.txs]
   -- blocks
   blocks <-
     sequence
@@ -432,8 +507,7 @@ compareReads net plain chain = do
       backwards = reverse plain.txs
       made = Map.fromListWith (flip (<>)) [(o.maker, [o]) | o <- plain.outputs]
       outputsOf t = Map.findWithDefault [] t.number made
-      spenderOf o = (\(n, index) -> Spender {txid = txids Map.! n, index}) <$> o.spender
-      spendersOf t = IntMap.fromList [(fromIntegral o.point.index, s) | o <- outputsOf t, Just s <- [spenderOf o]]
+      spendersIn = spendersOf plain
       -- each output of each transaction, and one past them
       outpoints = concat [[(o.point, Just o) | o <- outputsOf t] <> [(OutPoint t.txid (fromIntegral (length t.tx.outputs)), Nothing)] | t <- plain.txs]
       -- the coin of an output: none of the genesis block, none that can
@@ -446,14 +520,13 @@ compareReads net plain chain = do
       [ same "tx refs" refs <$> mapM (C.getTxRef chain) ths,
         same "ids of numeric identifiers" [[t.txid] | t <- plain.txs] <$> mapM (C.getTxIdsNumbered chain . numericOf . (.txid)) plain.txs,
         same "id of an unknown numeric identifier" [] <$> C.getTxIdsNumbered chain (numericOf unknownHash),
-        same "lists of tx refs" refs <$> C.getTxRefs chain ths,
+        same "lists of transactions" [(t.txid, t.place) | t <- plain.txs] . map (fmap (.ref)) <$> C.findTxs chain ths,
         same "txids at places" (map (.txid) backwards) <$> C.getTxIdsAt chain (map (.place) backwards),
         same "places and slots of numbers" [(t.place, t.number) | t <- backwards] <$> C.withPlaces chain (\p -> mapM (C.placeAt p . (.number)) backwards),
         same "txids in slots" (map (.txid) backwards) <$> C.getTxIdsIn chain [(t.number, t.place) | t <- backwards],
-        same "spenders" [o >>= spenderOf | (_, o) <- outpoints] <$> mapM (C.getChainSpender chain . fst) outpoints,
-        same "spenders of transactions" (map spendersOf plain.txs) <$> C.chainSpendersOf chain (map txData plain.txs),
-        same "spenders of transactions, the last first" (map spendersOf backwards) <$> C.chainSpendersOf chain (map txData backwards),
-        same "transactions with spenders" [(txData t) {spenders = spendersOf t} | t <- plain.txs] <$> C.withChainSpenders chain [(t.txid, txData t) | t <- plain.txs],
+        same "spenders" [o >>= spenderOf plain | (_, o) <- outpoints] <$> mapM (C.getChainSpender chain . fst) outpoints,
+        same "spenders of transactions" (map spendersIn plain.txs) <$> C.chainSpendersOf chain (map txData plain.txs),
+        same "spenders of transactions, the last first" (map spendersIn backwards) <$> C.chainSpendersOf chain (map txData backwards),
         same "unspent outputs" [o >>= coinOf | (_, o) <- outpoints] <$> mapM (C.getUnspent chain body . fst) outpoints
       ]
   -- addresses

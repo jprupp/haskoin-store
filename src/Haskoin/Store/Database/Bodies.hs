@@ -11,11 +11,13 @@
 --
 -- The folder holds no transaction. The record of a block of the main
 -- chain holds the places of its block record and of its undo record in
--- the node's files, and the record of each transaction in @txs@ where its
--- bytes start in the one and its coins in the other
+-- the node's files, and the record of each transaction in @txs@ its id and
+-- where its bytes start in the one and its coins in the other
 -- (the type t'Haskoin.Store.Database.Records.TxRecord'). A transaction ends where
 -- the next one of its block starts, or at the end of the record. So one
--- transaction is one read of two records of @txs@ and two of the files.
+-- transaction is one read of two records of @txs@, the one that confirms
+-- its id when it is asked for by its id, and two of the files.
+-- Its record says where its outputs are in @spenders@ too.
 --
 -- = Never other bytes
 --
@@ -36,6 +38,7 @@
 module Haskoin.Store.Database.Bodies
   ( BodyMissing (..),
     chainTxData,
+    chainTxDataSpent,
     chainTx,
     chainTxHere,
     chainTxBytes,
@@ -52,6 +55,8 @@ import Data.Bytewise (encode)
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Haskoin
   ( Block (..),
@@ -69,8 +74,8 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
-import Haskoin.Store.Database.Chain (Chain, recordAt, txRecordsAt)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
+import Haskoin.Store.Database.Chain (Chain, Placed (..), findTxs, placedAt, recordAt, spendersAt)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..), TxRecord (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
@@ -98,16 +103,34 @@ instance Exception BodyMissing where
 chainTxData :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [TxData n]
 chainTxData r txs = withChain r $ \c ->
   forM txs $ \(h, ref) ->
-    readTx r c True True h ref >>= \case
-      Right (_, tx, coins, time) -> return (txData ref tx coins time)
+    readTx r c True True h ref (placedAt c ref) >>= \case
+      Right (_, tx, coins, time, _) -> return (txData ref tx coins time)
       Left e -> throwIO (BodyMissing h ref e)
+
+-- | The data of those of some transactions that the chain has, by their
+-- ids, as 'chainTxData' reads it, with the spenders that blocks give to the
+-- outputs of each ('Haskoin.Store.Database.Chain.spendersAt'). The record
+-- that confirms an id gives the place of the body and of the outputs too.
+chainTxDataSpent :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash (TxData n))
+chainTxDataSpent r hs = withChain r $ \c -> do
+  txs <- findTxs c hs
+  found <- forM txs $ \(h, t) ->
+    readTx r c True True h t.ref (return t) >>= \case
+      Right (_, tx, coins, time, firstOutput) -> return (txData t.ref tx coins time, (firstOutput, length tx.outputs))
+      Left e -> throwIO (BodyMissing h t.ref e)
+  spenders <- spendersAt c (map snd found)
+  return $
+    Map.fromList
+      [ (h, TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp chain)
+      | ((h, _), (td, _), chain) <- zip3 txs found spenders
+      ]
 
 -- | A confirmed transaction, given with its id and where it is in the
 -- chain, read as 'chainTxData' reads it, without its coins.
 chainTx :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Tx n)
 chainTx r h ref = withChain r $ \c ->
-  readTx r c True False h ref >>= \case
-    Right (_, tx, _, _) -> return tx
+  readTx r c True False h ref (placedAt c ref) >>= \case
+    Right (_, tx, _, _, _) -> return tx
     Left e -> throwIO (BodyMissing h ref e)
 
 -- | A confirmed transaction, given with its id and where it is in the
@@ -116,16 +139,18 @@ chainTx r h ref = withChain r $ \c ->
 -- ("Haskoin.Store.Node.Spends"), which is what finds that out.
 chainTxHere :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Maybe (Tx n))
 chainTxHere r h ref = withChain r $ \c ->
-  either (const Nothing) (\(_, tx, _, _) -> Just tx) <$> readTx r c False False h ref
+  either (const Nothing) (\(_, tx, _, _, _) -> Just tx) <$> readTx r c False False h ref (placedAt c ref)
 
--- | The bytes of confirmed transactions in the format of the network, as
--- 'chainTxData' reads them, without their coins.
-chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [ByteString]
-chainTxBytes r txs = withChain r $ \c ->
-  forM txs $ \(h, ref) ->
-    readTx r c True False h ref >>= \case
-      Right (bytes, _, _, _) -> return bytes
-      Left e -> throwIO (BodyMissing h ref e)
+-- | The bytes of those of some transactions that the chain has, by their
+-- ids, in the format of the network, without their coins: found as
+-- 'chainTxDataSpent' finds them.
+chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash ByteString)
+chainTxBytes r hs = withChain r $ \c -> do
+  txs <- findTxs c hs
+  fmap Map.fromList . forM txs $ \(h, t) ->
+    readTx r c True False h t.ref (return t) >>= \case
+      Right (bytes, _, _, _, _) -> return (h, bytes)
+      Left e -> throwIO (BodyMissing h t.ref e)
 
 -- | The data of a confirmed transaction, from its place, its bytes, the
 -- coins that it spends and the time of its block.
@@ -136,9 +161,11 @@ txData ref tx coins time = TxData ref tx prevs False False time IntMap.empty
 
 -- | One transaction of the main chain by its place: its bytes, itself, the
 -- coins that it spends (none if they are not asked for, or for a
--- coinbase) and the time of its block; or what was wrong. The second
--- argument says whether to ask where the block is now when its places do
--- not hold it.
+-- coinbase), the time of its block and the output number of its first
+-- output; or what was wrong. The first
+-- flag says whether to ask where the block is now when its places do
+-- not hold it. The action gives the records of the transaction: those that
+-- its id was found with, or a read of them by its place.
 readTx ::
   forall n.
   (KnownNetwork n) =>
@@ -148,12 +175,13 @@ readTx ::
   Bool ->
   TxHash ->
   BlockRef ->
-  IO (Either String (ByteString, Tx n, [Utxo], Word64))
-readTx r c relocating coins h ref = case ref of
+  IO Placed ->
+  IO (Either String (ByteString, Tx n, [Utxo], Word64, Word64))
+readTx r c relocating coins h ref records = case ref of
   BlockRef {height = 0, position = 0}
     | [tx] <- (genesisBlock @n).txs,
       txHash tx == h ->
-        return (Right (encode tx, tx, [], fromIntegral (genesisBlock @n).header.timestamp))
+        return (Right (encode tx, tx, [], fromIntegral (genesisBlock @n).header.timestamp, 0))
   BlockRef {height, position} -> case recordAt c height of
     Nothing -> missing "no block of the main chain at its height"
     Just b
@@ -161,31 +189,21 @@ readTx r c relocating coins h ref = case ref of
       | otherwise -> case r.blockFiles of
           Nothing -> missing "the store reads no node's files"
           Just bf -> do
-            let lastOne = position + 1 == b.count
-            recs <- txRecordsAt c (b.first + fromIntegral position) (if lastOne then 1 else 2)
-            case recs of
-              t : rest -> do
-                let next = case rest of
-                      u : _ -> Just u
-                      [] -> Nothing
-                    time = fromIntegral b.header.timestamp
-                    readHere v = fmap (\(bytes, tx, cs) -> (bytes, tx, cs, time)) <$> readAt bf v (position == 0) t next
-                places <- getBlockFileVal r b.hash
-                case places of
-                  Nothing -> missing "the folder has no places for its block"
-                  Just v ->
-                    readHere v >>= \case
-                      Right found -> return (Right found)
-                      Left e
-                        | not relocating -> missing e
-                        | otherwise ->
-                            readIORef r.relocate >>= ($ b.hash) >>= \case
-                              Nothing -> missing "the block is not in the node's files"
-                              Just moved ->
-                                readHere moved >>= \case
-                                  Right found -> noteMoved r b.hash moved >> return (Right found)
-                                  Left e' -> missing e'
-              [] -> missing "txs has no record of it"
+            t <- records
+            let time = fromIntegral b.header.timestamp
+                firstOutput = b.firstOutput + fromIntegral t.record.firstOutput
+                readHere v = fmap (\(bytes, tx, cs) -> (bytes, tx, cs, time, firstOutput)) <$> readAt bf v (position == 0) t.record t.next
+            placesOf r b >>= readHere >>= \case
+              Right found -> return (Right found)
+              Left e
+                | not relocating -> missing e
+                | otherwise ->
+                    readIORef r.relocate >>= ($ b.hash) >>= \case
+                      Nothing -> missing "the block is not in the node's files"
+                      Just moved ->
+                        readHere moved >>= \case
+                          Right found -> noteMoved r b.hash moved >> return (Right found)
+                          Left e' -> missing e'
   MemRef {} -> missing "not a place in the chain"
   where
     missing = return . Left
