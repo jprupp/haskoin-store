@@ -114,13 +114,14 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (filterM, foldM, forM, unless, when)
+import Control.Monad (filterM, forM, unless, when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Bytewise (decode)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.List qualified as List
 import Data.Vector.Unboxed qualified as VU
@@ -789,30 +790,28 @@ instance Exception PlaceUnknown where
     "A read names the place " <> show ref <> ", where no block of the main chain has a transaction"
 
 -- | The ids of transactions by their slots, which are their numbers, in
--- the order asked: one read for each run of numbers close together in
--- that order (each within 100 of the run, the run at most 1,024 long).
+-- the order asked, a number asked twice too. The numbers are read in their
+-- own order, each once: one read for each run of them close together (each
+-- within 100 of the one before, the run at most 1,024 long).
 getTxIdsIn :: Chain n -> [(Word64, BlockRef)] -> IO [TxHash]
 getTxIdsIn c refs = idsOfNumbers c (map fst refs)
 
 -- | The ids of transactions by their numbers, as 'getTxIdsIn' reads them.
 idsOfNumbers :: Chain n -> [Word64] -> IO [TxHash]
-idsOfNumbers c = go []
+idsOfNumbers c asked = do
+  found <- IntMap.fromDistinctAscList . concat <$> mapM ofRun (runs (IntSet.toAscList (IntSet.fromList numbers)))
+  mapM (\n -> maybe (throwIO (TxIdsMissing (fromIntegral n) 1)) return (IntMap.lookup n found)) numbers
   where
-    go acc [] = return (reverse acc)
-    go acc ss@(s : more) = do
-      let (lo, hi, k) = runOf s s (1 :: Int) more
-          (this, rest) = splitAt k ss
-      bytes <- c.view.element idsName lo (fromIntegral (hi - lo) + 1)
-      acc' <- foldM (\a t -> idAt bytes lo t >>= \ !h -> return (h : a)) acc this
-      go acc' rest
-    runOf lo hi k (t : more)
-      | t + 100 >= lo, t <= hi + 100, max hi t - min lo t < 1024 = runOf (min lo t) (max hi t) (k + 1) more
-    runOf lo hi k _ = (lo, hi, k)
-    idAt bytes lo t =
-      let at = fromIntegral (t - lo) * 32
-       in if BS.length bytes < at + 32
-            then throwIO (TxIdsMissing t 1)
-            else orFail "ids" (decodeTxId (BS.take 32 (BS.drop at bytes)))
+    numbers = map fromIntegral asked
+    runs [] = []
+    runs (lo : more) = let (run, rest) = close lo lo more in (lo, lo : run) : runs rest
+    close lo before (n : more)
+      | n - before <= 100, n - lo < 1024 = let (run, rest) = close lo n more in (n : run, rest)
+    close _ _ more = ([], more)
+    ofRun (lo, run) = do
+      bytes <- c.view.element idsName (fromIntegral lo) (last run - lo + 1)
+      forM [(n, BS.take 32 (BS.drop ((n - lo) * 32) bytes)) | n <- run, BS.length bytes >= (n - lo + 1) * 32] $
+        \(n, one) -> orFail "ids" (decodeTxId one) >>= \ !h -> return (n, h)
 
 -- | The ids of the transactions of the main chain at some places, in the
 -- same order. Throws @PlaceUnknown@ for a place where the main chain has

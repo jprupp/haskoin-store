@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   version 35: a folder of version 34, of the development of 4.0.0, is built
   again. Lists of unspent outputs no longer look each id up. On testnet4 the
   database takes 2.6 GB, 0.3 GB more than without the ids.
+- **The spenders of a block's outputs are named in fewer reads.** The ids
+  of a list of transactions are read in the order of the chain, each once,
+  whatever the order of the list.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background

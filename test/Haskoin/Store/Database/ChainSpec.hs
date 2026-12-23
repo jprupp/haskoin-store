@@ -61,6 +61,7 @@ import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex qualified as NI
+import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
@@ -76,6 +77,7 @@ import Haskoin.Store.Database.Records
     balanceKey,
     catTxMarker,
     coinKey,
+    decodeTxId,
     encodeBalance,
     encodeBlockRecord,
     encodeCoin,
@@ -154,6 +156,22 @@ spec = describe "The reads of a view of the sediment folder" $ do
     sameReads bchRegTest holdersChain >>= quickCheck'
   it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
     sameReads btcRegTest wideChain >>= quickCheck'
+  it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
+    let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
+        arrays = Map.fromList [(idsName, (32, B.concat (map (encodeTxId . idOf) [0 .. 4999])))]
+    (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
+    let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view Blocks.noBlocks
+        gives numbers asked = do
+          C.getTxIdsIn chain [(n, MemRef 0) | n <- numbers] `shouldReturn` map idOf numbers
+          reads' `shouldReturn` [(idsName, from, n) | (from, n) <- asked]
+    gives [] []
+    gives [7] [(7, 1)]
+    gives [10, 3000, 12, 3001, 10, 4999, 11] [(10, 3), (3000, 2), (4999, 1)]
+    -- a number more than 100 past the one before starts a read, and so does
+    -- one 1,024 past the first
+    gives [0, 201, 100] [(0, 101), (201, 1)]
+    gives [1100, 1000 .. 0] [(0, 1001), (1100, 1)]
+    C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
   where
     quickCheck' p =
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
@@ -538,6 +556,16 @@ mapView arrays (slots, spenders) index runs step =
     count name
       | name == spendersName = slots
       | otherwise = maybe 0 (\(size, bytes) -> fromIntegral (B.length bytes `div` size)) (Map.lookup name arrays)
+
+-- | A view that keeps what is read of its arrays, and what was read since
+-- it was asked last: the array, the first record and how many.
+counted :: ChainView -> IO (ChainView, IO [(Name, Word64, Int)])
+counted view = do
+  seen <- newIORef []
+  let element name from n = do
+        atomicModifyIORef' seen (\rs -> ((name, from, n) : rs, ()))
+        view.element name from n
+  return (view {element}, reverse <$> atomicModifyIORef' seen ([],))
 
 -- | Every read of the database and of the view, on the blocks, the
 -- transactions, the addresses and the categories of the chain.
