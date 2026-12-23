@@ -238,7 +238,7 @@ bits = 3
 -- the model of its steps.
 compareModels :: (KnownNetwork n) => Network n -> [Block n] -> IO (Model, Model)
 compareModels net blocks =
-  withSteps net blocks $ \chain model _ -> return (plainModel net keyedHash bits chain, model)
+  withSteps net blocks $ \plain model _ -> return (plainModel net keyedHash bits plain, model)
 
 -- | Import the blocks, through their steps, into a model, then give the
 -- action what the chain says, the model, and the input of each step with its
