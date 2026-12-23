@@ -187,10 +187,10 @@ keeps, a store takes the keeping only if these same rules would not make it step
 cheap: the new keeper repairs the pool from its node's mempool.
 
 A store takes no turn at all, so no report, no vote and no keeping, until its follower has first been in sync with its
-node since the store started. A store that starts again replays the blocks above what it kept (up to a hundred and
-sixteen), and does not speak for the fleet meanwhile. It answers 503 to the requests that need the tip until then. A
-reorganisation of more than a hundred blocks stops the store (exit status 75): it builds its database again at its
-next start, which to the fleet is a store that left and another that joins.
+node since the store started. A store that starts again replays the blocks above what it kept (up to 116 after a stop
+at the tip, up to 232 after one in a catch-up), and does not speak for the fleet meanwhile. It answers 503 to the
+requests that need the tip until then. A reorganisation of more than a hundred blocks stops the store (exit status
+75): it builds its database again at its next start, which to the fleet is a store that left and another that joins.
 
 Nor does a store take the keeping while it is below what the fleet had reached: its newest block must have at least
 the work of the block that the last keeper held next, and its node must have that much too. So a lone store that comes
