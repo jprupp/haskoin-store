@@ -174,8 +174,7 @@ Everything that keeps the store's own data right:
 `haskoin-store-bench import` (`bench/Import.hs`) imports blocks of 3,500 transactions, 7,000 inputs and 7,000
 outputs into a database that already holds a million unspent outputs at half a million addresses, and prints the
 time of each stage. Some blocks spend outputs spread over the set. Others are chains, where three inputs in four
-spend an output of the same block, as on mainnet. `haskoin-store-bench merge` (`bench/Merge.hs`) measures the
-cost of reading a balance that the layer holds records of.
+spend an output of the same block, as on mainnet.
 
 ## Implementation choices
 

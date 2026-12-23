@@ -228,7 +228,7 @@ last three build neither the store nor the image:
   machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 
 The suite's `Haskoin.Store.QuadletSpec` checks the same files against the networks table (ports, names, image,
-updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready before any migration.
+updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready once it has accepted its database, before it builds one.
 
 **Needs:** Nix with flakes on.
 

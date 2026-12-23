@@ -144,8 +144,8 @@ wrapping around to a small number:
 
 1. Below the ceiling, it is exact.
 2. At the ceiling, it means "at least this much".
-3. A reorganisation that takes back blocks takes their tokens off, down to zero at most. Before the ceiling, that
-   is exact again. After it, the figure ends below the true sum, still a lower bound, and never fails the store.
+3. A reorganisation drops what the blocks taken back added, and nothing is subtracted. So the figure is that of the
+   blocks that remain: exact below the ceiling, and the ceiling if their true sum is above it.
 
 The number keeps its 64 bits in the database and the API. Every sum of it stops at the ceiling (`addReceived` of
 `Haskoin.Store.Database.Records`): the import of a block, the bootstrap, the pool, and the answer with the pool on

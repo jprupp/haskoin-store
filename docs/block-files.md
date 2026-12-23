@@ -183,17 +183,22 @@ in its tag `store-version` (`storedVersion`), and decides (`versionStep`, pure):
 
 | The database | Without `--replace-old-database` | With it |
 | --- | --- | --- |
-| none, no version yet, or this version | kept | kept |
+| none (no folder, or an empty one), no version yet, or this version | kept | kept |
 | an older version | refused | replaced |
+| no manifest, but files: a RocksDB database, or files that the store does not know | refused | replaced |
 | a newer version | refused | refused |
 
 A refused database is left as it was, and the store stops with what to do: remove it, point the store at a new
 data directory, or, for an older one, start with the setting. A database that a newer release wrote is never
-deleted. Once a release has a conversion, it is chosen in the same place, before the replacement: convert if a
-migration exists, else replace if the setting is on, else refuse.
+deleted.
+
+Releases before 4.0.0 look only for a RocksDB database. In the folder of 4.0.0 they find none, and build theirs
+beside its files: delete the folder before going back to one
+([installing.md](installing.md#going-back-to-a-version-before-400)).
 
 **Reading the version.** The version is a tag in the manifest, a text file, so the store reads it without opening
-the database, and writes nothing. A folder with no manifest has no database, and the store builds one.
+the database, and writes nothing. A folder that is absent or empty has no database, and the store builds one. A folder
+with files and no manifest counts as an older version: a file named `CURRENT` says that it is a RocksDB database.
 
 The first line of the manifest names the version of its format. When that is older than the one this release
 reads (`manifestFormat`), an earlier release wrote the database, and the store takes it for an older version

@@ -16,9 +16,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The owner's libraries. TEMPORARY: each is a commit of its master, the
-    # one that stack.yaml names, since haskoin-core 5.0.0 and the others
-    # carry work that no release has yet. At the release of each, take it
+    # The owner's libraries. TEMPORARY: each is the commit that stack.yaml
+    # names, of its master or of the branch that stack.yaml says, since
+    # haskoin-core 5.0.0 and the others carry work that no release has yet. At the release of each, take it
     # from its tag (github:jprupp/NAME/vX.Y.Z), or from Hackage where
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).

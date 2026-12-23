@@ -395,7 +395,7 @@ first block of another network (`GenesisDiffers`) stops the start.
 the database recorded for it if the node vouches for them and they hold the block (a block taken back and taken
 again). Otherwise it locates the block in the node's files (once more after another update, and once more after
 a walk again from the cursors). It reads and checks the block at its place, and writes its places, block and
-undo record, in the batch of its import. The node writes a block and its undo record before it makes the block
+undo record, in the step of its import. The node writes a block and its undo record before it makes the block
 part of its chain, so a block that the node has and three looks do not find is a fault of the files, not a wait.
 
 **Checking the store's chain.** At the first walk of the store, after each new session of the link, and after

@@ -203,7 +203,8 @@ data HealthReport = HealthReport
 -- = The check of the mempool
 --
 -- The mirror's state, whether the pool is short of what a reorganisation
--- took out of it, read from Redis as the check is made
+-- took out of it, from the view of the pool in memory while that is
+-- fresh, else from Redis
 -- ('Haskoin.Store.Fleet.Member.memberShortfall'), the transactions of the
 -- node's mempool that it asked for and has not taken in, and the age of the newest transaction
 -- of the pool or of the best header, whichever is newer, with their
@@ -218,11 +219,10 @@ gatherHealth cfg feeds priced = do
     found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
     return (best, found)
   -- whether the pool is short of what a reorganisation or a restart took
-  -- out of it, from Redis now, in one round trip: the move or the restart
-  -- counts itself in the step that takes the transactions out, so no
-  -- store, keeper or not, answers from a short pool and says otherwise. A
-  -- Redis that cannot be read cannot say that the pool is whole: short
-  -- both ways then. A store with no fleet has no pool, and nothing to
+  -- out of it: from the view of the pool in memory while that is fresh, at
+  -- most one second old, else from Redis now, in one round trip. A Redis
+  -- that cannot be read then cannot say that the pool is whole: short both
+  -- ways. A store with no fleet has no pool, and nothing to
   -- restore or rebuild.
   (restoring, restarted) <- case cfg.store.fleet of
     Nothing -> return (False, False)

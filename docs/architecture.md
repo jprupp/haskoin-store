@@ -38,7 +38,7 @@ The words that every page shares (store, node, fleet, keeper, the pool, view, de
 
 | Word | What it means here |
 | --- | --- |
-| **block record, undo record** | One block as it sits in a `blk*.dat` file, and what the node writes beside it to take it back: the outputs that it spent, as they sit in a `rev*.dat` file. The store reads the undo record to take a block back too. |
+| **block record, undo record** | One block as it sits in a `blk*.dat` file, and what the node writes beside it to take it back: the outputs that it spent, as they sit in a `rev*.dat` file. The store reads both to import a block, and reads neither to take one back. |
 | **sediment folder**, **manifest** | The store's database: flat files that are written once, and a small text file, the manifest, that names the files in use. Writing a new manifest is the only commit. |
 | **table** | One of the sets of records in the folder (`blocks`, `txs`, `txids`, `spenders`, `addresses`, `coins`, `tokens`). |
 | **step**, **recent layer**, **fold** | A step is what one block adds to every table. The steps that are not in the files yet are the recent layer, held in memory. A fold moves the oldest steps to the files and writes a new manifest. |
@@ -363,22 +363,22 @@ flowchart TD
   port -- "nothing listens" --> err4["stop: no Redis, say what to set"]
   useit --> prep{"the database"}
   prep -- "has data" --> run["follow from its best block"]
-  prep -- "bootstrap marker" --> wipe["delete it"] --> empty
+  prep -- "marker of a bootstrap or a rebuild" --> wipe["delete it"] --> empty
   prep -- "older version, --replace-old-database" --> wipe
   prep -- "other version" --> err5["stop: say the version and what to do"]
   prep -- "empty" --> empty{"the node's state"}
   empty -- "initial download" --> wait["wait for the next hashblock"] --> empty
-  empty -- "the genesis block alone" --> genesis["follow from genesis"]
-  empty -- "coinstatsindex built" --> boot["bootstrap"] --> run
-  empty -- "index being built" --> wait
-  empty -- "no index, regtest" --> genesis
-  empty -- "no index, other network" --> err3["stop: add coinstatsindex=1"]
+  empty -- "at most 100 blocks after genesis" --> genesis["follow from genesis"]
+  empty -- "more, coinstatsindex built" --> boot["bootstrap"] --> run
+  empty -- "more, index being built" --> wait
+  empty -- "more, no index, regtest" --> genesis
+  empty -- "more, no index, other network" --> err3["stop: add coinstatsindex=1"]
   genesis --> run
 ```
 
 Words of the diagram: `bitcoin-cli`, the node's own command-line client, whose settings (data directory, port,
 cookie) say where a local node listens; `DIR/NETWORK`, the store's folder for one network, locked so that two
-stores never share it; a **marker**, an empty file in that folder that a previous run left to say what the next
+stores never share it; a **marker**, a small file in that folder that a previous run left to say what the next
 start must do; **initial download**, the node's first download of the whole chain; **genesis**, the first block;
 **regtest**, a private test network with a short chain. **coinstatsindex** (`coinstatsindex=1`) is an index of the
 node that counts its unspent outputs at any past height (`gettxoutsetinfo`): the bootstrap checks its own count

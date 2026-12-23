@@ -22,11 +22,12 @@ packages:
 extra-deps:
   # TEMPORARY: haskoin-core 5.0.0 and the libraries below carry work on their
   # master that no release on Hackage has yet (some under the version number
-  # of the release). Each is a commit of its master, except: haskoin-core
-  # and haskoin-client are on their branches own-serial, bytewise on
-  # first-release (until it is on Hackage), sediment on fast-reads and warpy
-  # on fast-split. At the release of each, replace its entry with the version
-  # on Hackage (as `nqe-0.7.2`), and its git input of flake.nix likewise.
+  # of the release). Each is a commit of its master, except: haskoin-core is
+  # on its branch own-serial, haskoin-client on db-stats-sediment, bytewise
+  # on first-release (until it is on Hackage), sediment on checksums and
+  # warpy on fast-split. At the release of each, replace its entry with the
+  # version on Hackage (as `nqe-0.7.2`), and its git input of flake.nix
+  # likewise.
   - git: https://github.com/jprupp/haskoin-core
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
   - git: https://github.com/jprupp/haskoin-client
@@ -34,7 +35,7 @@ extra-deps:
   - git: https://github.com/jprupp/bytewise
     commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
-  # fast-reads until it is on Hackage; flake.nix names the same commit.
+  # checksums until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
     commit: 1ae2d9ab852bba64580149525866e7cdf3eadf19
   - git: https://github.com/jprupp/warpy

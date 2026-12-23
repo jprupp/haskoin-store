@@ -12,8 +12,8 @@
 -- Podman pod has @Notify=true@, which hands the socket to the container)
 -- counts the store as started when it arrives.
 --
--- The store sends it once it has accepted its database, before any
--- migration ("Haskoin.Store.Prepare"). Without @NOTIFY_SOCKET@ nothing is
+-- The store sends it once it has accepted its database, before it builds
+-- one ("Haskoin.Store.Prepare"). Without @NOTIFY_SOCKET@ nothing is
 -- sent: a store started by hand, by a plain unit, or in a test.
 module Haskoin.Store.Notify
   ( notifyReady,

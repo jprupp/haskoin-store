@@ -55,7 +55,7 @@ far as you need:
 | [block-gaps.md](block-gaps.md) | How long may a node go without a block before it is stuck, for ten-minute and one-minute blocks, and how were the limits of `/health` worked out from real block times? (`scripts/block-gaps/`) |
 | [measure.md](measure.md) | How do I measure a store's build, restart and answers against real files and servers? (`scripts/measure.py`) |
 | [publishing.md](publishing.md) | How does `POST /transactions` get a transaction to the network, and why? |
-| [design/pool-view-cache.md](design/pool-view-cache.md) | A design, not built yet: how a store keeps a view of the shared pool in its own memory to save round trips to Valkey. |
+| [design/pool-view-cache.md](design/pool-view-cache.md) | How does a store keep a view of the shared pool in its own memory, to save round trips to Valkey, and why is an answer from it right? |
 | [hsq.md](hsq.md) | How do I ask a store something from the command line? |
 | [grafana.md](grafana.md) | How do I see a store's metrics on a dashboard? |
 

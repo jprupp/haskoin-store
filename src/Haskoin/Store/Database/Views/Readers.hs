@@ -13,10 +13,11 @@
 --
 -- = The problem
 --
--- A view of the database maps files. Releasing one unmaps those that no
--- other view has, so a view released while a request reads through it is a
--- read of memory that is gone, and one never released keeps every old file
--- that it reads on the disk, for as long as the store runs. A view can be
+-- A view of the database holds its files open. Releasing one closes those
+-- that no other view has, so a view released while a request reads through
+-- it is a read of a descriptor that is closed, or that is another file by
+-- then, and one never released keeps every old file that it reads on the
+-- disk, for as long as the store runs. A view can be
 -- let go ('letGo') while requests read it, so each view counts its
 -- readers, and one that is let go while it is read is /doomed/: the last
 -- of its readers releases it.

@@ -116,7 +116,7 @@ whole fleet ([mempool-mirror.md](mempool-mirror.md)):
 | --- | --- |
 | `synced` | The pool holds the node's mempool as the keeper last read it: everything that the reading named is taken in, and the keeper has missed nothing since. What the node takes after the reading is on its way and does not make it `false`. Never unknown |
 | `primed` | The pool has been synced at least once since the store started. A store whose pool started again is primed and not synced |
-| `restoring` | A reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. Read from Redis, so every store says it from the moment of the move. A client that must not miss a transaction should wait while it is `true`. A pool emptied and filled again says `rebuilding` of `fleet` instead |
+| `restoring` | A reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. Every store says it, at most one second after the move: from its view of the pool in memory while that is fresh, else from Redis, and `true` if Redis cannot be read ([design/pool-view-cache.md](design/pool-view-cache.md)). A client that must not miss a transaction should wait while it is `true`. A pool emptied and filled again says `rebuilding` of `fleet` instead |
 | `dirty` | The keeper may have missed some transactions, and is about to read the node's mempool again |
 | `known`, `held` | `known`: how many distinct transactions are on their way to the pool (to fetch, being fetched, or refused for now). `held`: how many of them the pool refused and are not wanted again yet, because a parent is missing or a conflict lasts until the next block. `held` is never more than `known` |
 | `pending`, `max-pending` | How many of the node's transactions this store asked for and has not taken in yet, and the most before the check is degraded (10,000) |
@@ -129,7 +129,7 @@ store whose pool is not synced is healthy, and its check `mempool` passes.
 
 | Field | What it says |
 | --- | --- |
-| `rebuilding` | The shared mempool fills again from the keeper's node, after it was emptied or another store took the keeping, until the keeper's mirror is in sync. Read from Redis, so every store says it from the moment the pool was emptied. Answers show part of the mempool meanwhile; the check is degraded and passes |
+| `rebuilding` | The shared mempool fills again from the keeper's node, after it was emptied or another store took the keeping, until the keeper's mirror is in sync. Every store says it, at most one second after the pool was emptied, read as `restoring` is. Answers show part of the mempool meanwhile; the check is degraded and passes |
 | `keeper` | This store keeps the pool of the fleet: it writes the shared mempool and moves the fleet tip ([fleet-mempool.md](fleet-mempool.md)) |
 | `conflict` | Fails the check. The store's node follows another chain than the block that the keeper holds next, with at least as much work |
 | `behind` | Fails the check. The store's newest block is two blocks or more below that block: a catch-up rather than one import |

@@ -1,10 +1,8 @@
 -- | Serialising small values, such as the keys of the database, without
 -- a client of a database, so that the web handlers may use them too.
 --
--- These were once faster ways than persist's: @Data.Persist.encode@ took
--- 64 KB from the C allocator for every value, and its reads walked the
--- stack of the thread. bytewise does neither, so each is now its function
--- of bytewise, under the name that the store calls it by.
+-- Each is its function of bytewise, under the name that the store calls
+-- it by.
 module Haskoin.Store.Codec
   ( encodeSmall,
     runPutSmall,

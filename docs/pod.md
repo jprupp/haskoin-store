@@ -110,15 +110,40 @@ WantedBy=
 
 ## Updates
 
+This section is about the pod of Podman's files. The pod of the packages does not update itself, and names no series:
+`apt upgrade` or `dnf upgrade` brings it every new release, 4.0.0 too
+([packages.md](packages.md#upgrading-and-going-back)).
+
 Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
 checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3; a new major series changes the files: run the install
-script again. `podman auto-update --dry-run` shows what it would do.
+it. `3` follows the newest release of the series 3, and never a release of another series: for that, run the installer
+of a release whose files name the new series. `podman auto-update --dry-run` shows what it would do.
+
+To stay on one version, pin its image: write the drop-in below for each of the three containers (`-node`, `-valkey`
+and `-store`), run `daemon-reload` and restart the pod. A pinned pod is not updated until you delete the drop-ins.
+
+```ini
+# ~/.config/containers/systemd/haskoin-btc-store.container.d/version.conf
+[Container]
+Image=ghcr.io/jprupp/haskoin-store:3.0.0
+```
+
+The same goes back to an older version, if its database has the same layout. If not, delete the store's database
+before the older store starts. A store of 4.0.0 or later refuses a newer database; an earlier one does not know the
+database of 4.0.0 and would build its own beside it, in the same volume
+([installing.md](installing.md#going-back-to-a-version-before-400)):
+
+```sh
+systemctl --user stop haskoin-btc-pod
+podman volume rm haskoin-btc-store
+# write the drop-ins, then:
+systemctl --user daemon-reload && systemctl --user start haskoin-btc-pod
+```
 
 A new image is not rolled back if it fails: watch `/health` after an update. The store of the pod is given
 `REPLACE_OLD_DATABASE=true`: a new image whose database layout is newer deletes the older database and builds it
 again from the node's files, like a first start ([bootstrap.md](bootstrap.md)), instead of refusing it, and `/health`
-says "not ready" meanwhile. A database newer than the store is still refused.
+says "not ready" meanwhile. A store of 4.0.0 or later still refuses a database newer than itself.
 
 A release that changes the Quadlet files says so in its notes. Then run the installer again, with the same
 networks ([installing.md](installing.md#the-installer)): it fetches the files of the image's commit, keeps your

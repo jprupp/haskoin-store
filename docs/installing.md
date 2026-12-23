@@ -489,15 +489,17 @@ supported: whoever builds with it is on their own. Other layouts take `--node-rp
 
 ## Updating
 
-Updating never deletes your data. Before you update, see which version runs
-(`curl -s localhost:3000/health | jq .service.version`) and read the release notes of each version since yours in
+An update keeps the node's chain and your settings. The store's own database is built again when a release changes
+its layout: a pod then deletes the old one without asking, and any other store stops until you choose
+([When the store refuses the database](#when-the-store-refuses-the-database)). Before you update, see which version
+runs (`curl -s localhost:3000/health | jq .service.version`) and read the release notes of each version since yours in
 [CHANGELOG.md](https://github.com/jprupp/haskoin-store/blob/master/CHANGELOG.md): they say when a release needs a
 step of your own.
 
 | Way | How |
 | --- | --- |
 | The installer, packages | `sudo apt update && sudo apt upgrade`, or `sudo dnf upgrade` |
-| The installer, elsewhere | Nothing: a new image once a day ([pod.md](pod.md#updates)) |
+| The installer, elsewhere | Nothing within a series: a new image once a day. For a new series, the installer again ([pod.md](pod.md#updates)) |
 | Nix | Run the native installer again, as in its recipe |
 | NixOS | The new tag in `flake.nix`, then the two commands below |
 | From source | Build the new tag (step 3), then `sudo scripts/install-native` |
@@ -509,43 +511,42 @@ sudo nix flake update haskoin-store --flake /etc/nixos
 sudo nixos-rebuild switch --flake /etc/nixos#haskoin
 ```
 
-When the release notes say that a release changes the pod's files, run the installer again: it keeps your data
-and drop-ins, and restarts only what changed. To go back: on NixOS, `sudo nixos-rebuild switch --rollback`; with
-Nix or from source, run the native installer with `--version` and the old tag. For a pod,
-[pod.md](pod.md#updates) shows how to pin the old image.
+When the release notes say that a release changes the pod's files, run the installer again: it keeps your volumes
+and drop-ins, and restarts only what changed.
+
+To go back: on NixOS, `sudo nixos-rebuild switch --rollback`; with Nix or from source, run the native installer with
+`--version` and the old tag. For a pod of Podman's files,
+[pod.md](pod.md#updates) shows how to pin the old image; for the packages, see
+[packages.md](packages.md#upgrading-and-going-back). **From 4.0.0 to an earlier version, delete the store's database
+first** ([Going back to a version before 4.0.0](#going-back-to-a-version-before-400)).
 
 After an update, `/health` may say "not ready" for a while: the new store is building its database.
-That is normal. The update to 4.0.0 changes the database from RocksDB to flat files, which no store converts: it
-is built again from the node's files, hours on Bitcoin. A store that finds the old RocksDB folder stops with status 78
-and changes nothing, unless it runs with `REPLACE_OLD_DATABASE=true` (`--replace-old-database`), which deletes that
-folder and builds the new database; the pod sets it, the NixOS module can set it, a native unit needs the line
-`Environment=REPLACE_OLD_DATABASE=true` ([CHANGELOG](../CHANGELOG.md)).
+That is normal. The database of 4.0.0 is a folder of flat files, where that of 3.0.0 is RocksDB: it is built again
+from the node's files, hours on Bitcoin ([CHANGELOG](../CHANGELOG.md)). When a pod gets 4.0.0 depends on how it was
+installed:
+
+- **From the packages** (Debian, Ubuntu, Fedora): with the next `apt upgrade` or `dnf upgrade`. To stay on 3.x, hold
+  the packages back before that ([packages.md](packages.md#staying-on-a-version)).
+- **From Podman's files** (other systems, and `--mode user`): not from its daily update, which follows the newest
+  release of the series 3, but when you run the installer of a release whose files name the new series
+  ([pod.md](pod.md#updates)).
 
 ### When the store refuses the database
 
-A new store converts the database of an older one by itself when it can. When it cannot, it refuses the database,
-changes nothing and stops with status 78; its log says so. The pod then goes back to the old image by itself; on
-the other ways the store stays stopped. You can stay on the old version, or let the new store build its database
-again from the node's files. That takes as long as the first start, and the API answers "not ready" meanwhile.
+No store converts a database of another version. What it does with one:
 
-To let it rebuild, turn on "replace the old database" once:
+- **An older database, with Nix, from source or on NixOS:** the store refuses it, changes nothing and stops with
+  status 78; its log says so. It stays stopped until you choose, as below.
+- **An older database, in a pod:** the store deletes it and builds a new one from the node's files, without asking,
+  since the pod's files set `REPLACE_OLD_DATABASE=true`. The pod does not go back to the old image by itself. To
+  stay on the version that you have, hold the packages back ([packages.md](packages.md#staying-on-a-version)) or pin
+  the image ([pod.md](pod.md#updates)) before you update.
+- **A newer database**, as after going back to an older store: a store of 4.0.0 or later refuses it, whatever the
+  setting. Run the newer store again, or delete the database. An earlier store does not refuse the database of 4.0.0:
+  see [below](#going-back-to-a-version-before-400).
 
-- **Pod:** write a drop-in, then update again:
-
-  ```ini
-  # /etc/containers/systemd/haskoin-btc-store.container.d/replace.conf
-  # (~/.config/containers/systemd/... for a pod of your own)
-  [Container]
-  Environment=REPLACE_OLD_DATABASE=true
-  ```
-
-  ```sh
-  sudo systemctl daemon-reload
-  sudo podman auto-update
-  sudo systemctl restart haskoin-btc-store
-  ```
-
-  For a pod of your own, write `systemctl --user` and leave out `sudo`.
+To let a store with Nix, from source or on NixOS build its database again, turn on "replace the old database" once.
+That takes as long as the first start, and the API answers "not ready" meanwhile.
 
 - **Nix or from source:** `sudo systemctl edit haskoin-btc-store`, add the two lines below, save, and run
   `sudo systemctl restart haskoin-btc-store`:
@@ -557,9 +558,26 @@ To let it rebuild, turn on "replace the old database" once:
 
 - **NixOS:** add `services.haskoin-store.networks.btc.replaceOldDatabase = true;` and rebuild.
 
-When `/health` says ok again, take the setting out (delete the drop-in, run `sudo systemctl revert
-haskoin-btc-store`, or delete the line, and reload or rebuild). Left in, it would let a later update delete the
-database without asking.
+When `/health` says ok again, take the setting out (run `sudo systemctl revert haskoin-btc-store`, or delete the
+line and rebuild). Left in, it would let a later update delete the database without asking.
+
+### Going back to a version before 4.0.0
+
+3.0.0 and earlier do not know the database of 4.0.0. They do not refuse it: they find no database of their own, and
+build a RocksDB one in the same folder, beside the files of 4.0.0, which stay and take their room (500 to 700 GB for
+the new one on Bitcoin). So delete the database of 4.0.0 before the older store starts. The older store builds its
+own from the node's files, hours on Bitcoin, and `/health` says "not ready" meanwhile.
+
+- **Nix, from source or NixOS:** stop the store and delete its folder `db`, then go back as above:
+
+  ```sh
+  sudo systemctl stop haskoin-btc-store
+  sudo rm -rf /var/lib/haskoin-store/btc/.haskoin-store/btc/db
+  ```
+
+- **A pod of Podman's files:** stop the pod and delete the store's volume, then pin the old image
+  ([pod.md](pod.md#updates)).
+- **The packages:** the commands are in [packages.md](packages.md#upgrading-and-going-back).
 
 ## Removing
 
