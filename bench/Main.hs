@@ -149,7 +149,7 @@ server args = do
     capped <- maybe 0 read <$> lookupEnv "MAX_REQUESTS"
     let withLog f = if logged then withLogger LevelDebug f else f quiet
     withLog $ \logger ->
-      benchStore (dir </> "blocks") (storeConfig net (dir </> "db") redis logger) $ \store add -> do
+      benchStore (dir </> "blocks") (storeConfig net dir redis logger) $ \store add -> do
         mapM_ add blocks
         T.putStrLn $ "hot address: " <> addrText net hotAddr
         T.putStrLn $ "xpub: " <> xPubExport net benchXPub

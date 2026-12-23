@@ -1131,7 +1131,7 @@ walletJoinBench args = do
       (fromIntegral dbBytes / 1073741824 :: Double)
       dbBytes
   tailW <- newTail net work wblocks chainFiles
-  let scfg = storeConfig net (work </> "db") (Just cfg.redisURL) quiet
+  let scfg = storeConfig net work (Just cfg.redisURL) quiet
   benchStoreWith wblocks scfg (writeTail tailW) $ \store add -> do
     m <- maybe (fail "wallet-join: the store has no fleet member") return store.fleet
     atomically (setHealthy m True)

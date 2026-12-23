@@ -571,8 +571,7 @@ storeConfig net logger dir redisURL node =
 baseConfig :: Network n -> Logger -> FilePath -> String -> StoreConfig n
 baseConfig net logger dir redisURL =
   StoreConfig
-    { db = dir,
-      folder = dir,
+    { folder = dir,
       keep = defaultKeep,
       net = net,
       redis = Just redisURL,

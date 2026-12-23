@@ -760,7 +760,7 @@ xpubLoadBench args = do
   withSystemTempDirectory "haskoin-store-xpub-load-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
       let scfg =
-            (storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet)
+            (storeConfig net dir (Just (redisURL secret.password pod)) quiet)
               { gap = fromIntegral cfg.gap,
                 xpubCache = cfg.cache
               } ::

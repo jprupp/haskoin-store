@@ -155,12 +155,11 @@ alwaysWell heard =
       walkedFrom = return Nothing
     }
 
--- | The store of the benchmark.
+-- | The store of the benchmark, with its database in the folder given.
 storeConfig :: Network n -> FilePath -> Maybe String -> Logger -> StoreConfig n
 storeConfig net dir redis logger =
   StoreConfig
-    { db = dir,
-      folder = dir,
+    { folder = dir,
       keep = defaultKeep,
       net = net,
       redis = redis,

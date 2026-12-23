@@ -142,8 +142,7 @@ poolBlockBench args = do
         withTempDirectory here "pool-block-db" $ \dir -> do
           let config =
                 StoreConfig
-                  { db = dir,
-                    folder = dir,
+                  { folder = dir,
                     keep = defaultKeep,
                     net,
                     redis = Just (redisURL redisSecret.password p),

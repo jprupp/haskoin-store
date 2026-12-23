@@ -433,7 +433,7 @@ xpubBigBench args = do
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-big-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet
+      let scfg = storeConfig net dir (Just (redisURL secret.password pod)) quiet
       redis <- connectRedis (redisURL secret.password pod)
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-big: the store has no fleet member") return store.fleet

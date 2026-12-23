@@ -29,11 +29,12 @@ import System.Metrics.StatsD (Stats)
 
 -- | Configuration for a store ("Haskoin.Store.Manager").
 data StoreConfig (n :: Net) = StoreConfig
-  { -- | the folder of the database ("Haskoin.Store.Database.Folder")
-    db :: !FilePath,
-    -- | the folder of the network, which holds the database and the
-    -- marker @rebuild@ that a reorganisation deeper than @keep@ writes
-    -- ('Haskoin.Store.Prepare.rebuildMarker')
+  { -- | the folder of the network, which must be there and which no other
+    -- store may use: it holds the database, in its folder @db@
+    -- ('Haskoin.Store.Prepare.databaseFolder'), and beside it the markers
+    -- of a database that is being made and of one to be built again
+    -- ('Haskoin.Store.Prepare.bootstrapMarker',
+    -- 'Haskoin.Store.Prepare.rebuildMarker')
     folder :: !FilePath,
     -- | the most blocks that the store takes back in a reorganisation:
     -- deeper, it stops, to be built again from nothing at its next start
