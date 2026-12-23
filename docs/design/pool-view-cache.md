@@ -1,60 +1,49 @@
 # A view of the pool in each store's memory
 
-Status: design, not built yet (branch `store-fast`, 22 Dec 2026). The brief is in Haskoin's
-`briefs/store-fast.md`, fix 1.
+How each store keeps a view of the shared pool in its own memory (`Haskoin.Store.Fleet.PoolView`), and why an answer
+from it is right.
 
 ## Why
 
-Every request that a member of the fleet answers makes at least one round trip to Valkey:
+Without the view, every request that a member of the fleet answers makes at least one round trip to Valkey:
 
 - a request that reads the pool pins its version there (`pool.pin` of `pool.lua`);
 - a request that reads nothing of the pool asks Valkey for the tip when it is done (`answeringWith`);
 - `/health` asks Valkey for the shortfall of the pool (`memberShortfall`).
 
-Measured on the bench (22 Dec 2026, `loop-store` round 4):
-
-- `GET /address/A/balance` reaches 29k/s. With the round trip taken out it reaches 75k/s,
-  and the indexer reaches 81k/s.
-- `/health` reaches 25k/s; the indexers reach 96k-115k/s.
+On a benchmark, `GET /address/A/balance` reaches 29,000 answers a second with the round trip, and 75,000 without it.
 
 Most of these requests learn nothing from the trip. Most addresses and most transactions that are asked about are
 not in the pool, and the tip moves once per block.
 
-## What changes for a reader
-
-### The rule today
-
-`docs/one-fleet.md`, "The fleet only moves forward": no request is answered from a state older than the one that
-Redis held when it began. Rule (2) there guarantees it by a read of Redis after the request began.
-
-### The rule with a view in memory
+## What a reader sees
 
 A request is answered from a state at least as new as the one that Redis held **one freshness window before it
 began**. The window is one second; call it *W*.
 
 - A store whose view is fresh answers without asking Redis.
-- A store whose view is not fresh answers as it does today, with the round trip.
+- A store whose view is not fresh answers with the round trip: it confirms its state in Redis after the request
+  began.
 
 No store answers from a state older than that, whatever the network or Redis do. The bound comes from the store's
 own monotonic clock, not from a promise that the connection is healthy. See "The staleness bound" below.
 
-This is a weaker rule than today's, and it is the price of no round trip. A client that reads two stores within *W*
-of a change may see the change on one and not yet on the other.
+This is the price of no round trip. A client that reads two stores within *W* of a change may see the
+change on one and not yet on the other.
 
 A client that reads one store twice still sees the fleet move only forward. Some requests of a store still pin
 their state in Redis: those made while the view is not fresh, and every replay after a move. So each store keeps a
 **mark**: the newest state that a pin taken from Redis has found, as a word and a version. A request uses the view
-only if the view has the mark's word and a version at least the mark's. Otherwise it is answered as today. The tip
+only if the view has the mark's word and a version at least the mark's. Otherwise it is answered from Redis. The tip
 never moves without a new published version, and the version never goes down under one word. So no answer of a
 store is older than an answer that it gave before.
 
-`POST /transactions` gives the transaction to the node and does not wait for the pool, today or with this design.
-A client that reads its transaction back at once may miss it, today for as long as the mirror takes, and with the
-view for up to *W* more.
+`POST /transactions` gives the transaction to the node and does not wait for the pool. A client that reads its
+transaction back at once may miss it, for as long as the mirror takes, and for up to *W* more with the view.
 
 ## The stream of news
 
-The keeper appends to a new stream, `pool:news`, in the same step of Redis as each of these:
+The keeper appends to a stream, `pool:news`, in the same step of Redis as each of these:
 
 | entry | written by | fields |
 |---|---|---|
@@ -96,15 +85,18 @@ Each store keeps one immutable value in an `IORef`, replaced whole by a single t
 
 ```
 PoolView
-  { word     -- pool:epoch of the version
-  , tip      -- the fleet tip published with it
-  , version  -- the published version
-  , addrs    -- IntSet: 64-bit hashes of the addresses that may have postings at the version
-  , txs      -- IntSet: the first 8 bytes of the ids that may be in the pool at the version
-  , spentOf  -- IntSet: the first 8 bytes of the ids whose outputs the pool may spend at the version
-  , shortfall
-  , heard    -- monotonic time at which the reads of Redis whose replies this view applied were sent
-  , synced   -- whether the listener has applied a full fetch since its last gap
+  { word      -- pool:epoch of the version
+  , tip       -- the fleet tip published with it
+  , version   -- the published version
+  , number    -- the number of the last entry of the news applied
+  , from      -- the ID of that entry in the stream, where the listener reads on
+  , addrs     -- IntSet: hashes of the addresses that may have postings at the version
+  , txs       -- IntSet: hashes of the ids that may be in the pool at the version
+  , spent     -- IntSet: hashes of the ids whose outputs the pool may spend at the version
+  , fetched   -- how many members the sets held after the last whole read
+  , shortfall -- the four counts that say whether the pool is short
+  , heard     -- monotonic time at which the reads of Redis whose replies this view applied were sent
+  , synced    -- whether the listener has read the pool whole since it last lost the news
   }
 ```
 
@@ -124,15 +116,15 @@ So the sets never need an entry taken out to stay right. Only their size needs i
    `pool:news`. Call the ID *L*.
 2. Then `SSCAN` reads `pool:addrs` whole, `ZSCAN` reads `pool:ids` whole, and `ZSCAN` reads `pool:spent` whole.
    Each piece is a short command, so Redis is never held for long.
-3. Then the listener reads `pool:news` from *L*, sent after the scans ended, until a reply is empty. The first
-   entry must have the number that the `MULTI` read plus one.
-4. Only then is the view `synced`.
+3. Then the listener reads `pool:news` from *L*, sent after the scans ended, up to 1,000 entries at a
+   time, until a reply is empty. The first entry must have the number that the `MULTI` read plus one.
+4. Last, it reads the four counts of the shortfall. Only then is the view `synced`.
 
 ### Then
 
 For as long as the store lives, on a connection of its own, the listener sends in one pipeline:
 
-1. `MGET pool:news-n` and the four counts of the shortfall (`fleetShortfall`);
+1. `MGET` of `pool:news-n`, `pool:epoch`, `pool:published`, `fleet:tip` and the four counts of the shortfall;
 2. `XREAD BLOCK 250 STREAMS pool:news <last ID>`, with no `COUNT`.
 
 It notes the time *s* at which it sent them. Then, for each entry of the reply, in order:
@@ -142,18 +134,23 @@ It notes the time *s* at which it sent them. Then, for each entry of the reply, 
 - `p`: take its version.
 - `m`: if `x`, empty the sets. Then take its version and its tip.
 
-After the whole reply, the view is written once, with the shortfall of the `MGET` and `heard` = *s*, but only if the
-last `n` applied is at least the `pool:news-n` that the `MGET` read. If it is lower, the stream lost entries that the
-count says were written (a stream deleted or recreated while the connection stayed up): go back to Start. So readers
-never see a version without every set entry that came before it, and an empty reply renews `heard` only when the
-count confirms that nothing was missed.
+After the whole reply, the view is written once, with the shortfall of the `MGET` and `heard` = *s*, but only if two
+things hold. If one does not, the listener goes back to Start:
+
+- The last `n` applied is at least the `pool:news-n` that the `MGET` read. If it is lower, the stream lost entries
+  that the count says were written (a stream deleted or recreated while the connection stayed up).
+- The view after the entry with that number has the word, the version and the tip that the `MGET` read. If not, a
+  keeper changed the pool without news, as one of an older release does.
+
+So readers never see a version without every set entry that came before it, and an empty reply renews `heard` only
+when the count confirms that nothing was missed.
 
 The shortfall is read in each loop, at most 250 ms apart, so its age has the same bound as the pool's. The steps that
 change it (`keeperRestored`, run by the mirror) append no news: they do not run under the keeper's lock of writes,
 and a news count changed outside that lock would abort a batch that watches it.
 
-If the connection fails, the listener stops renewing `heard` and connects again. Once it is connected, it goes back
-to Start.
+If the connection fails, or there is a gap, the view is no longer `synced`. The listener logs a warning, waits one
+second and goes back to Start.
 
 ## How a request uses the view
 
@@ -162,27 +159,27 @@ to Start.
 If the request is not a replay after a move, the view is `synced`, `now - heard < W`, and the view is not older
 than the mark:
 
-- The request is answered at `view.tip`, as today (`withViewAt`; `memberAwaitTip` if the store lacks the block).
+- The request is answered at `view.tip` (`withViewAt`; `memberAwaitTip` if the store lacks the block).
 - Its `Pin` is made already taken at `(view.word, view.version)`. So every read of the pool that it makes is at that
   version, and `confirm` asks Redis nothing.
-- `redisPool` takes the sets of that same value of the view, and answers from them, with no read of Redis. The sets
-  are used only with the pin that comes from the same value: a pin taken from Redis may be newer than the sets.
-  - `summaries`, `addressTxs`, `addressOuts` and `addressTokens`, for an address whose hash is not in `addrs`: no
-    postings;
-  - `bodies`, for an id in neither `txs` nor `spentOf`: not in the pool, and no output spent there;
-  - `spenders` and `spentOutputs`, for an output whose id is not in `spentOf`: not spent.
+- `viewedPool` lays the sets of that same value of the view over the reads of `redisPool`, and answers from them
+  what they can, with no read of Redis. The sets are used only with the pin that comes from the same value: a pin
+  taken from Redis may be newer than the sets.
+  - `summaries`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose hash is not
+    in `addrs`: no postings;
+  - `bodies`, for an id in neither `txs` nor `spent`: not in the pool, and no output spent there;
+  - `spenders`, for an output whose id is not in `spent`: not spent.
 
   The other reads (categories, pages of the mempool, prefixes of ids), and the rest of a mixed list, go to Redis at
-  the pinned version, as today.
+  the pinned version.
 
-Otherwise, the request is answered exactly as today, and its pin raises the mark.
+Otherwise, the request takes its state from Redis, and its pin raises the mark.
 
 A replay after a move (`TipMoved`) always goes to Redis. A pin taken from a view whose version fell below the floor,
 because the tip moved three times or the pool was emptied within *W*, gets `gone`. The replay must not take the same
 view again, or it would spend its three tries at once.
 
-`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis, as today. Its
-`fleet` check also reports the listener (see below).
+`/health` takes the shortfall from the view when the view is fresh. Otherwise it reads it from Redis.
 
 ## Why it is right
 
@@ -219,7 +216,7 @@ So the view's state is at least as new as Redis's state at time *r*. And *r* ≥
 
 This depends on nothing but the order in which Redis serves one connection and the store's own monotonic clock. A
 silent network, a stuck connection, or a Redis that does not answer only stop `heard` from moving, and after *W*
-the store asks Redis per request again, as today.
+the store asks Redis per request again.
 
 ### Lost or reordered entries
 
@@ -238,13 +235,13 @@ Each of these breaks the run of `n`:
 Each sends the listener back to Start. A listener that waits on an ID that Redis no longer has gets the later
 entries, and their `n` shows the gap.
 
-The one case it cannot see is the one that the stores cannot see today either: a Redis restored from an older
-copy whose numbers happen to follow on (`docs/one-fleet.md`, "What is not guaranteed").
+The one case it cannot see is one that the stores cannot see without it either: a Redis restored from an older
+copy whose numbers happen to follow on ([one-fleet.md](../one-fleet.md), "What is not guaranteed").
 
 ### Reconnects
 
 A new connection always goes back to Start. The view is not fresh until the full fetch ends, and requests meanwhile
-are answered as today.
+are answered from Redis.
 
 ### Keeper restarts and changes of keeper
 
@@ -259,51 +256,33 @@ goes on from it. A change of keeper wipes nothing.
 ### What else could make the view wrong
 
 Nothing else writes the members of the three keys: only `writes`, for transactions new to the pool, in batches that
-publish. The Lua scripts write only `pool:memo`. If a mechanism that closes the fleet during a rebuild is added, it
-needs an entry of its own.
+publish. The Lua scripts write only `pool:memo`.
 
-The extended keys read `pool:addrs` without a version today (`Haskoin.Store.XPub.Tree`). With a view, that read may
-be up to *W* after the version of the pin, as it may already be after a slow request. It is a superset there too.
+The extended keys read `pool:addrs` without a version (`Haskoin.Store.XPub.Tree`). With a view, that read may be
+up to *W* after the version of the pin, as it may already be after a slow request. It is a superset there too.
 
 ### Startup
 
-The view starts not `synced`, so the store answers as today until its first full fetch ends.
+The view starts not `synced`, so the store answers from Redis until its first full fetch ends.
 
 ## Keeping the sets small
 
 The sets grow between two blocks, as `pool:addrs` does. The clean-up after a block trims the keys, not the sets.
 
-So the listener goes back to Start when a set holds more than twice what it held after the last full fetch,
-plus 10,000. The view stays fresh meanwhile: the old one is kept until the new one is `synced`.
+So the listener goes back to Start when the sets together hold more than twice what they held after the last full
+fetch, plus 10,000. The old view is kept until the new one is `synced`, but nothing renews its `heard` meanwhile: if
+the read takes longer than *W*, requests go to Redis until it ends.
 
 At 300,000 transactions in the pool, the three sets take about 30 MB.
 
 ## Health
 
-The `fleet` check of `/health` gets a new field, `listening`: whether the view is `synced` and fresh.
-
-- It is never unknown. A store that has not finished its first fetch says `no`.
-- A store that is not listening answers through Redis, so it is not unwell for that alone.
-- The text says how long ago the view last heard from Redis.
+A store whose view is not fresh answers through Redis, so it is not unwell for that. `/health` has no field for it;
+the log has a warning each time that the listener loses the news.
 
 ## Tests
 
-- A pure model of the listener (`Haskoin.Store.Fleet.PoolViewSpec`): random runs of entries, with gaps, trims,
-  emptyings and new words. In every run, each view that the model makes answers each address, id and output
-  as Redis would at the view's version.
-- `Haskoin.Store.Fleet.CacheSpec`: requests answered from the view are at a state no older than *W* before they
-  began. A request after `POST /transactions` on the same store sees the transaction. A store whose listener is cut
-  off answers through Redis.
-- The bench: `check.sh` (answers unchanged), and bal1, tx1 and health against the indexers.
-
-## What changes in the other documents
-
-`docs/one-fleet.md`, "The fleet only moves forward", guarantee 2, says that every request confirms the tip in Redis
-after it began. With the view, a request confirms it within *W* before it began, and the mark keeps the answers of
-one store in order. The section is rewritten with the code.
-
-## Review
-
-Reviewed by a second model (Fable, 22 Dec 2026) against the code. It found the core argument sound and asked for the
-mark, the replay rule, the use of the sets only with their own pin, one view per reply, the count check before
-`XREAD`, no news from `keeperRestored`, no tip in `w` and `p`, and a shorter stream. All are in the text above.
+- `Haskoin.Store.Fleet.PoolViewSpec`: the entries of the news, read back and applied to a view; gaps and other
+  words; the freshness and the mark.
+- `Haskoin.Store.Fleet.CacheSpec`: a request that takes the view gives the same answer as one that reads Redis, as
+  the pool changes.
