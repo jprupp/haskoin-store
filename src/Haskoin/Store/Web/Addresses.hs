@@ -32,6 +32,7 @@ import Control.Exception (throwIO)
 import Data.ByteString.Builder qualified as BB
 import Data.ByteString.Builder.Extra qualified as BB
 import Data.ByteString.Lazy qualified as BL
+import Data.HashMap.Lazy qualified as HashMap
 import Haskoin (Address, KnownNetwork, addrJson)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -83,25 +84,32 @@ refStream = \case
     encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
 -- | The stream of unspent outputs read in pages, in hand if the first page
--- holds them all. The pages after it are written with the JSON of an
--- address made once for the outputs of it in a row ('unspentJsonWith'),
--- and not once for each: a long list is mostly of one address, and its
--- JSON is a fifth of the work of an output.
+-- holds them all. The pages after it are written as 'encodedUnspents'.
 unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
 unspentStream = \case
   Pages xs [] -> streamOf xs
-  Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap (encoded Nothing))) (return (Just xs) : more))
+  Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap encodedUnspents)) (return (Just xs) : more))
+
+-- | Unspent outputs with their JSON, with that of an address made once for
+-- all the outputs of it in the list ('unspentJsonWith') and not once for
+-- each: it is a fifth of the work of an output. The outputs of several
+-- addresses come mixed, so the JSON of each is kept; those of one address
+-- come in a row, where the last one is at hand.
+encodedUnspents :: forall n. (KnownNetwork n) => [Unspent n] -> [Encoded (Unspent n)]
+encodedUnspents = go Nothing HashMap.empty
   where
-    encoded _ [] = []
-    encoded seen (u : us) = Encoded {bytes = unspentJsonWith json u, value = u} : encoded seen' us
+    go :: Maybe (Address n, BB.Builder) -> HashMap.HashMap (Address n) BB.Builder -> [Unspent n] -> [Encoded (Unspent n)]
+    go _ _ [] = []
+    go before made (u : us) = case u.address of
+      Nothing -> with (BB.byteString "null") : go before made us
+      Just a
+        | Just (b, json) <- before, a == b -> with json : go before made us
+        | Just json <- HashMap.lookup a made -> with json : go (Just (a, json)) made us
+        -- the first output of an address is written as usual, and the bytes
+        -- for the rest are made only if there is another
+        | json <- addressJson a -> with (addrJson a) : go (Just (a, json)) (HashMap.insert a json made) us
       where
-        (json, seen') = case (u.address, seen) of
-          (Just a, Just (b, j)) | a == b -> (j, seen)
-          -- the first of a row is written as usual, and the bytes for
-          -- the rest are made only if the next output has its address
-          (Just a, _) -> (addrJson a, Just (a, addressJson a))
-          (Nothing, _) -> (BB.byteString "null", seen)
-    addressJson :: (KnownNetwork n) => Address n -> BB.Builder
+        with json = Encoded {bytes = unspentJsonWith json u, value = u}
     addressJson =
       BB.byteString
         . BL.toStrict
