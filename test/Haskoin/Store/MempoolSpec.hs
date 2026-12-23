@@ -696,9 +696,8 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     atomically filling `shouldReturn` False
     seen <- async (atomically (filling >>= check))
     flush bed
-    -- at once, from Redis: no keeper filled the pool of the Redis since
-    (_, lost) <- getJSON server "/health"
-    checkData "fleet" "rebuilding" lost `shouldBe` Just (Bool True)
+    -- the counts of the emptied Redis say so before any keeper fills it
+    says server True
     timeout 60000000 (wait seen)
       >>= maybe (expectationFailure "The store did not say that the pool fills again") return
     converges bed server 120
@@ -709,9 +708,20 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     let filled = (\h -> h.synced && not h.refilling) <$> store.nodeHealth.mempool
     timeout 60000000 (atomically (filled >>= check))
       >>= maybe (expectationFailure "The store still says that the pool fills again") return
-    (code, health) <- getJSON server "/health"
-    code `shouldBe` 200
-    checkData "fleet" "rebuilding" health `shouldBe` Just (Bool False)
+    says server False
+  where
+    -- Wait until @\/health@ says this of the refill; the store is healthy
+    -- at every look. The answer takes the counts from the store's view of
+    -- the pool ("Haskoin.Store.Fleet.PoolView"), which may have read them
+    -- half a second ago: before the keeper counted the pool as
+    -- filled, though the mirror says already that it is.
+    says server want = do
+      said <- holdsWithin 60 $ do
+        (code, health) <- getJSON server "/health"
+        code `shouldBe` 200
+        return (checkData "fleet" "rebuilding" health == Just (Bool want))
+      unless said . expectationFailure $
+        "The health does not come to say that the pool " <> (if want then "fills again" else "is filled")
 
 -- | The store's mempool after a reorganisation comes back within a minute.
 -- The pool is emptied when the fleet
