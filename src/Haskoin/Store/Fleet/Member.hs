@@ -601,7 +601,7 @@ noteSynced m = writeTVar m.synced True
 -- that is fresh ('memberFreshView'), so at most one second old; otherwise
 -- read from Redis now, in one round trip ('fleetShortfall') for all who
 -- ask at the same moment, which throws if Redis does not answer it within
--- 'shortfallWait'. It is not what the member noted at its last turn: the
+-- @shortfallWait@. It is not what the member noted at its last turn: the
 -- move or the restart takes the transactions out of the shared pool and
 -- counts itself in one step, so every store, keeper or not, says that the
 -- pool is short within a second of it, whatever its last turn saw.

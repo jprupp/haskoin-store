@@ -25,6 +25,9 @@ module Haskoin.Store.Web.Health
     HealthKept,
     newHealthKept,
     healthAnswer,
+    HealthInputs (..),
+    healthInputs,
+    reportOf,
     healthEndpoint,
     HealthReport (..),
     gatherHealth,
@@ -94,10 +97,10 @@ handleHealth cfg feeds kept st _ =
     cfg.store.nodeHealth.asked
     healthAnswer cfg feeds ((.health) <$> st.pricing) kept =<< secondNow
 
--- | The answer of @\/health@ at a second: the last one made, if all that it
--- was made of ('HealthInputs') is now as it was then, and else a new one,
--- which is kept. The inputs are read for each request, so no answer is
--- older than its request.
+-- | The answer of @\/health@ at a second: the last one made, if the
+-- t'HealthInputs' that it was made of are now as they were then, and else a
+-- new one, which is kept. The inputs are read for each request, so no
+-- answer is older than its request.
 healthAnswer :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> HealthKept -> Int64 -> IO Outgoing
 healthAnswer cfg feeds priced (HealthKept kept) now = do
   inputs <- healthInputs cfg feeds priced now
