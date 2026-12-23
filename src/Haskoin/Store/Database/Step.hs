@@ -62,7 +62,6 @@ module Haskoin.Store.Database.Step
   )
 where
 
-import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -122,6 +121,7 @@ import Haskoin.Store.Database.Records
     rowKey,
     spanOf,
     tokensKey,
+    txNumber32,
     txidKey,
   )
 import Haskoin.Store.Database.Schema
@@ -297,7 +297,7 @@ undoCoins net txs = \case
 -- 1, which no chain will reach for a long time.
 txNumber :: Word64 -> Word32
 txNumber n
-  | n `shiftR` 32 /= 0 = error ("tx number " <> show n <> " does not fit in 4 bytes")
+  | Left why <- txNumber32 n = error why
   | otherwise = fromIntegral n
 
 -- | The fee of a transaction: what it spends less what it pays, 0 if it

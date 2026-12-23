@@ -65,6 +65,7 @@ import Haskoin.Store.Database.Records
     blockRecordSize,
     encodeBlockRecord,
     encodeTxNumber,
+    txNumber32,
     txRecordSize,
     txidKey,
   )
@@ -297,9 +298,10 @@ blockArrays net files chain firstOutputs factFiles = do
               putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
               putAt txs (fromIntegral first * txRecordSize) f.places
               putAt ids (fromIntegral first * 32) f.txids
+              numbers <- either (throwIO . TableError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
               B.hPut txids . B.concat $
-                [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber (fromIntegral first + fromIntegral i)
-                | i <- [0 .. count - 1]
+                [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber number
+                | (i, number) <- zip [0 ..] numbers
                 ]
               modifyIORef' seen (+ 1)
   done <- readIORef seen
