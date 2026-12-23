@@ -57,7 +57,7 @@ import Haskoin.Store.Database.Logic (importBlockAt, initBest)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, readerOf, withStoreReader)
 import Haskoin.Store.Database.Reader qualified as Reader
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
+import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, importStopKind, walkDue)
 import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeChainBlock, writeConnected, writeRecords)
 import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
@@ -78,6 +78,7 @@ import Haskoin.Store.Node.Watch
     openWatchFolder,
   )
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
+import Haskoin.Store.Prepared (ImportException (..))
 import Haskoin.Store.Settled.RegtestData
 import Sediment qualified as S
 import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
@@ -421,6 +422,11 @@ spec = describe "The node's files shared by a store" $ do
       walkDue False (Just seen) seen `shouldBe` False
       walkDue True (Just seen) seen `shouldBe` True
       walkDue False (Just seen) moved `shouldBe` True
+  describe "a failure of an import" $
+    it "stops the follower for good, but until a walk when the undo record cannot be used" $ do
+      map importStopKind [PrevBlockNotBest, OrphanInput nullOutPoint, BestBlockNotFound, TxSpent]
+        `shouldBe` replicate 4 Lasting
+      importStopKind (UndoNotRead "rev00000.dat is not there, or ends inside the record") `shouldBe` Walked
   describe "a failure of the watch" $ do
     it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
       let h = chain !! 0

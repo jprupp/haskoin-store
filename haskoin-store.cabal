@@ -419,6 +419,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.MemorySpec
       Haskoin.Store.Bootstrap.RowsSpec
       Haskoin.Store.Bootstrap.SpreadSpec
+      Haskoin.Store.Bootstrap.SurveySpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CheckSpec
       Haskoin.Store.CoalesceSpec

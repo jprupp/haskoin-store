@@ -6,7 +6,7 @@ import Control.Monad (forM, forM_, replicateM, unless, when)
 import Data.Bits (complement, xor)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Maybe (catMaybes, isJust)
 import Haskoin
   ( Block (..),
@@ -40,6 +40,7 @@ import Haskoin.Util.Arbitrary.Block (arbitraryBlock)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTxOut)
 import System.Directory
   ( Permissions (..),
+    createFileLink,
     getModificationTime,
     getPermissions,
     listDirectory,
@@ -234,18 +235,42 @@ spec = describe "the reader of a node's block files" $ do
           -- the file ends inside the checksum of the last record
           later <- B.readFile (path u2)
           B.writeFile (path u2) (B.take (u2.offset + u2.size + 31) later)
-          readUndoData reader u2 b2.header.prev `shouldReturn` Left "the undo record is not whole in the file"
+          readUndoData reader u2 b2.header.prev `shouldReturn` Left (fileName UndoFile u2.file <> " is not there, or ends inside the record")
           closeBlockReader reader
 
     onBitcoin $
-      it "throws when a file is not there" $
+      it "reads a record of a file that is not there as one that is not whole, until the file is there" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 20
+          reader <- openNodeReader net folder >>= either throwIO return
+          let (b, v, undoAt) = last [(b', v', u) | ((b', _), v') <- stored, Just u <- [v'.undo]]
+              files = [folder </> fileName kind v.block.file | kind <- [BlockFile, UndoFile]]
+          forM_ files $ \path -> renameFile path (path <> ".gone")
+          readBlockBytes reader v.block `shouldReturn` Nothing
+          readUndoBytes reader undoAt `shouldReturn` Nothing
+          readUndoData reader undoAt b.header.prev `shouldReturn` Left (fileName UndoFile undoAt.file <> " is not there, or ends inside the record")
+          withListedFile reader BlockFile v.block.file (.size) `shouldReturn` Nothing
+          withNodeFile reader BlockFile v.block.file (.size) `shouldThrow` isDoesNotExistError
+          forM_ files $ \path -> renameFile (path <> ".gone") path
+          holds reader v.block b `shouldReturn` True
+          readUndoData reader undoAt b.header.prev >>= (`shouldSatisfy` isRight)
+          closeBlockReader reader
+
+    onBitcoin $
+      it "throws when the system refuses to open a file that is there" $
         withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
           let folder = dir </> "blocks"
           stored <- nodeFolder net folder 20
           reader <- openNodeReader net folder >>= either throwIO return
           let (_, v) = last stored
-          removeFile (folder </> fileName BlockFile v.block.file)
-          readBlockBytes reader v.block `shouldThrow` isDoesNotExistError
+              name = fileName BlockFile v.block.file
+              refused e = not (isDoesNotExistError e)
+          -- a link to itself, which no user can open
+          removeFile (folder </> name)
+          createFileLink name (folder </> name)
+          readBlockBytes reader v.block `shouldThrow` refused
+          withListedFile reader BlockFile v.block.file (.size) `shouldThrow` refused
           closeBlockReader reader
 
     onBitcoin $

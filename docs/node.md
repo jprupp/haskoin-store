@@ -234,7 +234,8 @@ lasts meanwhile, and `/health` says why.
 | The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | The node's next best block, or a new session of the link (a change of the rights on a folder shows nowhere else) |
 | The node's files were replaced or cut: a durable block moved, a file shrank, or the first block is another network's (`DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Nothing: only a new database mends what the store recorded of the files |
 | The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, `followerRefuse`) | `Unfollowable` | The next session of the link that finds the node right (`followerAccept`); the follower does not walk until then. A request of `/health` makes the link look at the node again |
-| An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends | `Lasting` | Nothing: only a new bootstrap mends the coins |
+| An import cannot use the undo record of its block (`UndoNotRead`), as when the node removed the file since the block was found | `Walked` | A change of the node's files, the node's next best block, or a new session of the link |
+| An import or a revert fails for another reason (`ImportFailed`), as when the store lacks a coin that a block spends | `Lasting` | Nothing: only a new bootstrap mends the coins |
 
 A stop of kind `Walked` is cleared by the walk that follows the node again. Only the first row comes from a
 crash of the node: the others are faults of the node, of its files or of the store's own coins. A walk that fails for another reason (a call the node did not answer, a node going down) is no stop: the

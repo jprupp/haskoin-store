@@ -114,7 +114,7 @@ import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Network.Kind (KnownChain, Net)
-import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
+import Haskoin.Store.BlockFiles (BlockReader, Kind (..), notHeld, readBlockBytes)
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
 import Haskoin.Store.Settled.Build.BlocksFile (blockEntries, runningCounts)
 import Haskoin.Store.Settled.Build.Drive
@@ -615,7 +615,7 @@ settleTwins run blocks part spend = do
 nodeBlock :: (KnownChain n) => Run n -> BlockHeight -> IO (Block n)
 nodeBlock run height = do
   mapped <- maybe (unread "the chain of the build has no block at this height") pure (chainBlock run.chain height)
-  raw <- readBlockBytes run.node mapped.block.place >>= maybe (unread "the node's file ends inside the block") pure
+  raw <- readBlockBytes run.node mapped.block.place >>= maybe (unread (notHeld BlockFile mapped.block.place)) pure
   block <- either unread pure (decode raw)
   unless (block.header == mapped.block.header) (unread "the node's file holds another block at its place")
   pure block

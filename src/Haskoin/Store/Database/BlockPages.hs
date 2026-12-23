@@ -17,10 +17,12 @@
 --
 -- The records of a block are read in slices of @sliceSize@, at the place
 -- of the record in the files ("Haskoin.Store.BlockFiles"), and not whole.
--- The first slice is read before the answer begins, and must start with
--- the header of the block: if it does not, the store asks where the block
--- is now, as 'Haskoin.Store.Database.BlockIndex.getRawBlock' does, and
--- reads there, or gives 'Nothing' so that the caller reads by key.
+-- The first slice of each record that the answer needs is read before the
+-- answer begins: that of the block must start with its header, and that of
+-- its undo data with its count of lists of coins. If one does not, the
+-- store asks where the block is now, as
+-- 'Haskoin.Store.Database.BlockIndex.getRawBlock' does, and reads there,
+-- or gives 'Nothing' so that the caller reads by key.
 --
 -- = Transactions
 --
@@ -82,7 +84,7 @@ import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Data (BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, holdsBlock)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, holdsBlock, noteMoved)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), undoCoins)
@@ -120,10 +122,11 @@ instance Exception PageFailure where
 -- slice.
 data Found (n :: Net) = Found !(BlockReader n) !BlockFileVal !ByteString
 
--- | Where the records of a block are, checked by its header in the first
--- slice of its record, and where it is now if they are not there.
-findBlock :: Reads -> DatabaseReader n -> BlockHash -> IO (Maybe (Found n))
-findBlock how r h = case r.blockFiles of
+-- | What a read makes of the first slices of a block: at its places, and
+-- where the block is now if the read gives 'Nothing' there. The new places
+-- are kept once they are read ('noteMoved').
+findBlock :: Reads -> DatabaseReader n -> BlockHash -> (Found n -> IO (Maybe a)) -> IO (Maybe a)
+findBlock how r h use = case r.blockFiles of
   Nothing -> return Nothing
   Just bf ->
     getBlockFileVal r h >>= \case
@@ -131,12 +134,18 @@ findBlock how r h = case r.blockFiles of
       Just v ->
         readAt bf v >>= \case
           Just found -> return (Just found)
-          Nothing -> readIORef r.relocate >>= ($ h) >>= maybe (return Nothing) (readAt bf)
+          Nothing ->
+            readIORef r.relocate >>= ($ h) >>= \case
+              Nothing -> return Nothing
+              Just moved -> do
+                found <- readAt bf moved
+                mapM_ (const (noteMoved r h moved)) found
+                return found
   where
     readAt bf v =
-      watched how (readBlockBytes bf) (part v.block 0 how.slice) <&> \case
-        Just bytes | holdsBlock h bytes -> Just (Found bf v bytes)
-        _ -> Nothing
+      watched how (readBlockBytes bf) (part v.block 0 how.slice) >>= \case
+        Just bytes | holdsBlock h bytes -> use (Found bf v bytes)
+        _ -> return Nothing
 
 -- | The part of a place from an offset in it, of so many bytes at most.
 part :: Place -> Int -> Int -> Place
@@ -158,7 +167,7 @@ blockSlices = blockSlicesWith plainReads
 -- | 'blockSlices', with the reads given.
 blockSlicesWith :: Reads -> DatabaseReader n -> BlockHash -> IO (Maybe [IO ByteString])
 blockSlicesWith how r h =
-  fmap slices <$> findBlock how r h
+  findBlock how r h (return . Just . slices)
   where
     size = max 1 how.slice
     slices (Found bf v first) =
@@ -232,6 +241,22 @@ startBlock how h b (Found bf v first) = do
   ((_, VarInt n), s') <- takeGet h get s
   return (if fromIntegral n == b.count then Just s' else Nothing)
 
+-- | The undo record of a block found, after its count of lists of coins, if
+-- its file holds it and it has a list for each transaction but the first.
+startUndo :: Reads -> BlockHead -> Found n -> IO (Maybe Stream)
+startUndo how b (Found bf v _) = case v.undo of
+  Nothing -> return Nothing
+  Just place ->
+    fetch (part place 0 step) <&> \case
+      Just bytes
+        | Done lists used <- runParse parseCompactSize bytes 0,
+          fromIntegral lists + 1 == b.count ->
+            Just Stream {fetch, step, place, buffer = B.drop used bytes, next = B.length bytes}
+      _ -> Nothing
+  where
+    fetch = watched how (readUndoBytes bf)
+    step = max 1 how.slice
+
 -- | The pages of a block, of the size given, made by a reader of the
 -- items of a page from the cursor: the first position of the page, and
 -- how many it has. The last page checks that the records end there.
@@ -291,12 +316,9 @@ blockTxBytePagesWith ::
 blockTxBytePagesWith how r b size
   | not b.main = return Nothing
   | otherwise =
-      findBlock how r h >>= \case
+      findBlock how r h (startBlock how h b) >>= \case
         Nothing -> return Nothing
-        Just found ->
-          startBlock how h b found >>= \case
-            Nothing -> return Nothing
-            Just s -> Just <$> pagesOf h b size (Cursor s Nothing) (\_ n c -> txs n c [])
+        Just s -> Just <$> pagesOf h b size (Cursor s Nothing) (\_ n c -> txs n c [])
   where
     h = headerHash b.header
     txs :: Int -> Cursor -> [ByteString] -> IO ([ByteString], Cursor)
@@ -310,8 +332,9 @@ blockTxBytePagesWith how r b size
 -- without their ids, in pages of the size given, each read on from the
 -- one before it, and the undo data with no checksum checked (the head of
 -- the module). 'Nothing' for the blocks that 'Haskoin.Store.Database.Bodies.blockTxData' does not read
--- either, and for one whose records have not as many transactions, or
--- lists of coins, as its head says: those are read by key.
+-- either, for one whose undo data the files do not hold, and for one whose
+-- records have not as many transactions, or lists of coins, as its head
+-- says: those are read by key.
 blockTxDataPages :: (KnownChain n) => DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [TxData n]])
 blockTxDataPages = blockTxDataPagesWith plainReads
 
@@ -319,30 +342,19 @@ blockTxDataPages = blockTxDataPagesWith plainReads
 blockTxDataPagesWith ::
   forall n. (KnownChain n) => Reads -> DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [TxData n]])
 blockTxDataPagesWith how r b size
-  | not b.main || sharesCoinbaseId r.net b.height = return Nothing
+  -- the genesis block has no undo data
+  | not b.main || b.height == 0 || sharesCoinbaseId r.net b.height = return Nothing
   | otherwise =
-      findBlock how r h >>= \case
+      findBlock how r h starts >>= \case
         Nothing -> return Nothing
-        Just found@(Found bf v _) -> case v.undo of
-          -- the genesis block has no undo data
-          Nothing -> return Nothing
-          Just undoPlace -> do
-            block <- startBlock how h b found
-            let u =
-                  Stream
-                    { fetch = watched how (readUndoBytes bf),
-                      step = max 1 how.slice,
-                      place = undoPlace,
-                      buffer = B.empty,
-                      next = 0
-                    }
-            (lists, u') <- takeParse h (\bytes -> runParse parseCompactSize bytes 0) u
-            case block of
-              Just s | fromIntegral lists + 1 == b.count -> Just <$> pagesOf h b size (Cursor s (Just u')) page
-              _ -> return Nothing
+        Just c -> Just <$> pagesOf h b size c page
   where
     h = headerHash b.header
     time = fromIntegral b.header.timestamp
+    starts found =
+      startBlock how h b found >>= \case
+        Nothing -> return Nothing
+        Just s -> fmap (Cursor s . Just) <$> startUndo how b found
     page start n c = go start n c []
     go _ 0 c acc = return (reverse acc, c)
     go i n (Cursor s u) acc = do

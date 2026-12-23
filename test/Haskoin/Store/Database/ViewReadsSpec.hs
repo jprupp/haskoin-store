@@ -13,7 +13,7 @@ import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin
@@ -36,8 +36,9 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), TxData (..), zeroBalance)
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
-import Haskoin.Store.Database.Bodies (chainTxBytesWith, chainTxData, chainTxsWith)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
+import Haskoin.Store.Database.BlockPages (blockSlices, blockTxDataPages)
+import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytesWith, chainTxData, chainTxsWith)
 import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -103,6 +104,41 @@ spec = describe "The reads of the chain" $ do
       found <- chainTxData db [(txHash (coinbase 1), BlockRef 1 0), (txHash (paying 1), BlockRef 3 1)]
       map (.tx) found `shouldBe` [coinbase 1, paying 1]
       readIORef asked `shouldReturn` 1
+  it "of a block whose first file is gone find the block at its new place" $
+    withDb $ \db -> do
+      replicateM_ 2 (mine db [])
+      h <- mine db [paying 1]
+      Just right <- getBlockFileVal db h
+      Just block <- Q.getBlock db h
+      let gone place = place {file = 99}
+          ref = (txHash (paying 1), BlockRef 3 1)
+          -- a read of the block when its recorded places are in files that
+          -- are not there, with how often it asked where the block is
+          moved :: IO a -> IO (a, Int)
+          moved = movedFrom BlockFileVal {block = gone right.block, undo = gone <$> right.undo}
+          movedFrom :: BlockFileVal -> IO a -> IO (a, Int)
+          movedFrom places ask = do
+            noteMoved db h places
+            asked <- newIORef (0 :: Int)
+            writeIORef db.relocate $ \_ -> atomicModifyIORef' asked (\n -> (n + 1, Just right))
+            (,) <$> ask <*> readIORef asked
+      bytes <- getRawBlock db h
+      bytes `shouldSatisfy` isJust
+      moved (getRawBlock db h) `shouldReturn` (bytes, 1)
+      moved (map (.tx) <$> chainTxData db [ref]) `shouldReturn` ([paying 1], 1)
+      moved (chainTxBytesWith db return [fst ref]) `shouldReturn` ([(fst ref, encode (paying 1))], 1)
+      moved (fmap (map fst) <$> blockTxData db block) `shouldReturn` (Just (idsWith (paying 1)), 1)
+      moved (fmap (fmap B.concat) . traverse sequence =<< blockSlices db h) `shouldReturn` (bytes, 1)
+      b <- headOf db h
+      let paged = fmap (map (.tx) . concat) <$> (traverse sequence =<< blockTxDataPages db b 1)
+      moved paged `shouldReturn` (Just [coinbase 3, paying 1], 1)
+      -- the block still at its place, and its undo file gone
+      movedFrom right {undo = gone <$> right.undo} paged `shouldReturn` (Just [coinbase 3, paying 1], 1)
+      getBlockFileVal db h `shouldReturn` Just right
+      -- and the files hold it nowhere: read by key, and no failure
+      noteMoved db h right {undo = gone <$> right.undo}
+      writeIORef db.relocate (\_ -> return Nothing)
+      paged `shouldReturn` Nothing
   it "that give pages, or take or give tx numbers, are refused on a reader of the newest view" $
     withDb $ \db -> do
       _ <- mine db []

@@ -82,11 +82,16 @@
 --
 -- * A file that does not hold the whole of a record, which the node may
 --   still be writing, is a value: 'Nothing', or 'Left' for an undo record.
---   The caller decides what that means.
+--   So is a file that is not there, which the node pruned, or removed when
+--   it indexed its files again: the record is not at that place, and may
+--   be at another. The caller decides what that means.
 -- * An undo record whose checksum is not the one of its data and of the
 --   hash of the parent of its block is a 'Left' ('readUndoData').
--- * A failure of the system, such as a file that is not there or a read
---   that the system refuses, throws an 'IOError', as any other.
+-- * A walk of a file that is not there throws an 'IOError'
+--   ('withNodeFile'), or is a 'Nothing' for a caller that listed the files
+--   first, since the node can remove one after ('withListedFile').
+-- * Any other failure of the system, such as a file that may not be read
+--   or too many open files, throws an 'IOError'.
 --
 -- The size of the file is looked at before a read of more than 64 KiB: a
 -- place that the records of a file that the node wrote again name can be
@@ -115,16 +120,18 @@ module Haskoin.Store.BlockFiles
     readUndoData,
     readUndoBytes,
     checksumSize,
+    notHeld,
 
     -- * A walk of a whole file
     withNodeFile,
+    withListedFile,
 
     -- * A read of any file
     preadBytes,
   )
 where
 
-import Control.Exception (Exception (..), bracket)
+import Control.Exception (Exception (..), bracket, tryJust)
 import Control.Monad (guard)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -157,6 +164,7 @@ import Haskoin.Store.NodeFiles qualified as NodeFiles
 import Haskoin.Store.Settled.Kernel.Scan (unmaskInPlace)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
+import System.IO.Error (isDoesNotExistError)
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO
   ( OpenMode (..),
@@ -292,22 +300,23 @@ fileNumbers r kind = sort . mapMaybe number <$> listDirectory r.path
 -------------------------------------------------------------------------------
 
 -- | The block at a place, as the bytes of the network, unmasked, or
--- 'Nothing' if the file does not have all of them. Its hash is not
--- checked: the node can still be writing the last block of a file, and
--- after a crash it writes other blocks over the newest ones, so the
--- caller checks that the header has the hash of the block that it expects
--- ("Haskoin.Store.Node.Shared").
+-- 'Nothing' if the file does not have all of them, or is not there. Its
+-- hash is not checked: the node can still be writing the last block of a
+-- file, and after a crash it writes other blocks over the newest ones, so
+-- the caller checks that the header has the hash of the block that it
+-- expects ("Haskoin.Store.Node.Shared").
 readBlockBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readBlockBytes r = readRecord r BlockFile 0
 
 -- | The undo data at a place, checked against its checksum and the hash
 -- of the parent of its block ('checkUndo'). 'Left' says why it is not:
--- the file does not hold the whole record, or the checksum differs.
+-- the file does not hold the whole record, or is not there ('notHeld'), or
+-- the checksum differs.
 readUndoData :: BlockReader n -> Place -> BlockHash -> IO (Either String ByteString)
 readUndoData r place parent =
   readRecord r UndoFile checksumSize place <&> \case
     Just bytes -> checkUndo parent bytes
-    Nothing -> Left "the undo record is not whole in the file"
+    Nothing -> Left (notHeld UndoFile place)
 
 -- | Bytes of an undo file at a place, unmasked, or 'Nothing' if the file
 -- does not have all of them: a part of an undo record, such as the coins
@@ -317,20 +326,27 @@ readUndoData r place parent =
 readUndoBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readUndoBytes r = readRecord r UndoFile 0
 
+-- | Why the bytes at a place could not be read, for a caller that cannot go
+-- on without them: a read gives nothing in both cases.
+notHeld :: Kind -> Place -> String
+notHeld kind place = fileName kind place.file <> " is not there, or ends inside the record"
+
 -- | The bytes at a place of a file, and some more after them, unmasked,
--- or 'Nothing' if the file does not hold them all.
+-- or 'Nothing' if the file does not hold them all, or is not there.
 readRecord :: BlockReader n -> Kind -> Int -> Place -> IO (Maybe ByteString)
-readRecord r kind more place = do
-  fd <- descriptor r kind place.file
-  size <-
-    if wanted > 65536
-      then fromIntegral . fileSize <$> getFdStatus fd
-      else pure (place.offset + wanted)
-  if place.offset < 0 || place.size < 0 || place.offset + wanted > size
-    then pure Nothing
-    else do
-      bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
-      pure (if B.length bytes == wanted then Just bytes else Nothing)
+readRecord r kind more place =
+  descriptor r kind place.file >>= \case
+    Nothing -> pure Nothing
+    Just fd -> do
+      size <-
+        if wanted > 65536
+          then fromIntegral . fileSize <$> getFdStatus fd
+          else pure (place.offset + wanted)
+      if place.offset < 0 || place.size < 0 || place.offset + wanted > size
+        then pure Nothing
+        else do
+          bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
+          pure (if B.length bytes == wanted then Just bytes else Nothing)
   where
     wanted = place.size + more
 
@@ -346,19 +362,31 @@ unmasking r offset buffer count
         c_unmaskSmall buffer (fromIntegral (max 0 count)) (castPtr keyPtr) (fromIntegral offset)
   | otherwise = unmaskInPlace r.key offset buffer count
 
--- | The descriptor open for reading of a file, shared by every reader.
+-- | The descriptor open for reading of a file, shared by every reader, or
+-- 'Nothing' if the file is not there: the next read looks for it again.
 -- Two readers that open it at once keep one, and the other closes its own.
-descriptor :: BlockReader n -> Kind -> Int -> IO Fd
+descriptor :: BlockReader n -> Kind -> Int -> IO (Maybe Fd)
 descriptor r kind n =
   Map.lookup (kind, n) <$> readIORef r.descriptors >>= \case
-    Just fd -> pure fd
-    Nothing -> do
-      fd <- openFd (r.path </> fileName kind n) ReadOnly defaultFileFlags
+    kept@(Just _) -> pure kept
+    Nothing -> openIfThere r kind n >>= traverse keep
+  where
+    keep fd = do
       (kept, extra) <- atomicModifyIORef' r.descriptors $ \m -> case Map.lookup (kind, n) m of
         Just other -> (m, (other, Just fd))
         Nothing -> (Map.insert (kind, n) fd m, (fd, Nothing))
       mapM_ closeFd extra
       pure kept
+
+-- | A file of the folder opened for reading.
+openNodeFile :: BlockReader n -> Kind -> Int -> IO Fd
+openNodeFile r kind n = openFd (r.path </> fileName kind n) ReadOnly defaultFileFlags
+
+-- | A file of the folder opened for reading, or 'Nothing' if it is not
+-- there. Any other refusal of the system is thrown.
+openIfThere :: BlockReader n -> Kind -> Int -> IO (Maybe Fd)
+openIfThere r kind n =
+  either (const Nothing) Just <$> tryJust (guard . isDoesNotExistError) (openNodeFile r kind n)
 
 -------------------------------------------------------------------------------
 -- A walk of a whole file
@@ -373,13 +401,21 @@ descriptor r kind n =
 -- a 'System.IO.Handle': a walk reads about 100 bytes at each of a million
 -- places, and a handle makes a new buffer of 2 kB or more at each place.
 withNodeFile :: BlockReader n -> Kind -> Int -> (File IO -> IO a) -> IO a
-withNodeFile r kind number action =
-  bracket (openFd (r.path </> fileName kind number) ReadOnly defaultFileFlags) closeFd $ \fd ->
-    action
-      File
-        { size = fromIntegral . fileSize <$> getFdStatus fd,
-          range = \offset count -> preadBytes fd offset count (\_ _ -> pure ())
-        }
+withNodeFile r kind number action = bracket (openNodeFile r kind number) closeFd (action . openFile)
+
+-- | 'withNodeFile' for a file of a listing ('fileNumbers'): 'Nothing' if
+-- the node removed it since.
+withListedFile :: BlockReader n -> Kind -> Int -> (File IO -> IO a) -> IO (Maybe a)
+withListedFile r kind number action =
+  bracket (openIfThere r kind number) (mapM_ closeFd) (traverse (action . openFile))
+
+-- | The reads of an open file.
+openFile :: Fd -> File IO
+openFile fd =
+  File
+    { size = fromIntegral . fileSize <$> getFdStatus fd,
+      range = \offset count -> preadBytes fd offset count (\_ _ -> pure ())
+    }
 
 -------------------------------------------------------------------------------
 -- The system

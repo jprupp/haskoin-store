@@ -101,9 +101,12 @@
 --   until the store is built again;
 -- * the node is on another network, or pruned (found by the session of
 --   the link, 'followerRefuse');
--- * an import fails, as when the store lacks a coin that the block spends:
---   the store's coins are not the node's chain, and only a bootstrap
---   mends them. This one is for good, until the store is started again.
+-- * an import cannot use the undo record of its block, as when the node
+--   removed the file since the block was found;
+-- * an import fails for another reason, as when the store lacks a coin
+--   that the block spends: the store's coins are not the node's chain, and
+--   only a bootstrap mends them. This one is for good, until the store is
+--   started again.
 --
 -- A node that cannot be followed is not walked at all until the next
 -- session of the link finds it right ('followerAccept'). A problem of the
@@ -123,6 +126,7 @@ module Haskoin.Store.Follower
     followerUnlinkedSTM,
     followerRelocate,
     filesStopKind,
+    importStopKind,
     followerRefuse,
     followerAccept,
     followerSynced,
@@ -338,7 +342,8 @@ data Follower (n :: Net) = Follower
     settled :: !(IORef Bool)
   }
 
--- | An import that failed: the walk stops, for good.
+-- | An import or a revert that failed: the walk stops, and
+-- 'importStopKind' says for how long.
 newtype ImportFailed = ImportFailed ImportException
   deriving (Show)
 
@@ -482,7 +487,7 @@ follow self = do
             Right (Refused p@(Follow.NotKept tip)) -> rebuild p tip
             Right (Refused p) -> refuse now p
             Left e
-              | Just (ImportFailed why) <- fromException e -> lasting why
+              | Just (ImportFailed why) <- fromException e -> importFailed now why
               | Just (SharedFailed failure) <- fromException e -> filesFailed now failure
               | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked (Just now) h height why
               | otherwise ->
@@ -538,14 +543,17 @@ follow self = do
             [T.unpack reason, "The store follows the node no more, and goes on answering from its own chain."]
         else stopWith self Walked (Just now) tip.hash tip.height reason
 
-    lasting why = do
+    importFailed now why = do
       tip <- storeTip self
-      stopWith self Lasting Nothing tip.hash tip.height . T.pack . unwords $
-        [ "An import failed:",
-          show why <> ".",
-          "The coins of the store are not those of the node's chain, and only a new database mends them.",
-          "The store follows the node no more, and goes on answering from its own chain."
-        ]
+      let reason = ["An import failed:", show why <> "."]
+      if importStopKind why == Lasting
+        then
+          stopWith self Lasting Nothing tip.hash tip.height . T.pack . unwords $
+            reason
+              <> [ "The coins of the store are not those of the node's chain, and only a new database mends them.",
+                   "The store follows the node no more, and goes on answering from its own chain."
+                 ]
+        else stopWith self Walked (Just now) tip.hash tip.height (T.pack (unwords reason))
 
 -- | Whether a walk is due: always, but after a stop of kind 'Walked',
 -- which waits on what its walk saw, only once the node or its files
@@ -582,6 +590,20 @@ filesStopKind = \case
   GenesisDiffers _ _ -> Lasting
   DurableMoved _ _ -> Lasting
   FileShrank {} -> Lasting
+
+-- | What it takes to go on after an import or a revert failed: an undo
+-- record that cannot be used is the fault of the node's files, which may
+-- hold the block elsewhere at the next walk; any other failure is of the
+-- store's own chain or coins, and for good.
+importStopKind :: ImportException -> StopKind
+importStopKind = \case
+  UndoNotRead _ -> Walked
+  PrevBlockNotBest -> Lasting
+  OrphanInput _ -> Lasting
+  BestBlockNotFound -> Lasting
+  BlockNotBest -> Lasting
+  TxNotFound -> Lasting
+  TxSpent -> Lasting
 
 -- | Before a walk: the update of the watch of the node's files, and the
 -- check of the store's chain when it is due. A check that fails is due again

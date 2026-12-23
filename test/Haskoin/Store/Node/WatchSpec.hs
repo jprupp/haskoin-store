@@ -57,7 +57,7 @@ import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..), diskMagic, unmask, xorKey)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.RegtestData
-import System.Directory (createDirectory, removeFile, renameFile)
+import System.Directory (createDirectory, createFileLink, removeFile, renameFile)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck (choose, conjoin, counterexample, elements, forAll, ioProperty, once, shuffle, vectorOf)
@@ -703,6 +703,25 @@ restartSpec = describe "a node started again over its leftovers" $ do
 
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do
+  it "is watched without a file that the node removed since the folder was listed" $
+    withWatched $ \dir folder -> do
+      -- a link to nothing is listed, and is not there when it is opened
+      forM_ ["blk00005.dat", "rev00005.dat"] $ \name -> createFileLink "removed" (dir </> name)
+      watch <- started folder
+      _ <- updated folder watch
+      pure ()
+  it "is refused when a file with durable records went since the folder was listed" $
+    withWatched $ \dir folder -> do
+      hashes <- allHashes
+      (first, _) <- started folder >>= \watch -> follow folder watch hashes
+      second <- (.watch) <$> updated folder first
+      flush dir
+      watch <- (.watch) <$> updated folder second
+      removeFile (dir </> "blk00004.dat")
+      createFileLink "removed" (dir </> "blk00004.dat")
+      updateWatch folder watch >>= \case
+        Left (FileShrank path 0 _) -> path `shouldBe` dir </> "blk00004.dat"
+        other -> expectationFailure ("not refused: " <> either describeWatchFailure (const "no failure") other)
   it "is refused when its first file does not start with the genesis block" $
     withWatched $ \dir folder -> do
       renameFile (dir </> "blk00000.dat") (dir </> "spare")
