@@ -128,6 +128,15 @@
 -- again. A block that no look finds makes the next update walk again from
 -- the cursors ('deepen').
 --
+-- __Which files.__ A main network has some thousands of files, so an update
+-- lists the folder only when it walks again from the cursors or the floors
+-- ('deepen', and a start of the node). Any other asks by name for the
+-- files from 'current' on, up to the first number that is not there
+-- (@filesFrom@): the node gives a new block file the number after its
+-- last. An undo file has the number of a block file. Should a number be
+-- missing between two files, no look finds the blocks after it, and the
+-- next update lists the folder.
+--
 -- __Forgetting.__ 'locate' forgets the block that it gives, and its undo
 -- record: the caller records the places in its database, and the watch
 -- keeps only what tells whether the node vouches for them, the cursors and
@@ -272,7 +281,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
-import Control.Monad (filterM, forM, join, mfilter)
+import Control.Monad (filterM, forM, forM_, join, mfilter, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, getBE, getLE, runGet)
@@ -692,8 +701,9 @@ startWatchKnowing folder low known =
 firstWalk :: WatchFolder n -> Int -> IndexStamp -> [RecordedPlaces] -> IO (Either WatchFailure Watch)
 firstWalk folder low stamp0 places = runAttempt $ do
   checkGenesis folder genesis
-  blockWalks <- walkBlocks (partsOf blocks) cursors low folder
-  undoWalks <- walkUndo (partsOf undos) undoCursors (>= low) folder
+  let listed kind = filter (>= low) <$> readFolder (fileNumbers folder.blocks kind)
+  blockWalks <- listed BlockFile >>= \numbers -> walkBlocks (partsOf blocks) cursors numbers folder
+  undoWalks <- listed UndoFile >>= \numbers -> walkUndo (partsOf undos) undoCursors numbers folder
   stamp1 <- attempt (readIndexStamp folder.index)
   -- a node that started again during the walks: the next update goes back
   -- to the floors
@@ -766,9 +776,14 @@ updateWatch folder watch = runAttempt $ do
         Flushed -> promote watch
         Reopened -> backToFloors watch
         Unchanged -> watch
-      undoChosen number = number >= w.current || IntSet.member number w.wanted
-  blockWalks <- walkBlocks (\n -> [(walkedFrom w n, Nothing)]) w.floors w.current folder
-  undoWalks <- walkUndo (\n -> [(undoWalkedFrom w n, Nothing)]) w.undoFloors undoChosen folder
+  blockNumbers <-
+    if IntMap.null w.walked
+      then filter (>= w.current) <$> readFolder (fileNumbers folder.blocks BlockFile)
+      else filesFrom folder w.current
+  undoNumbers <-
+    filterM (isThere folder UndoFile) (IntSet.toAscList (IntSet.union w.wanted (IntSet.fromList blockNumbers)))
+  blockWalks <- walkBlocks (\n -> [(walkedFrom w n, Nothing)]) w.floors blockNumbers folder
+  undoWalks <- walkUndo (\n -> [(undoWalkedFrom w n, Nothing)]) w.undoFloors undoNumbers folder
   stamp1 <- attempt (readIndexStamp folder.index)
   let done = absorb w {wanted = IntSet.empty} blockWalks undoWalks
   pure
@@ -1102,7 +1117,7 @@ walkGaps folder watch located = do
       else do
         -- a file before the current one was cut to its records when the
         -- node left it, in this instance: no leftover lies there
-        blockFiles <- filterM isThere [watch.current .. located.block.file]
+        blockFiles <- filterM isThereOrRead [watch.current .. located.block.file]
         forM blockFiles $ \n -> do
           let from = cursorOf watch n
               upto = if n == located.block.file then Just (end located.block) else Nothing
@@ -1117,11 +1132,10 @@ walkGaps folder watch located = do
     _ -> pure []
   pure (absorb watch blockWalks undoWalks)
   where
-    -- the look has read the block in its own file. One file is asked for by
-    -- name: a listing would name every file of the node for each block
-    isThere n
+    -- the look has read the block in its own file
+    isThereOrRead n
       | n == located.block.file = pure True
-      | otherwise = readFolder (doesFileExist (folder.blocks.path </> fileName BlockFile n))
+      | otherwise = isThere folder BlockFile n
 
 -- | What 'locate' answers for a block, from the records of the watch, or
 -- from the place recorded for it in a block file left for good.
@@ -1566,35 +1580,45 @@ checkGenesis folder genesis = do
     Right () -> pure ()
     Left mismatch -> failWith (GenesisDiffers (folder.blocks.path </> fileName BlockFile 0) mismatch)
 
--- | The block records of every block file from a number, in the parts given
--- of each file, with where each walk started and was to stop. A file that
--- has a floor, the end of its records that must be there, and is gone or
--- shorter, fails.
+-- | Whether a file of the node is there, asked by its name: a listing
+-- would name every file of the node.
+isThere :: WatchFolder n -> Kind -> Int -> Attempt WatchFailure Bool
+isThere folder kind number = readFolder (doesFileExist (folder.blocks.path </> fileName kind number))
+
+-- | The numbers of the block files from one on, up to the first that is
+-- not there.
+filesFrom :: WatchFolder n -> Int -> Attempt WatchFailure [Int]
+filesFrom folder number = do
+  there <- isThere folder BlockFile number
+  if there then (number :) <$> filesFrom folder (number + 1) else pure []
+
+-- | The block records of the block files of these numbers, in the parts
+-- given of each file, with where each walk started and was to stop. A file
+-- that has a floor, the end of its records that must be there, and is gone
+-- or shorter, fails, whether it is walked or not.
 walkBlocks ::
   (Int -> [(Int, Maybe Int)]) ->
   IntMap Int ->
-  Int ->
+  [Int] ->
   WatchFolder n ->
   Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
-walkBlocks partsOf floors low folder = do
-  numbers <- readFolder (fileNumbers folder.blocks BlockFile)
+walkBlocks partsOf floors numbers folder = do
   gone floors BlockFile numbers folder
-  forM [(number, part) | number <- numbers, number >= low, part <- partsOf number] $ \(number, (from, upto)) -> do
+  forM [(number, part) | number <- numbers, part <- partsOf number] $ \(number, (from, upto)) -> do
     rs <- walkFile folder BlockFile blockRecords number from (floorOf floors number) upto
     pure (number, from, upto, rs)
 
--- | The undo records of the undo files that a test chooses, in the parts
+-- | The undo records of the undo files of these numbers, in the parts
 -- given of each, with the same check of the floors.
 walkUndo ::
   (Int -> [(Int, Maybe Int)]) ->
   IntMap Int ->
-  (Int -> Bool) ->
+  [Int] ->
   WatchFolder n ->
   Attempt WatchFailure [(Int, Int, Maybe Int, [(UndoRecord, Word64)])]
-walkUndo partsOf floors chosen folder = do
-  numbers <- readFolder (fileNumbers folder.blocks UndoFile)
+walkUndo partsOf floors numbers folder = do
   gone floors UndoFile numbers folder
-  forM [(number, part) | number <- numbers, chosen number, part <- partsOf number] $ \(number, (from, upto)) -> do
+  forM [(number, part) | number <- numbers, part <- partsOf number] $ \(number, (from, upto)) -> do
     rs <- walkFile folder UndoFile undoRecordsSummed number from (floorOf floors number) upto
     pure (number, from, upto, rs)
 
@@ -1606,17 +1630,19 @@ stopOf from after records = case reverse records of
   [] -> from
 
 -- | Fails if a file that has durable records is no longer in the folder.
+-- The files of the numbers given are known to be there. The others are
+-- few: files get a floor only as the watch follows them.
 gone :: IntMap Int -> Kind -> [Int] -> WatchFolder n -> Attempt WatchFailure ()
 gone floors kind numbers folder =
-  case [(n, f) | (n, f) <- IntMap.toList floors, f > 0, not (IntSet.member n present)] of
-    (n, f) : _ -> failWith (FileShrank (folder.blocks.path </> fileName kind n) 0 f)
-    [] -> pure ()
+  forM_ [(n, f) | (n, f) <- IntMap.toList floors, f > 0, not (IntSet.member n present)] $ \(n, f) -> do
+    there <- isThere folder kind n
+    unless there (failWith (FileShrank (folder.blocks.path </> fileName kind n) 0 f))
   where
     present = IntSet.fromList numbers
 
 -- | The records of a file from an offset, up to another if one is given.
--- A file shorter than its floor fails, and one that went since the files
--- were listed counts as empty. A walk that meets a record that passes the
+-- A file shorter than its floor fails, and one that went since it
+-- was looked for counts as empty. A walk that meets a record that passes the
 -- end of the file, which the node may be writing, stops before it.
 walkFile ::
   WatchFolder n ->

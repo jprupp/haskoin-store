@@ -104,6 +104,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   start read is collected once, before the first request. Two small files,
   `checked` and `layer`, save a restart the work of checking the node's
   files and reading the newest blocks again.
+- **A new block no longer lists the node's `blocks` folder**, which has
+  thousands of files on a main network: the store asks for the files that it
+  needs by name.
 - **What went away with RocksDB.** The option `--block-cache-mb`
   (`BLOCK_CACHE_MB`) is accepted and ignored, with one line in the log, for
   the whole of 4.x; remove it. The memtables, write-ahead log, background
