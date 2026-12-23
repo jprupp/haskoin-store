@@ -118,7 +118,7 @@ answer db bd = do
   -- read as warpy-server reads the pages of an answer, four ahead, each
   -- written in hexadecimal in the thread that reads it, as warpy does
   (pull, _) <- W.openPieces (W.Pieces mempty mempty mempty 4 (map (>>= fmap Just . rendered . foldMap rawHex) pages))
-  let drain = pull >>= maybe (return ()) (\b -> modifyIORef' out (<> lazyByteString b) >> drain)
+  let drain = pull >>= maybe (return ()) (\piece -> modifyIORef' out (<> lazyByteString piece.bytes) >> drain)
   drain
   bytes <- toLazyByteString <$> readIORef out
   _ <- return $! L.length bytes
