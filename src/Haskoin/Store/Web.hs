@@ -115,6 +115,7 @@ module Haskoin.Store.Web
     untilBodyEnds,
     runWebSocket,
     serveWeb,
+    ownedConnections,
     apiLimits,
     rawAddrAt,
 
@@ -144,7 +145,7 @@ module Haskoin.Store.Web
   )
 where
 
-import Control.Concurrent (ThreadId, forkIOWithUnmask, getNumCapabilities, killThread, myThreadId, threadDelay)
+import Control.Concurrent (ThreadId, forkOnWithUnmask, getNumCapabilities, killThread, myThreadId, threadDelay)
 import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.STM
@@ -176,7 +177,7 @@ import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Set (Set)
@@ -353,15 +354,18 @@ runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
 -- endpoint values of haskoin-client (@webRoutes@), behind the middleware for
 -- logs, the date, compression, the header that lets any origin make
 -- requests, and the counts of answers. The settings are Warp's defaults,
--- with connections that end with the server (@ownedConnections@) and the
--- timeout of a silent connection of the configuration (@idleTimeout@):
--- build on them, and do not start from 'defaultSettings'.
+-- with connections that are held on the cores in turn and end with the
+-- server ('ownedConnections'), and the timeout of a silent connection of
+-- the configuration (@idleTimeout@): build on them, and do not start from
+-- 'defaultSettings'.
 serveWeb :: (KnownNetwork n) => WebConfig n -> (Warp.Settings -> Application -> IO ()) -> IO ()
 serveWeb = withWebApplication
 
--- | Run Warp with settings whose connections end when it ends: each
--- connection that is still open then has its thread killed, which closes
--- the connection.
+-- | Run Warp with settings whose connections are held on the cores in
+-- turn, and end when it ends: each connection that is still open then has
+-- its thread killed, which closes the connection.
+--
+-- = Connections that end with the server
 --
 -- Warp forks a thread for each connection, and stopping Warp stops its
 -- loop that accepts them and nothing else: a connection goes on until its
@@ -376,14 +380,30 @@ serveWeb = withWebApplication
 -- exception, which is out of any call that it was in, so nothing of the
 -- server is used after this returns. Warp's graceful shutdown waits for
 -- the connections, and a stream of events does not end.
+--
+-- = Held on the cores in turn
+--
+-- The thread of each connection starts on the next core and stays there
+-- ('forkOnWithUnmask'). When a request arrives, GHC's manager of input and
+-- output wakes the thread on its core. The core then has two threads to
+-- run, and GHC gives one that is not held to any core that has nothing to
+-- run, which it wakes for it. So a connection that is not held runs each
+-- request on another core, whose caches know nothing of it, and pays for
+-- one more wake of a thread of the system.
+--
+-- The price: a request waits for what else runs on its core, up to a time
+-- slice for each request that computes there, where it could have gone to
+-- an idle core. The threads that a request starts are not held.
 ownedConnections :: (Warp.Settings -> IO a) -> IO a
 ownedConnections run = do
   live <- newTVarIO (Set.empty :: Set ThreadId)
+  started <- newIORef (0 :: Int)
   let fork :: ((forall b. IO b -> IO b) -> IO ()) -> IO ()
       fork io = mask_ $ do
         added <- newEmptyMVar
+        core <- atomicModifyIORef' started (\count -> (count + 1, count))
         let gone = myThreadId >>= \me -> atomically (modifyTVar' live (Set.delete me))
-        t <- forkIOWithUnmask $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
+        t <- forkOnWithUnmask core $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
         atomically (modifyTVar' live (Set.insert t))
         putMVar added ()
   run (setFork fork defaultSettings) `finally` (readTVarIO live >>= mapM_ killThread)
