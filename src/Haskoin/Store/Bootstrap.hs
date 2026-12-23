@@ -88,7 +88,6 @@ module Haskoin.Store.Bootstrap
 
     -- * Into a sediment folder
     Folder (..),
-    addressSeedTag,
     bootstrapFolder,
     buildFolder,
   )
@@ -98,7 +97,6 @@ import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (Exception (..), bracket, onException, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
@@ -201,9 +199,9 @@ import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, spendersFile, unspentFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
-import Sediment.Build (Finish (..), abandon, addIndex, addRun, commit, create, pathOf)
+import Sediment.Build (Finish (..), abandon, addIndex, addRun, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
-import Sediment.Seeded (Seed, keyed128, newSeed, seedHex)
+import Sediment.Seeded (keyed128)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode, WriteMode), hClose, hFileSize, openBinaryFile, withBinaryFile)
@@ -539,23 +537,15 @@ spreadAddresses b atOnce count chain firstOutputs firstTxs = do
 -- | What the build of a sediment folder takes beyond a t'Build', whose
 -- @dbDir@ is the folder.
 data Folder = Folder
-  { -- | the seed of the address keys, kept in the tag 'addressSeedTag'
-    seed :: !Seed,
-    -- | the steps that a fold leaves in the recent layer: the @keep@ of
+  { -- | the steps that a fold leaves in the recent layer: the @keep@ of
     -- the options that the store opens the folder with
     keep :: !Int
   }
 
--- | The tag of the manifest that holds the seed of the address keys, in
--- hex ('Sediment.Seeded.seedHex'). The bootstrap makes a seed of its own:
--- the builder of the folder does not tell the seed that it made.
-addressSeedTag :: ByteString
-addressSeedTag = "address-seed"
-
 -- | Like 'bootstrap', into a sediment folder (@dbDir@, which has no
 -- manifest), up to 100 blocks below the node's best block, so that the
--- follower takes the last ones as steps that it can take back, with a
--- new seed.
+-- follower takes the last ones as steps that it can take back. The
+-- address keys use the seed of the folder's manifest ('seedOf').
 bootstrapFolder :: (KnownNetwork n) => Int -> Settings n -> (Text -> IO ()) -> IO Bootstrapped
 bootstrapFolder keep s tell = do
   best <- (.blocks) <$> (call s.rpc getBlockchainInfo >>= either (failed . ("getblockchaininfo: " <>) . show) pure)
@@ -563,9 +553,8 @@ bootstrapFolder keep s tell = do
   hash <- call s.rpc (getBlockHash (best - 100)) >>= either (failed . ("getblockhash: " <>) . show) pure
   nodeFlush s.rpc >>= either (failed . ("the node did not flush its files: " <>)) pure
   machine <- readMachine s.processors Nothing
-  seed <- newSeed
   buildFolder
-    Folder {seed, keep}
+    Folder {keep}
     Build
       { net = s.net,
         shared = s.shared,
@@ -603,6 +592,7 @@ folderWith f b node = do
   createDirectoryIfMissing True b.dbDir
   builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
   flip onException (abandon builder) $ do
+    let keyed = keyed128 (seedOf builder)
     b.tell "writing the blocks"
     let txidsPath = tables </> "txids.dat"
     blockArrays
@@ -658,8 +648,7 @@ folderWith f b node = do
           tags =
             [ (versionTag, B8.pack (show currentVersion)),
               (blockModeTag, hexOf (encode (SharedFilesMode b.shared.blocks b.shared.index))),
-              (leftForGoodTag, B8.pack (show (leftForGood chain))),
-              (addressSeedTag, seedHex f.seed)
+              (leftForGoodTag, B8.pack (show (leftForGood chain)))
             ]
         }
       >>= either (failed . ("the folder: " <>) . show) pure
@@ -668,7 +657,6 @@ folderWith f b node = do
   where
     folders = foldersOf b
     tables = tablesOf b
-    keyed = keyed128 f.seed
     hexOf = B8.pack . concatMap (printf "%02x") . B.unpack
     -- the records of a run, given in the order of their keys
     intoRun builder name fill = do

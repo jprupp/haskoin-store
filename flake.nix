@@ -42,7 +42,7 @@
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
     # store until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/d4f8d8fee6ec12ea03dd1d402f23059bbf6021e8";
+      url = "github:jprupp/sediment/2ad7e4dcec5ce56c05889e6dcc6ee1c28a79d715";
       flake = false;
     };
     rocksdb-haskell = {

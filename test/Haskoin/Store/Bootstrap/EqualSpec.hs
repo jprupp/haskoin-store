@@ -60,7 +60,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readUndoData)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), addressSeedTag, build, buildFolder)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), build, buildFolder)
 import Haskoin.Store.Common (nextSubsidy)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query.Pooled (chainRead)
@@ -84,7 +84,7 @@ import Sediment (ArraySpec (..), RunSpec (..), Schema (..))
 import Sediment qualified as S
 import Sediment.Handle (Opened (..), View (..))
 import Sediment.Manifest.Typed (Manifest (..), SlotsEntry (..))
-import Sediment.Seeded (keyed128, newSeed, seedHex)
+import Sediment.Seeded (Seed, keyed128)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -143,8 +143,8 @@ folderOn net =
 -- up to the block of a height, and taken from the genesis block as steps
 -- into a model ("Haskoin.Store.Database.StepSpec"): the two are the same
 -- at the end of the bootstrap, and after the steps of the later blocks
--- in each. The folder has the tags of the store, the seed of its address
--- keys among them.
+-- in each. The address keys of the steps use the seed of the folder's
+-- manifest.
 sameFolder :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> Int -> IO Property
 sameFolder net txss end =
   withSystemTempDirectory "haskoin-store-folder-" $ \dir -> do
@@ -173,12 +173,10 @@ sameFolder net txss end =
     createDirectory (dir </> "index")
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
-    seed <- newSeed
     let chain = (genesis, genesisNode net, genesisPlaces) : written
         (early, late) = splitAt (end + 1) chain
         (_, endNode, _) = last early
         paid = expectedSubsidies net [n.header.timestamp | (_, n, _) <- chain]
-        keyed = keyed128 seed
         schema = Schema.tables (net.chain == BitcoinCash)
         path = dir </> "folder"
         -- the runs that the whole chain fills, so that none is the same
@@ -189,7 +187,7 @@ sameFolder net txss end =
             <> [tokensName | net.chain == BitcoinCash, any (any (B.isPrefixOf "\xef" . (.script)) . (.outputs)) (concat txss)]
     done <-
       buildFolder
-        Folder {seed, keep = 100}
+        Folder {keep = 100}
         Build
           { net,
             shared = SharedFolder {blocks = folder, index = dir </> "index"},
@@ -205,9 +203,10 @@ sameFolder net txss end =
           }
     done.height `shouldBe` endNode.height
     reader <- openNodeReader net folder >>= either (fail . show) pure
-    let steps what m blocks = foldM (stepOf what reader keyed schema) m [(b, n, p, paid !! fromIntegral n.height) | (b, n, p) <- blocks]
+    (built, manifestSeed) <- folderModel path schema
+    let keyed = keyed128 manifestSeed
+        steps what m blocks = foldM (stepOf what reader keyed schema) m [(b, n, p, paid !! fromIntegral n.height) | (b, n, p) <- blocks]
     stepped <- steps "the steps up to the end" emptyModel early
-    (built, seedTag) <- folderModel path schema
     builtLate <- steps "the steps after the bootstrap" built late
     whole <- steps "the steps after the end" stepped late
     closeBlockReader reader
@@ -215,7 +214,6 @@ sameFolder net txss end =
     pure $
       verdict "at the end of the bootstrap" (sameTables (sorted stepped) (sorted built))
         .&&. verdict "after the later blocks" (sameTables (sorted whole) (sorted builtLate))
-        .&&. seedTag === Just (seedHex seed)
         .&&. counterexample "a run of the folder is empty" (all (not . M.null) [M.findWithDefault M.empty name builtLate.runs | name <- filled])
   where
     merkle txs = either error id (buildMerkleRoot (map txHash txs))
@@ -251,9 +249,8 @@ sameFolder net txss end =
       s <- either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
       pure (apply schema m s)
 
--- | The tables of a sediment folder as a model, and its tag of the seed of
--- the address keys.
-folderModel :: FilePath -> Schema -> IO (Model, Maybe ByteString)
+-- | The tables of a sediment folder as a model, and the seed of its manifest.
+folderModel :: FilePath -> Schema -> IO (Model, Seed)
 folderModel path schema = do
   sediment <- S.open path schema S.Options {keep = 100, foldEvery = 100, joinAbove = maxBound} >>= either (fail . show) pure
   model <- bracket (S.current sediment) S.release $ \v -> do
@@ -285,7 +282,6 @@ folderModel path schema = do
       next <- S.range v t (B.replicate r.keySize 0)
       let pull acc = next >>= maybe (pure acc) (\(k, x) -> pull (M.insert k x acc))
       (r.name,) <$> pull M.empty
-    let tag = S.tag v addressSeedTag
     pure
       ( Model
           { arrays = M.fromList arrays,
@@ -295,7 +291,7 @@ folderModel path schema = do
             index,
             runs = M.fromList [(n, m) | (n, m) <- runs, not (M.null m)]
           },
-        tag
+        v.opened.manifest.seed
       )
   S.close sediment
   pure model
