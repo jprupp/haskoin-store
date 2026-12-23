@@ -35,8 +35,8 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 ```
 
 - The root of the server, `/`, is the reference of its API as a page that
-  can try requests, and `/swagger.yaml` the OpenAPI file behind it, as
-  YAML; `/openapi.json` is the same file as JSON. The file names one
+  can try requests, and `/openapi.json` the OpenAPI file behind it, which
+  `/swagger.yaml` answers too, also as JSON. The file names one
   server, `./`, so requests tried from the page go to the server that
   served it, also behind a proxy that mounts it under a path such as
   `/btc/`. The reference always matches the version that is running, and

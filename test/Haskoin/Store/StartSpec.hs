@@ -36,6 +36,7 @@ import Data.Bytewise.Json (Value (..))
 import Data.Map.Strict qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
+import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)

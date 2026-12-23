@@ -21,7 +21,6 @@ import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List qualified as L
 import Data.Maybe (fromJust, isJust, listToMaybe)
-import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
@@ -60,7 +59,6 @@ import Haskoin
     txHashToHex,
     withNetwork,
   )
-import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data

@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **JSON is read and written by `Data.Bytewise.Json`** of bytewise in place
+  of aeson, and `/swagger.yaml` answers the OpenAPI file as JSON, the same
+  bytes as `/openapi.json` (JSON is YAML too).
 - **The database is a folder of flat files, not RocksDB: build it again.**
   The store keeps its chain in a folder that the library
   [sediment](https://github.com/jprupp/sediment) writes: files that are
