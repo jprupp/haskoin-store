@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reading its addresses at the cap. Until now one request about a public
   xpub with a million used addresses could take a minute and a half and
   4 GB of memory.
+- **A check of the database's files**, `haskoin-store --check-database`: it
+  compares each file that is written once and never changed with the
+  checksum in the manifest, prints a line for each damaged file and a last
+  line with the result (the files and size checked, or that the database
+  must be built again), and exits 0 when all are sound, 1 otherwise. It
+  starts no node, Redis or web server and is safe beside a running store.
+  It does not cover files that are changed in place (arrays, slots, the
+  undo list).
 - **A count of lost messages of the mempool**, the StatsD counter
   `store.mempool_lost`: each gap in the node's ZeroMQ messages that the
   mempool mirror hears, which makes it read the node's whole mempool again.

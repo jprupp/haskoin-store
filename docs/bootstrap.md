@@ -174,6 +174,21 @@ files, so a coin lost, doubled or mangled shows in one of the two numbers.
 compares every record, which proves the records of the bootstrap against the steps of the import.
 `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times each step on a made-up chain.
 
+## Checking the files of the database
+
+`haskoin-store --check-database` reads the files of the database and compares each with the checksum that the
+manifest holds of it. It prints a line for each damaged file and a last line with the result: the files and size
+checked, or that the database must be built again. It exits 0 when every file is sound and 1 otherwise. It starts no
+node, Redis or web server and needs none of their settings; it only reads, so it is safe beside a running store.
+Give `--dir` and, for one network, `--net`; without `--net` it checks the database of each network in `--dir`.
+
+A damaged file is not repaired. Stop the store, delete the `db` folder of the network, and start the store, which
+builds the database again from the node's files, as above.
+
+The check covers the files that are written once and never changed (`.idx`, `.dir`, `.run`, `.keys`). It does not
+cover a file that is changed in place (the arrays, the slots and the undo list): a damage there is not found. It
+checks the files as they are now, and says nothing of what the store read before.
+
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary

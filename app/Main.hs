@@ -48,6 +48,7 @@ import Haskoin.Store
     runWebSocket,
     withStore,
   )
+import Haskoin.Store.Check (checkDatabase, databasesOf)
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Follow (defaultKeep)
@@ -129,6 +130,8 @@ data Config = Config
     -- follows
     net :: !(Maybe String),
     version :: !Bool,
+    -- | check the database's files and exit, starting nothing else
+    checkDatabase :: !Bool,
     debug :: !Bool,
     webLimits :: !WebLimits,
     redisURL :: !(Maybe String),
@@ -249,7 +252,7 @@ defConfig = do
     env "BLOCK_CACHE_MB" Nothing (fmap Just . readMaybe)
   replaceOldDatabase <-
     env "REPLACE_OLD_DATABASE" False parseBool
-  return Config {version = False, ..}
+  return Config {version = False, checkDatabase = False, ..}
   where
     tickerString =
       "https://api.blockchain.info/ticker"
@@ -353,6 +356,17 @@ config c = do
       long "version"
         <> short 'v'
         <> help "Show version"
+  checkDatabase <-
+    switch $
+      long "check-database"
+        <> help
+          ( unwords
+              [ "Read the files of the database of the network (of each network in --dir, without --net) and",
+                "compare them with their checksums, print each damaged file and the result, and exit: 0 if all",
+                "are sound, 1 if not. Starts no node, Redis or web server, and is safe beside a running store.",
+                "Files changed in place are not covered"
+              ]
+          )
   debug <-
     flag c.debug True $
       long "debug"
@@ -597,6 +611,15 @@ main = handle startupError $ do
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
+  when c.checkDatabase $ do
+    name <- case c.net of
+      Nothing -> return Nothing
+      Just n -> either (throwIO . StartupError . T.pack) (return . Just . (.name)) (networkReader n)
+    found <- databasesOf c.dir name
+    folders <- either (throwIO . StartupError . T.pack) return found
+    (output, sound) <- checkDatabase folders
+    mapM_ putStrLn output
+    if sound then exitSuccess else exitWith (ExitFailure 1)
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
