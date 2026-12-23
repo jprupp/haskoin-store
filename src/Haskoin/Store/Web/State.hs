@@ -39,6 +39,10 @@ module Haskoin.Store.Web.State
     rawHex,
     decodedOf,
     serialEncoded,
+    serialEncodedAs,
+    quotedHex,
+    encodedList,
+    strictBytes,
     transactionPieces,
     priceOutcome,
     priceAges,
@@ -116,7 +120,8 @@ import Network.HTTP.Types
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
-import Warpy (Encoded (..))
+import Warpy (Encoded (..), Stream, streamEncoded, streamOf)
+import Warpy.Compression (smallestCompressed)
 
 -- | Limits of the API.
 --
@@ -618,6 +623,11 @@ rawBlock q b =
 rawHex :: ByteString -> Builder
 rawHex = hexBuilder . L.fromStrict
 
+-- | The bytes of a builder in one piece, for what is made in another
+-- thread than the one that sends it.
+strictBytes :: Builder -> ByteString
+strictBytes = L.toStrict . Builder.toLazyByteString
+
 -- | A value of its bytes as stored, such as a transaction that the
 -- database holds: bytes that do not decode are a fault, raised with what
 -- they were meant to be.
@@ -631,11 +641,30 @@ decodedOf what bytes =
 -- encoding again. The value is decoded only if something reads it, and
 -- bytes that do not decode then are a fault, raised as 'decodedOf' says.
 serialEncoded :: (Serial a) => String -> ByteString -> Encoded a
-serialEncoded what bytes =
+serialEncoded what bytes = serialEncodedAs what (quotedHex bytes) bytes
+
+-- | 'serialEncoded' with the JSON given ('quotedHex'), which another thread
+-- made.
+serialEncodedAs :: (Serial a) => String -> Builder -> ByteString -> Encoded a
+serialEncodedAs what json bytes =
   Encoded
-    { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
+    { bytes = json,
       value = either (error . (("A stored " <> what <> " does not decodeSmall: ") <>)) id (decodeSmall bytes)
     }
+
+-- | Bytes in hexadecimal, as a string of JSON.
+quotedHex :: ByteString -> Builder
+quotedHex bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"'
+
+-- | The list of an answer, all of it in hand, each value with its JSON,
+-- which goes out as it is. An answer too short to be compressed is encoded
+-- again from the values and sent as one body, like every other short
+-- answer: warpy-server cannot tell that a stream is short, and would
+-- compress it.
+encodedList :: [(a, ByteString)] -> Stream a
+encodedList found
+  | length found + 1 + sum (map (C.length . snd) found) < smallestCompressed = streamOf (map fst found)
+  | otherwise = streamEncoded [return [Encoded {bytes = Builder.byteString json, value} | (value, json) <- found]]
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
 -- read with one multi-get. The hashes are those that the request's view

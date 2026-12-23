@@ -264,9 +264,9 @@ folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) 
       NR.Fixed held -> do
         (view, reads') <- counted held.chain.view
         let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
-        tds <- NB.chainTxDataSpent at (unknownHash : map (.txid) plain.txs)
+        tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
         _ <- reads'
-        raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
+        raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
         ((tds, raw),) <$> reads'
       NR.Live _ -> fail "a live reader for one view"
     byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks
@@ -288,9 +288,9 @@ folderReads opts net txss = withPlainChain net (chainFrom 600 (genesisNode net) 
           same "tags of the newest view" set carried,
           same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
           same "bodies of the transactions" (map txData plain.txs) bodies,
-          same "transactions with spenders" (Map.fromList [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs]) spent,
-          same "bytes of the transactions" (Map.fromList [(t.txid, encode t.tx) | t <- plain.txs]) inBytes,
-          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders)) spent),
+          same "transactions with spenders" [(t.txid, (txData t) {spenders = spendersOf plain t}) | t <- plain.txs] spent,
+          same "bytes of the transactions" [(t.txid, encode t.tx) | t <- plain.txs] inBytes,
+          same "a transaction with a spender" True (any (not . IntMap.null . (.spenders) . snd) spent),
           same
             "reads of the records of transactions, one for each"
             (length plain.txs)

@@ -38,11 +38,9 @@
 module Haskoin.Store.Database.Bodies
   ( BodyMissing (..),
     chainTxData,
-    chainTxDataSpent,
     chainTxsWith,
     chainTx,
     chainTxHere,
-    chainTxBytes,
     chainTxBytesWith,
     blockTxData,
     blockTxDataOrKeys,
@@ -57,8 +55,6 @@ import Data.Bytewise (encode)
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Haskoin
   ( Block (..),
@@ -110,11 +106,6 @@ chainTxData r txs = withChain r $ \c ->
       Right (_, tx, coins, time, _) -> return (txData ref tx coins time)
       Left e -> throwIO (BodyMissing h ref e)
 
--- | The data of those of some transactions that the chain has, by their
--- ids ('chainTxsWith').
-chainTxDataSpent :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash (TxData n))
-chainTxDataSpent r hs = Map.fromList <$> chainTxsWith r (\_ td -> return td) hs
-
 -- | What an action makes of the data of each of some transactions, for
 -- those that the chain has, by their ids and in their order: as
 -- 'chainTxData' reads it, with the spenders that blocks give to the outputs
@@ -154,11 +145,6 @@ chainTx r h ref = withChain r $ \c ->
 chainTxHere :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Maybe (Tx n))
 chainTxHere r h ref = withChain r $ \c ->
   either (const Nothing) (\(_, tx, _, _, _) -> Just tx) <$> readTx r c False False h ref (placedAt c ref)
-
--- | The bytes of those of some transactions that the chain has, by their
--- ids ('chainTxBytesWith').
-chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash ByteString)
-chainTxBytes r hs = Map.fromList <$> chainTxBytesWith r return hs
 
 -- | What an action makes of the bytes of each of some transactions, in the
 -- format of the network and without their coins, for those that the chain
