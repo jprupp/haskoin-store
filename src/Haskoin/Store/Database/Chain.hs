@@ -125,7 +125,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin
@@ -146,7 +146,7 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Common (Pages (..), orderedPages)
-import Haskoin.Store.Cores (onAllCores)
+import Haskoin.Store.Cores (Fan, Grain (..), shared)
 import Haskoin.Store.Data
   ( Balance,
     BlockData,
@@ -323,13 +323,13 @@ readBlocks view before = case view.step of
         if Blocks.size before >= total && same (total - 1)
           then return (Right (Blocks.truncate total before))
           else do
-            shared <- lastShared (min total (Blocks.size before))
-            bytes <- view.element blocksName (fromIntegral shared) (total - shared)
+            common <- lastShared (min total (Blocks.size before))
+            bytes <- view.element blocksName (fromIntegral common) (total - common)
             return $
-              if BS.length bytes /= (total - shared) * blockRecordSize
-                then Left ("the view has " <> show total <> " blocks, and gives " <> show (BS.length bytes) <> " bytes of those from height " <> show shared)
+              if BS.length bytes /= (total - common) * blockRecordSize
+                then Left ("the view has " <> show total <> " blocks, and gives " <> show (BS.length bytes) <> " bytes of those from height " <> show common)
                 else do
-                  blocks <- Blocks.append bytes (Blocks.truncate shared before)
+                  blocks <- Blocks.append bytes (Blocks.truncate common before)
                   if (encodeSmall <$> Blocks.hashAt blocks tip.height) == Just tip.hash
                     then Right blocks
                     else Left ("the last of the " <> show total <> " blocks is not the block of the view's step")
@@ -770,11 +770,10 @@ findTx c th = do
   let confirmed = Map.fromList [(n, recs) | (n, recs@(t : _)) <- candidates, t.txid == th]
   mapM (uncurry (placed c)) (Map.lookupMax confirmed)
 
--- | Those of some transactions that the main chain has, in their order,
--- read on all cores if they are many (@lookups@).
+-- | Those of some transactions that the main chain has, in their order.
 findTxs :: Chain n -> [TxHash] -> IO [(TxHash, Placed)]
 findTxs c ths = do
-  found <- catMaybes <$> lookups (\th -> fmap (th,) <$> findTx c th) ths
+  found <- catMaybes <$> mapM (\th -> fmap (th,) <$> findTx c th) ths
   count c $ \s -> incrementCounter s.dataTxCount (length found)
   return found
 
@@ -1023,13 +1022,13 @@ balanceOf c a =
   c.view.find addressesName (balanceKey (keyOf c a))
     >>= mapM (fmap (valToBalance a) . orFail ("the balance of " <> show a) . decodeBalance)
 
--- | Balances of addresses, in the same order, read on all cores if they
--- are many (@lookups@). Addresses never used get a zero balance.
-getBalances :: (KnownNetwork n) => Chain n -> [Address n] -> IO [Balance n]
-getBalances _ [] = return []
-getBalances c as = do
+-- | Balances of addresses, in the same order, many of them read with the
+-- help of the cores that are free. Addresses never used get a zero balance.
+getBalances :: (KnownNetwork n) => Fan -> Chain n -> [Address n] -> IO [Balance n]
+getBalances _ _ [] = return []
+getBalances fan c as = do
   count c $ \s -> incrementCounter s.dataBalanceCount (length as)
-  lookups (\a -> maybe (zeroBalance a) id <$> balanceOf c a) as
+  concat <$> shared fan Grain {least = 32, size = 8} (mapM (\a -> fromMaybe (zeroBalance a) <$> balanceOf c a)) as
 
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
@@ -1056,12 +1055,6 @@ getUnspent c body p =
                 [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
             _ -> return Nothing
     _ -> return Nothing
-
--- | Look each of some keys up, in their order. Each lookup is a read of its
--- own at a random place of the files, so many of them are spread over the
--- cores; a few stay on the thread of the caller.
-lookups :: (a -> IO b) -> [a] -> IO [b]
-lookups one keys = concat <$> onAllCores 1 64 (mapM one) keys
 
 -- | Batches of a stream, of at most so many.
 batchesC :: Int -> ConduitT a [a] IO ()

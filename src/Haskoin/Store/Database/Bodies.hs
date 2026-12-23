@@ -39,9 +39,11 @@ module Haskoin.Store.Database.Bodies
   ( BodyMissing (..),
     chainTxData,
     chainTxDataSpent,
+    chainTxsWith,
     chainTx,
     chainTxHere,
     chainTxBytes,
+    chainTxBytesWith,
     blockTxData,
     blockTxDataOrKeys,
   )
@@ -73,6 +75,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.Codec (decodeSmall)
+import Haskoin.Store.Cores (Grain (..), shared)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
 import Haskoin.Store.Database.Chain (Chain, Placed (..), findTxs, placedAt, recordAt, spendersAt)
@@ -108,22 +111,33 @@ chainTxData r txs = withChain r $ \c ->
       Left e -> throwIO (BodyMissing h ref e)
 
 -- | The data of those of some transactions that the chain has, by their
--- ids, as 'chainTxData' reads it, with the spenders that blocks give to the
--- outputs of each ('Haskoin.Store.Database.Chain.spendersAt'). The record
--- that confirms an id gives the place of the body and of the outputs too.
+-- ids ('chainTxsWith').
 chainTxDataSpent :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash (TxData n))
-chainTxDataSpent r hs = withChain r $ \c -> do
-  txs <- findTxs c hs
-  found <- forM txs $ \(h, t) ->
-    readTx r c True True h t.ref (return t) >>= \case
-      Right (_, tx, coins, time, firstOutput) -> return (txData t.ref tx coins time, (firstOutput, length tx.outputs))
-      Left e -> throwIO (BodyMissing h t.ref e)
-  spenders <- spendersAt c (map snd found)
-  return $
-    Map.fromList
-      [ (h, TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp chain)
-      | ((h, _), (td, _), chain) <- zip3 txs found spenders
-      ]
+chainTxDataSpent r hs = Map.fromList <$> chainTxsWith r (\_ td -> return td) hs
+
+-- | What an action makes of the data of each of some transactions, for
+-- those that the chain has, by their ids and in their order: as
+-- 'chainTxData' reads it, with the spenders that blocks give to the outputs
+-- of each ('Haskoin.Store.Database.Chain.spendersAt'). The record that
+-- confirms an id gives the place of the body and of the outputs too.
+--
+-- The cores that are free help with a list of some length, a few
+-- transactions at a time ('shared'). The action runs on the thread that
+-- read the transaction, so work that it does to the end, such as encoding,
+-- is shared too.
+chainTxsWith :: (KnownNetwork n) => DatabaseReader n -> (TxHash -> TxData n -> IO b) -> [TxHash] -> IO [(TxHash, b)]
+chainTxsWith r finish hs = withChain r $ \c ->
+  concat <$> shared r.fan Grain {least = 8, size = 4} (someTxs c) hs
+  where
+    someTxs c ids = do
+      txs <- findTxs c ids
+      found <- forM txs $ \(h, t) ->
+        readTx r c True True h t.ref (return t) >>= \case
+          Right (_, tx, coins, time, firstOutput) -> return (txData t.ref tx coins time, (firstOutput, length tx.outputs))
+          Left e -> throwIO (BodyMissing h t.ref e)
+      spenders <- spendersAt c (map snd found)
+      forM (zip3 txs found spenders) $ \((h, _), (td, _), chain) ->
+        (h,) <$> finish h (TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp chain)
 
 -- | A confirmed transaction, given with its id and where it is in the
 -- chain, read as 'chainTxData' reads it, without its coins.
@@ -142,15 +156,23 @@ chainTxHere r h ref = withChain r $ \c ->
   either (const Nothing) (\(_, tx, _, _, _) -> Just tx) <$> readTx r c False False h ref (placedAt c ref)
 
 -- | The bytes of those of some transactions that the chain has, by their
--- ids, in the format of the network, without their coins: found as
--- 'chainTxDataSpent' finds them.
+-- ids ('chainTxBytesWith').
 chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [TxHash] -> IO (Map TxHash ByteString)
-chainTxBytes r hs = withChain r $ \c -> do
-  txs <- findTxs c hs
-  fmap Map.fromList . forM txs $ \(h, t) ->
-    readTx r c True False h t.ref (return t) >>= \case
-      Right (bytes, _, _, _, _) -> return (h, bytes)
-      Left e -> throwIO (BodyMissing h t.ref e)
+chainTxBytes r hs = Map.fromList <$> chainTxBytesWith r return hs
+
+-- | What an action makes of the bytes of each of some transactions, in the
+-- format of the network and without their coins, for those that the chain
+-- has, found and shared as 'chainTxsWith' does.
+chainTxBytesWith :: (KnownNetwork n) => DatabaseReader n -> (ByteString -> IO b) -> [TxHash] -> IO [(TxHash, b)]
+chainTxBytesWith r finish hs = withChain r $ \c ->
+  concat <$> shared r.fan Grain {least = 24, size = 8} (someBytes c) hs
+  where
+    someBytes c ids = do
+      txs <- findTxs c ids
+      forM txs $ \(h, t) ->
+        readTx r c True False h t.ref (return t) >>= \case
+          Right (bytes, _, _, _, _) -> (h,) <$> finish bytes
+          Left e -> throwIO (BodyMissing h t.ref e)
 
 -- | The data of a confirmed transaction, from its place, its bytes, the
 -- coins that it spends and the time of its block.
