@@ -58,7 +58,7 @@
 --   whole blocks and xpubs, are answered at once, as many as the cores keep
 --   up with ("Haskoin.Store.Web.Admission", "Haskoin.Store.Web.Congestion");
 --   the next ones wait in a short line, and are refused with 429 when it
---   stops moving. Lists of more than 5,000 entries ('hugeItems') take
+--   stops moving. Lists of more than 5,000 entries ('hugeItemCount') take
 --   turns apart from the others, one a core. A store with more to do than
 --   its cores can do still answers the simple requests at once.
 --
@@ -114,7 +114,7 @@ module Haskoin.Store.Web
     AfterMove (..),
     afterMove,
     answeredAgain,
-    hugeItems,
+    admissionSettings,
     unlessHuge,
     untilBodyEnds,
     runWebSocket,
@@ -423,34 +423,57 @@ requestQueue = 64
 requestWait :: Int
 requestWait = 1000000
 
--- | A list of more entries than this, 5,000, is huge: it is answered in a
--- turn ('unlessHuge', "Haskoin.Store.Web.Admission").
-hugeItems :: Int
-hugeItems = 5000
-
 -- | The huge lists answered at once for each core, one: a huge list is read
 -- and encoded by several threads and seldom waits for the disk, so a few of
 -- them use every core, and more only hold more memory.
 hugeTurnsPerCore :: Int
 hugeTurnsPerCore = 1
 
--- | The answers for each core that may go on after their turn went to
--- another request, four: what slow readers of huge lists may hold at most,
--- a few pages each.
-hugePlacesPerCore :: Int
-hugePlacesPerCore = 4
-
 -- | The microseconds that a request for a huge list may wait for its turn,
--- 30 seconds; then it is refused with 429. It is under the minute that
--- proxies such as nginx wait for an answer by default.
-hugeWait :: Int
-hugeWait = 30000000
+-- given the seconds that a silent connection lives (@idleTimeout@ of
+-- t'WebConfig'): two thirds of them, 20 seconds in the program.
+--
+-- Warp does not pause that timeout for a request over HTTP\/2, as it does
+-- over HTTP\/1.1: one that waited as long would have its stream or its
+-- connection cut, with no 429. The last third is for what the request does
+-- before it asks for a turn, and for the first byte of an answer whose turn
+-- came late.
+hugeWait :: Int -> Int
+hugeWait idle = idle * 2000000 `div` 3
 
 -- | The microseconds that a huge list keeps its turn while others wait for
 -- one, five seconds: many times what the largest takes a client that reads
 -- fast.
 hugeKeep :: Int
 hugeKeep = 5000000
+
+-- | How a server admits the long requests, given its cores, the ceiling of
+-- the limit (@maxRequests@ of t'WebLimits') and the seconds that a silent
+-- connection lives (@idleTimeout@ of t'WebConfig').
+--
+-- The huge lists in progress, with a turn or after it lapsed, are never
+-- more than the ceiling: as many as could hold a slot if there were no
+-- turns, so that slow readers of them have no more requests refused.
+admissionSettings :: Int -> Int -> Int -> Settings
+admissionSettings cores most idle =
+  Settings
+    { ceiling = most,
+      floor = minRequestsPerCore * cores,
+      target = targetDelay,
+      room = requestQueue,
+      patience = requestWait,
+      huge =
+        Turns
+          { atOnce,
+            places = most - atOnce,
+            -- as many requests as the slots and their line hold
+            askers = requestQueue + most - atOnce,
+            longest = hugeWait idle,
+            keep = hugeKeep
+          }
+    }
+  where
+    atOnce = max 1 (min most (hugeTurnsPerCore * cores))
 
 -- | The seconds that a request may take before the log warns of it, five
 -- ('logIt').
@@ -494,26 +517,7 @@ withWebApplication config serve = do
   let firstWell = memberWellBy first.blocks
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
   cores <- getNumCapabilities
-  let most = fromIntegral config.limits.maxRequests
-      hugeAtOnce = max 1 (min most (hugeTurnsPerCore * cores))
-  admission <-
-    newAdmission
-      Settings
-        { ceiling = most,
-          floor = minRequestsPerCore * cores,
-          target = targetDelay,
-          room = requestQueue,
-          patience = requestWait,
-          huge =
-            Turns
-              { atOnce = hugeAtOnce,
-                places = hugePlacesPerCore * cores,
-                -- as many requests as the slots and their line hold
-                askers = requestQueue + most - hugeAtOnce,
-                longest = hugeWait,
-                keep = hugeKeep
-              }
-        }
+  admission <- newAdmission (admissionSettings cores (fromIntegral config.limits.maxRequests) config.idleTimeout)
   -- what every handler has besides the state that it answers from: the
   -- settings, metrics and the link to the node, and nothing that reads
   -- the chain, the pool or the fleet; a request reads those through the
@@ -1466,16 +1470,17 @@ caughtError e
 answeredAgain :: SomeException -> Bool
 answeredAgain e = isJust (fromException e :: Maybe TipMoved) || isJust (fromException e :: Maybe NeedsTurn)
 
--- | The stream of a list, given whether the request has a turn: without
--- one, a huge list, of more than 'hugeItems' entries, throws t'NeedsTurn'.
+-- | The stream of a list, given the entries of the longest that is not huge
+-- ('hugeItemCount') and whether the request has a turn: without one, a huge
+-- list throws t'NeedsTurn'.
 --
 -- What a request asks for does not say how long its list is: a wallet asks
 -- for all the outputs of its addresses with no limit, and most have a few.
 -- So the pages are read, before the answer begins, until they end or hold
 -- too many; the stream then gives those pages without reading them again.
 -- A list in hand is one page at most, and never huge.
-unlessHuge :: Bool -> Stream a -> IO (Stream a)
-unlessHuge turn = \case
+unlessHuge :: Int -> Bool -> Stream a -> IO (Stream a)
+unlessHuge most turn = \case
   Paged k pages | not turn -> Paged k <$> small 0 pages
   PagedEncoded k pages | not turn -> PagedEncoded k <$> small 0 pages
   s -> return s
@@ -1486,7 +1491,7 @@ unlessHuge turn = \case
       page >>= \case
         Nothing -> return [return Nothing]
         Just xs
-          | n > hugeItems -> throwIO NeedsTurn
+          | n > most -> throwIO NeedsTurn
           | otherwise -> (return (Just xs) :) <$> small n more
           where
             n = before + length xs
@@ -1700,7 +1705,7 @@ webRoutes config feeds healthKept st n =
       W.withMeta (Meta Long (Just df) False Nothing) $
         W.serveWith e $ \ctx i ->
           guardStream ctx $
-            pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge ctx.turn
+            pinnedOf ctx >>= \p -> h ctx.state p i >>= fmap (readingAhead n) . unlessHuge st.limits.hugeItemCount ctx.turn
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->

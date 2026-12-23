@@ -136,10 +136,15 @@
 -- A turn is held until the last byte is sent, as a slot is, but a client
 -- that reads slowly cannot keep it from the others: once a turn is so old
 -- ('keep') and another request waits, it /lapses/ and goes to the first in
--- line. The answer that had it goes on without one. Only so many answers
--- may go on so ('places'), which bounds the memory of all of them; while
--- every place is taken, no turn lapses. 'sweep' does this, and refuses
--- those that waited too long: no request sets a timer.
+-- line. The answer that had it goes on without one. The oldest turn lapses
+-- as well, whatever its age, for a request that has waited as long as it
+-- may: many slow readers who come at once would otherwise have each other
+-- refused, with the cores idle.
+--
+-- Only so many answers may go on so ('places'), which bounds the memory of
+-- all of them. While every place is taken, no turn lapses, and a request
+-- that has waited as long as it may is refused. 'sweep' does all this: no
+-- request sets a timer.
 module Haskoin.Store.Web.Admission
   ( -- * Admission
     Admission,
@@ -234,7 +239,8 @@ data Turns = Turns
     places :: !Int,
     -- | requests that may wait for a turn
     askers :: !Int,
-    -- | microseconds that a request may wait for a turn
+    -- | microseconds that a request may wait for a turn: then the oldest
+    -- turn lapses for it, or, with every place taken, it is refused
     longest :: !Int,
     -- | microseconds that a turn is kept once another request waits for one
     keep :: !Int
@@ -587,19 +593,22 @@ endTurn a w t =
   where
     same other = other.verdict == w.verdict
 
--- | While requests wait for a turn, pass on the turns that are too old, as
--- far as there are places for the answers that had them; then refuse the
--- requests that have waited too long.
+-- | While requests wait for a turn, pass on the turns that are too old, and
+-- the oldest to each request that has waited as long as it may, as far as
+-- there are places for the answers that had them; then refuse the requests
+-- that have waited so long and got none.
 sweepTurns :: Admission -> Int -> STM ()
 sweepTurns a t = lapse >> expire
   where
     old since most = t - since >= most * 1000
+    overdue w = old w.arrived a.settings.huge.longest
     lapse = do
-      waiting <- readTVar a.lane.asking
       gone <- readTVar a.lane.lapsed
-      (Seq.viewl <$> readTVar a.lane.holders) >>= \case
-        (since, w) :< rest
-          | not (Seq.null waiting) && gone < a.settings.huge.places && old since a.settings.huge.keep -> do
+      waiting <- readTVar a.lane.asking
+      taken <- readTVar a.lane.holders
+      case (Seq.viewl waiting, Seq.viewl taken) of
+        (next :< _, (since, w) :< rest)
+          | gone < a.settings.huge.places && (old since a.settings.huge.keep || overdue next) -> do
               writeTVar a.lane.holders rest
               writeTVar w.verdict Lapsed
               writeTVar a.lane.lapsed (gone + 1)
@@ -608,7 +617,7 @@ sweepTurns a t = lapse >> expire
         _ -> return ()
     expire =
       (Seq.viewl <$> readTVar a.lane.asking) >>= \case
-        w :< rest | old w.arrived a.settings.huge.longest -> do
+        w :< rest | overdue w -> do
           writeTVar a.lane.asking rest
           writeTVar w.verdict Expired
           refuse a WaitedTooLong

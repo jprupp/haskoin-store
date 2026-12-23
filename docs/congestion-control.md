@@ -142,18 +142,31 @@ in pages. The other lists are read whole, in a slot, however long they are.
 **There is a turn for each core**, and never more than the ceiling of the slots. The line is served first come first.
 It has no CoDel, and the controller does not change the number of turns.
 
-**A request waits up to 30 seconds for its turn**, not one: the wait is for a few answers of a fraction of a second
+**A request waits up to 20 seconds for its turn**, not one: the wait is for a few answers of a fraction of a second
 each, and a client refused after a second would only ask again. The line has room for as many requests as the slots
-and their line together, less the turns. A request that finds it full, or that waits too long, gets the same 429 as
+and their line together, less the turns. A request that finds it full, or that waits in vain, gets the same 429 as
 any other.
 
-**A slow reader cannot keep a turn from the others.** A turn is held until the last byte is sent. Once it is five
-seconds old and another request waits, it lapses: it goes to the first in line, and the old answer goes on without
-one. Up to four such answers a core may go on at once. While there are that many, no more turns lapse, so at most
-five huge lists a core are in progress, whatever the clients do. The sweep that enforces the waits does this too.
+The 20 seconds are two thirds of the time after which Warp, the web server library, closes a silent connection. Over
+HTTP/2 that time runs on while a request waits, and at its end the request is cut off, with no 429 to tell its client
+to come back.
+
+**A slow reader cannot keep a turn from the others.** A turn is held until the last byte is sent. It **lapses** when
+another request waits and one of these is true:
+
+- The turn is five seconds old, many times what a client that reads fast needs.
+- The first in line has waited its 20 seconds. The oldest turn then lapses, whatever its age.
+
+A turn that lapses goes to the first in line, and the old answer goes on without one. Slow readers who all come
+at once are then all answered, and none is refused while the cores are idle.
+
+**No more huge lists are in progress than the ceiling of the slots**, with a turn or without: as many as before there
+were turns. At that number no turn lapses, and only then is a request refused for its wait. The sweep that enforces the
+waits does all this.
 
 **An answer holds a few pages, not the list.** The pages of a huge list are read up to four ahead of the network, and
-dropped once sent. What a store holds for huge lists is then a few pages for each answer in progress.
+dropped once sent. What a store holds for huge lists is then a few pages for each answer in progress: with clients that
+read fast, one a core; with as many slow readers as the ceiling, one for each of them.
 
 ## Reorganisations, and a store behind the fleet tip
 
@@ -172,7 +185,8 @@ load balancer sends the request elsewhere.
 | --- | --- | --- | --- |
 | `--max-requests` | `MAX_REQUESTS` | 16 a core | Ceiling of the limit; 0 turns the control off, the turns too |
 
-The other inputs are constants of `Haskoin.Store.Web`, which a builder changes there:
+The other inputs are constants of `Haskoin.Store.Web`, and `hugeItems` of `Haskoin.Store.Web.State`, which a builder
+changes there:
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
@@ -182,8 +196,7 @@ The other inputs are constants of `Haskoin.Store.Web`, which a builder changes t
 | `requestWait` | 1 s | Longest wait while the line moves |
 | `hugeItems` | 5,000 | Entries of the longest list that is answered in a slot |
 | `hugeTurnsPerCore` | 1 a core | Turns for huge lists; never more than the ceiling |
-| `hugePlacesPerCore` | 4 a core | Most answers that go on after their turn lapsed |
-| `hugeWait` | 30 s | Longest wait for a turn |
+| `hugeWait` | 20 s | Longest wait for a turn: two thirds of the timeout of a silent connection |
 | `hugeKeep` | 5 s | How long a turn is kept while others wait for one |
 
 The step of the controller (half a second, a quarter down, CUBIC's curve up, 90% of the cores) and CoDel's figures

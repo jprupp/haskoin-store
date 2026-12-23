@@ -96,7 +96,6 @@ import Haskoin.Store.Web
     ailments,
     answeredAgain,
     dateNowAt,
-    hugeItems,
     logIt,
     logItWith,
     newDatedAt,
@@ -555,7 +554,8 @@ spec = do
   describe "a huge list" $ do
     -- pages of the given lengths, numbered through, that count how many
     -- times one is read
-    let pagesOf lengths = do
+    let most = 5000
+        pagesOf lengths = do
           made <- newIORef (0 :: Int)
           let cut _ [] = []
               cut from (n : ns) = [from .. from + n - 1] : cut (from + n) ns
@@ -566,25 +566,25 @@ spec = do
           p : ps -> p >>= maybe (return []) (\xs -> (xs :) <$> pulled ps)
         needsTurn act = either (\NeedsTurn -> True) (const False) <$> try (void act)
     it "needs a turn from the first entry past the limit" $ do
-      (few, small) <- pagesOf [2048, 2048, hugeItems - 4096]
-      needsTurn (unlessHuge False (Paged 9 small)) `shouldReturn` False
+      (few, small) <- pagesOf [2048, 2048, most - 4096]
+      needsTurn (unlessHuge most False (Paged 9 small)) `shouldReturn` False
       readIORef few `shouldReturn` 4
-      (many, large) <- pagesOf [2048, 2048, hugeItems - 4095, 2048, 2048]
-      needsTurn (unlessHuge False (Paged 9 large)) `shouldReturn` True
+      (many, large) <- pagesOf [2048, 2048, most - 4095, 2048, 2048]
+      needsTurn (unlessHuge most False (Paged 9 large)) `shouldReturn` True
       -- and no page past the one that tells is read
       readIORef many `shouldReturn` 3
-      (_, one) <- pagesOf [hugeItems + 1]
-      needsTurn (unlessHuge False (PagedEncoded 9 (map (fmap (fmap (map (Encoded mempty)))) one))) `shouldReturn` True
+      (_, one) <- pagesOf [most + 1]
+      needsTurn (unlessHuge most False (PagedEncoded 9 (map (fmap (fmap (map (Encoded mempty)))) one))) `shouldReturn` True
     it "is left as it is, unread, when the request has its turn" $ do
       (count, large) <- pagesOf [2048, 2048, 2048]
-      unlessHuge True (Paged 9 large) >>= \case
+      unlessHuge most True (Paged 9 large) >>= \case
         Paged 9 pages -> do
           readIORef count `shouldReturn` 0
           pulled pages `shouldReturn` [[0 .. 2047], [2048 .. 4095], [4096 .. 6143]]
         _ -> expectationFailure "another kind of stream"
     it "is not one that is small, whose pages are the same and read once" $ do
       (count, small) <- pagesOf [2048, 0, 3]
-      unlessHuge False (Paged 9 small) >>= \case
+      unlessHuge most False (Paged 9 small) >>= \case
         Paged 9 pages -> do
           pulled pages `shouldReturn` [[0 .. 2047], [], [2048 .. 2050]]
           readIORef count `shouldReturn` 4

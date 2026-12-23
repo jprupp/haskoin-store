@@ -81,8 +81,10 @@ data WebConfig (n :: Net) = WebConfig
     -- Warp closes it (Warp's @setTimeout@): 30 in the program, Warp's own
     -- default, and less in a test of it. A stream of events over a
     -- WebSocket is not held to it (@serveEventsSocket@ of "Haskoin.Store.Web"),
-    -- and neither is a request while its handler works or between the
-    -- pieces of its answer: Warp pauses it then
+    -- and neither is a request over HTTP\/1.1 while its handler works or
+    -- between the pieces of its answer: Warp pauses it then. Over HTTP\/2 it
+    -- does not: a request that has no answer for so long is cut off, so none
+    -- waits so long for its turn (@hugeWait@ of "Haskoin.Store.Web")
     idleTimeout :: !Int,
     -- | log messages here
     logger :: !Logger,

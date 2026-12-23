@@ -260,7 +260,7 @@ requests run at once, and the limit follows what the cores keep up with.
   the line is overloaded, a request that finds no slot free is refused at once. While the cores have room and the
   limit is under its ceiling, the line waits for the limit to grow instead.
 - **Huge lists take turns.** A list of more than 5,000 entries of an address, or of several, is answered in a turn, one
-  a core, in place of a slot. It waits for it up to 30 seconds in a line of its own, so quick lists never wait behind
+  a core, in place of a slot. It waits for it up to 20 seconds in a line of its own, so quick lists never wait behind
   huge ones ([congestion-control.md](congestion-control.md#huge-lists-take-turns)).
 - **A refused request** gets 429, `{"error": "server-busy"}` and `Retry-After: 1`, as nginx's
   `limit_conn_status 429` does: clients and proxies take it to mean "come back later", where some retry a 503 at
@@ -362,7 +362,7 @@ The metrics of admission control ([Overload](#overload)):
 | `web.cap.overloaded` | gauge | 1 while CoDel finds the line overloaded |
 | `web.cap.sojourn` | timing | Milliseconds that an admitted long request waited for its slot, or for its turn |
 | `web.cap.refused_full` | counter | Requests refused because the line was full |
-| `web.cap.refused_waited` | counter | Requests refused after waiting too long: a second for a slot, 30 for a turn |
+| `web.cap.refused_waited` | counter | Requests refused after waiting too long: a second for a slot, 20 for a turn |
 | `web.cap.refused_codel` | counter | Requests refused by CoDel |
 | `web.cap.turns` | gauge | Huge lists that hold a turn, sent as `web.requests_running` |
 | `web.cap.turns_lapsed` | gauge | Huge lists that go on after their turn went to another |

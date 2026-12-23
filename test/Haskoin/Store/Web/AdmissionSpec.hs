@@ -9,10 +9,11 @@ import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurr
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, orElse, readTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (forM, forM_, replicateM)
+import Control.Monad (forM, forM_, replicateM, replicateM_)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
 import Haskoin.Store.Integration.Backoff (pollWithin)
+import Haskoin.Store.Web (admissionSettings)
 import Haskoin.Store.Web.Admission
 import System.Timeout (timeout)
 import Test.Hspec
@@ -405,6 +406,29 @@ spec = describe "the limit on the requests answered at once" $ do
       mapM wait behind `shouldReturn` replicate 2 (Right ())
       settleTurns a 0 0 0
 
+    it "passes a young turn on to one that has waited its longest, if there is a place" $ do
+      (clock, move) <- handClock
+      let s = lists 1 1 10
+      a <- newAdmissionWith clock s {huge = s.huge {keep = 3600000000}}
+      gate <- newEmptyMVar
+      let slow = async (turned a (return . Left) (Right () <$ readMVar gate))
+      first <- slow
+      settleTurns a 1 0 0
+      second <- slow
+      settleTurns a 1 0 1
+      move 29999 >> sweep a
+      settleTurns a 1 0 1
+      move 1 >> sweep a
+      settleTurns a 1 1 0
+      -- the only place is taken
+      third <- slow
+      settleTurns a 1 1 1
+      move 30000 >> sweep a
+      wait third `shouldReturn` Left WaitedTooLong
+      putMVar gate ()
+      mapM wait [first, second] `shouldReturn` replicate 2 (Right ())
+      (.refused) <$> load a `shouldReturn` Refusals {full = 0, waited = 1, shed = 0}
+
     it "gives the turn back when the request fails, and the line forgets one that is stopped" $ do
       (clock, _) <- handClock
       a <- newAdmissionWith clock (lists 1 4 10)
@@ -462,6 +486,32 @@ spec = describe "the limit on the requests answered at once" $ do
       putMVar gate ()
       mapM_ wait [held, next]
       awake `shouldReturn` False
+
+  describe "the settings of a server" $ do
+    it "end every wait before a silent connection is closed" $
+      -- a request waits for a slot, and then for a turn
+      [idle | idle <- [5, 10, 30, 60], let s = admissionSettings 4 64 idle, s.patience + s.huge.longest >= idle * 1000000]
+        `shouldBe` []
+
+    it "refuse no slow reader of a huge list while fewer than the ceiling are answered" $ do
+      (clock, move) <- handClock
+      let s = admissionSettings 4 64 30
+      a <- newAdmissionWith clock s
+      gate <- newEmptyMVar
+      let slow = async (turned a (return . Left) (Right () <$ readMVar gate))
+          -- ten sweeps a second for as long as a request may wait
+          longest = replicateM_ (s.huge.longest `div` 100000) (move 100 >> sweep a)
+      readers <- replicateM 64 slow
+      settleTurns a 4 0 60
+      longest
+      settleTurns a 4 60 0
+      -- one more than the ceiling
+      late <- slow
+      settleTurns a 4 60 1
+      longest
+      wait late `shouldReturn` Left WaitedTooLong
+      putMVar gate ()
+      mapM wait readers `shouldReturn` replicate 64 (Right ())
 
 -- | One slot, and so many turns, places for answers whose turn lapsed, and
 -- requests in line for a turn, who may wait 30 seconds; a turn is kept five
