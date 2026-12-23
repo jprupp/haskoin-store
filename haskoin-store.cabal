@@ -94,6 +94,7 @@ library
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
       Haskoin.Store.Codec
+      Haskoin.Store.Check
       Haskoin.Store.Common
       Haskoin.Store.Cores
       Haskoin.Store.Counter
@@ -434,6 +435,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.RowsSpec
       Haskoin.Store.Bootstrap.TableSpec
       Haskoin.Store.Bootstrap.TokensSpec
+      Haskoin.Store.CheckSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.BlocksSpec

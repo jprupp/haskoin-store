@@ -14,7 +14,7 @@ import Haskoin.Store.Database.Types (BlockMode (..))
 import Haskoin.Store.Database.Version
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Sediment (OpenFailure (..))
+import Sediment (FoldFailure (..), OpenFailure (..))
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -51,7 +51,8 @@ spec = describe "the version of the folder" $ do
           FolderNotOpened "d" (OtherKeep 100 50),
           FolderNotOpened "d" (OtherSchema "why"),
           OtherStoreVersion "d" "four",
-          BrokenMended "why"
+          BrokenMended "why",
+          FoldFailed (FileDamaged "why")
         ]
       $ \e -> folderRefusal e `shouldSatisfy` maybe False (isInfixOf "Nothing was changed")
     it "leaves to a restart what can pass by itself, or is not about the folder's contents"
@@ -60,7 +61,8 @@ spec = describe "the version of the folder" $ do
           FolderNotOpened "d" (LockFailed "l" "why"),
           FolderNotOpened "d" (BadSchema "why"),
           FolderNotOpened "d" (BadFiles "why"),
-          BrokenBlocks "why"
+          BrokenBlocks "why",
+          FoldFailed (FoldFailure "why")
         ]
       $ \e -> folderRefusal e `shouldBe` Nothing
     it "calls a folder of unknown files a database to refuse or replace" $ do
