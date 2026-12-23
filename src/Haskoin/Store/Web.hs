@@ -173,7 +173,7 @@ import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Set (Set)
@@ -461,7 +461,7 @@ admissionSettings cores most idle =
     atOnce = max 1 (min most (hugeTurnsPerCore * cores))
 
 -- | The seconds that a request may take before the log warns of it, five
--- ('logIt').
+-- ("Haskoin.Store.Web.Finish").
 slowRequest :: Word32
 slowRequest = 5
 
@@ -544,10 +544,9 @@ withWebApplication config serve = do
       aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
-          -- a report of the store's own state: no pinned state
-          Light -> do
-            handled <- newIORef False
-            next (Ctx st Nothing (return ()) handled False req)
+          -- a report of the store's own state: no pinned state, and
+          -- nothing that would have it answered again
+          Light -> next (Ctx st Nothing (return ()) False req)
           Short -> scopedW False
           Long -> orTurned admission $ \turn ->
             within (if turn then turned admission else admitted admission) (scopedW turn)
@@ -620,7 +619,7 @@ withWebApplication config serve = do
               Just Nothing -> behindW
               Just (Just tip) -> do
                 handled <- newIORef False
-                let inFleet p confirm = next (Ctx st (Just p) confirm handled turn req)
+                let inFleet p confirm = next (Ctx st (Just p) (confirm >> writeIORef handled True) turn req)
                     -- a read found the state moved: the request is answered
                     -- again, unless it has begun its answer ('afterMove')
                     moved :: (Exception e) => e -> IO ResponseReceived -> IO ResponseReceived -> IO ResponseReceived
@@ -1229,7 +1228,7 @@ data AfterMove
   deriving stock (Eq, Show)
 
 -- | What a request does after a move ('AfterMove'), from whether its
--- answer has begun (the flag @handled@ of @Ctx@, set when the handler
+-- answer has begun (@answered@ of @Ctx@ notes it, when the handler
 -- has its answer, or the first piece of an answer in pieces) and how many
 -- more times it may be answered. Both moves go through it, so that no
 -- move can have a request answered twice on one connection.
@@ -1271,16 +1270,17 @@ protectAsked req = ("protect", Just "true") `elem` queryString req
 -- the server, the state that it answers from (for a route that is not
 -- light), with the t'Once' through which a write does its effect, made
 -- once for the request and kept when it is answered again, what to run
--- once it has answered to confirm that the tip did not move under it, the
--- flag that says that it has answered, whether it may answer a huge list,
--- and the request, which the log of an error names.
+-- once it has answered, whether it may answer a huge list, and the request,
+-- which the log of an error names.
 data Ctx (n :: Net) = Ctx
   { state :: WebState n,
     -- | the state that the request answers from; 'Nothing' for a report of
     -- the store's own state (a route that is light), which reads none
     pinned :: Maybe (Pinned n),
-    confirm :: IO (),
-    handled :: IORef Bool,
+    -- | what to run once the handler has its answer, before it is sent:
+    -- confirm that the tip did not move under it, and note that it has one
+    -- ('afterMove'). Nothing for a route that is light
+    answered :: IO (),
     -- | whether the request has a turn, and may answer a huge list
     -- ('unlessHuge')
     turn :: Bool,
@@ -1343,16 +1343,14 @@ unlessHuge most turn = \case
 guardW :: Ctx n -> IO a -> IO a
 guardW ctx act =
   tryAny act >>= \case
-    Right x -> answered >> return x
+    Right x -> ctx.answered >> return x
     Left e
       | answeredAgain e -> throwIO e
-      | isJust (caughtError e) -> answered >> throwIO e
+      | isJust (caughtError e) -> ctx.answered >> throwIO e
       | otherwise -> do
           logError ctx.state.logger $ fmtReq ctx.request <> ": " <> T.pack (show e)
-          answered
+          ctx.answered
           throwIO ServerError
-  where
-    answered = ctx.confirm >> writeIORef ctx.handled True
 
 -- | 'guardW' for an answer in pieces, whose first piece is read before the
 -- status is sent: the request has answered once that piece is read.
