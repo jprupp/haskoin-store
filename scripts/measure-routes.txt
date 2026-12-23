@@ -1,0 +1,22 @@
+# Routes of scripts/bench-web.sh, with inputs to sample. See measure.py.
+/health
+/block/best?notx=true
+/block/latest?notx=true
+/block/height/{height}
+/block/{hash}
+/block/{hash}/raw
+/transactions/block/{hash}
+/transactions/block/{hash}/raw
+/transaction/{txid}
+/transaction/{txid}/raw
+/address/{address}/balance
+/address/{address}/transactions?limit=100
+/address/{address}/transactions/full?limit=100
+/address/{address}/transactions/full?limit=5000
+/address/{address}/unspent?limit=100
+/blockchain/rawaddr/{address}?limit=50
+/blockchain/unspent?active={address}&limit=250
+/xpub/{xpub}
+/xpub/{xpub}/transactions?limit=100
+/xpub/{xpub}/transactions/full?limit=50
+/xpub/{xpub}/unspent?limit=100
