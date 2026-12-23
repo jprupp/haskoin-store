@@ -891,7 +891,7 @@ getChainSpender c p =
 -- spends it: the number of its transaction and its output number, which
 -- is its slot in @spenders@. What the step of a block needs of each output
 -- that it spends ("Haskoin.Store.Database.Step"). Of two transactions with
--- one id, the later one ('txNumberOf').
+-- one id, the later one (@txNumberOf@).
 outputSource :: Chain n -> OutPoint -> IO (Maybe (Word64, Word64))
 outputSource c p =
   txNumberOf c p.hash >>= \case

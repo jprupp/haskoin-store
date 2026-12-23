@@ -147,7 +147,7 @@ withChain r f = case r.db of
   Live folder -> withHeld folder r.net r.spanBits r.metrics (f . (.chain))
 
 -- | The chain of a reader of one view, for a stream that reads it for as
--- long as it runs. A 'Live' reader throws 'LiveStream', naming what asked.
+-- long as it runs. A 'Live' reader throws t'LiveStream', naming what asked.
 fixedChain :: String -> DatabaseReader n -> Chain n
 fixedChain what r = case r.db of
   Fixed held -> held.chain

@@ -25,7 +25,7 @@
 --    records in the node's files, a t'BlockFileVal', and its first slot in
 --    the file of the slots ("Haskoin.Store.Database.Rocks.TxSlots"), where the
 --    import of the block wrote where each of its transactions starts in
---    them ('blockTxPlaces'): one read of the record of the transaction
+--    them ('Haskoin.Store.Database.Places.blockTxPlaces'): one read of the record of the transaction
 --    and of the next one, where it ends.
 -- 3. The bytes of the transaction are one read of their own size in the
 --    block file, and the coins that it spends one more in the undo file.

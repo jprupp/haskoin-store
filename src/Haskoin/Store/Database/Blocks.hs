@@ -9,11 +9,11 @@
 -- Portability : POSIX
 --
 -- The records of the blocks of the main chain in memory
--- (t'Haskoin.Store.Database.Records.BlockRecord'), one a height, with the
+-- (the type t'Haskoin.Store.Database.Records.BlockRecord'), one a height, with the
 -- height of each hash. Most reads of a transaction or of a page of a
 -- history need its block, and find it here without a read of the folder.
 --
--- A value of 'Blocks' never changes. Each view of the store holds the
+-- A value of t'Blocks' never changes. Each view of the store holds the
 -- blocks of its own step, and those of the next step share all but their
 -- last chunk with them.
 --
@@ -188,7 +188,7 @@ heightOfNumber b n
           let mid = (lo + hi + 1) `div` 2
            in if firstIn b mid <= n then go mid hi else go lo (mid - 1)
 
--- | The bytes of the record at a height below 'size'.
+-- | The bytes of the record at a height below 'Haskoin.Store.Database.Blocks.size'.
 recordIn :: Blocks -> Int -> ByteString
 recordIn b h =
   let (chunk, row) = h `divMod` chunkRows

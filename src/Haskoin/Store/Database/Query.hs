@@ -9,9 +9,10 @@
 -- The queries of the store's folder, over a reader
 -- ("Haskoin.Store.Database.Reader"): each is the read of
 -- "Haskoin.Store.Database.Chain" of the same name, on the view of the
--- reader, or on the newest view of the folder for one call of a 'Live'
--- reader. The streams need a reader of one view ('withFixed'), and refuse
--- a 'Live' one ('LiveStream').
+-- reader, or on the newest view of the folder for one call of a 'Haskoin.Store.Database.Reader.Live'
+-- reader. The streams need a reader of one view ('Haskoin.Store.Database.Reader.withFixed'), and refuse
+-- a 'Haskoin.Store.Database.Reader.Live' one, which throws
+-- t'Haskoin.Store.Database.Reader.LiveStream'.
 module Haskoin.Store.Database.Query
   ( -- * Blocks
     getBestBlock,

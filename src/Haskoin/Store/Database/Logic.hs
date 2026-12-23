@@ -25,7 +25,7 @@
 -- A block is taken back by dropping the steps above its parent
 -- ('takeBack'): nothing is read of the node's files. The block is kept, with
 -- the ids of its transactions, as one taken back of the views from then on
--- (t'LeftBlock').
+-- (the type t'LeftBlock').
 module Haskoin.Store.Database.Logic
   ( importBlock,
     importBlockAt,
@@ -201,9 +201,9 @@ data TakenBack = TakenBack
   }
 
 -- | Take the best block back: drop its step, and keep it, with the ids of
--- its transactions, as a block taken back ('LeftBlock'). 'BlockNotBest'
+-- its transactions, as a block taken back, a t'LeftBlock'. 'BlockNotBest'
 -- for a block that is not the best block, 'BestBlockNotFound' for an empty
--- folder or the genesis block. The 'S.RollbackFailure' of the folder, for
+-- folder or the genesis block. The t'Sediment.RollbackFailure' of the folder, for
 -- a block below the steps it keeps, is thrown as it is: the caller
 -- rebuilds.
 takeBack :: DatabaseReader n -> BlockHash -> IO (Either ImportException TakenBack)

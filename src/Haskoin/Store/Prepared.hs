@@ -103,7 +103,7 @@ data PreparedBlock (n :: Net) = PreparedBlock
   { -- | its transactions, in its order
     txs :: ![PreparedTx n],
     -- | the same, each after those that it spends, with its position in
-    -- the block ('sortTxs')
+    -- the block ('Haskoin.Store.Common.sortTxs')
     ordered :: ![(Word32, PreparedTx n)],
     -- | bytes of the block
     size :: !Int,

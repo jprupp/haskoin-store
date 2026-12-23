@@ -15,9 +15,9 @@
 --
 -- The record of each block of the main chain holds the places of its
 -- block record and of its undo record in the node's files
--- (t'Haskoin.Store.Database.Records.BlockRecord'). When the node wrote a
+-- (the type t'Haskoin.Store.Database.Records.BlockRecord'). When the node wrote a
 -- block somewhere else after a crash (@docs\/shared-files.md@), the store
--- finds it there ('DatabaseReader' @relocate@) and keeps the new places in
+-- finds it there, with @relocate@ of t'DatabaseReader', and keeps the new places in
 -- memory only ('movePlaces'): the folder's own record stays as it was. A
 -- block taken back has no places: nothing reads it.
 --

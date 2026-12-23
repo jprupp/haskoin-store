@@ -13,7 +13,7 @@
 -- chain holds the places of its block record and of its undo record in
 -- the node's files, and the record of each transaction in @txs@ where its
 -- bytes start in the one and its coins in the other
--- (t'Haskoin.Store.Database.Records.TxRecord'). A transaction ends where
+-- (the type t'Haskoin.Store.Database.Records.TxRecord'). A transaction ends where
 -- the next one of its block starts, or at the end of the record. So one
 -- transaction is one read of two records of @txs@ and two of the files.
 --
