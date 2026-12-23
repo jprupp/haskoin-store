@@ -14,20 +14,22 @@
 -- = What it builds
 --
 -- The database that the import of every block from the genesis block
--- would leave, key for key ("Haskoin.Store.Database.Rocks.Logic"), up to the node's best
--- block when the bootstrap starts. The store then imports the blocks that
--- the node found meanwhile, as it imports every new block. A property test
+-- would leave, key for key ("Haskoin.Store.Database.Rocks.Logic"), up to
+-- the block that it is given as its end. The store then imports the blocks
+-- above it, as it imports every new block. A property test
 -- compares the two databases (@Haskoin.Store.Bootstrap.EqualSpec@ of the
 -- tests).
 --
 -- What the bootstrap writes is what an import writes, the places of each
--- block in the node's files too: the follower takes back a bootstrapped
--- block as it takes back one that it imported, from those files, however
--- deep ("Haskoin.Store.Follow"). So the bootstrap needs no margin below
--- the node's best block. Its check of the coins asks the node for the
--- block by its hash, which the node answers for a block that it has left
--- too ('Haskoin.Store.Bootstrap.Node.nodeCoinsOf'): a reorganisation
--- while the bootstrap runs does not stop it.
+-- block in the node's files too. But all of it is in the files of the
+-- database, and the follower takes back only blocks whose steps are in
+-- memory, 100 at most ("Haskoin.Store.Database.Folder"). So a bootstrapped
+-- block is never taken back, and "Haskoin.Store.Prepare" ends the bootstrap
+-- 100 blocks below the node's best block: the import of those makes the
+-- steps. The check of the coins asks the node for the block by its hash,
+-- which the node answers for a block that it has left too
+-- ('Haskoin.Store.Bootstrap.Node.nodeCoinsOf'): a reorganisation while the
+-- bootstrap runs does not stop it.
 --
 -- = How
 --

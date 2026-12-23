@@ -51,6 +51,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   to build the store, and the libraries `rocksdb-haskell-jprupp` and
   `rocksdb-query` are no longer dependencies. Raise `LimitNOFILE` only for the
   node's block and undo files, as before.
+- **A block taken back is known for 100 blocks, and until a restart.** The
+  store keeps the blocks that a reorganisation took back in memory only.
+  After a restart, or once the chain is 100 blocks above such a block,
+  `/block/height/N` lists only the block of the main chain; `/block/HASH`,
+  its raw form and its transaction ids answer 404, where they answered with
+  `mainchain: false`; and lists of blocks by hash lack it. A client that
+  needs abandoned blocks for longer must keep them itself.
+- **A restart after a reorganisation may fill the fleet's mempool again.** A
+  store that restarts does not know a block that the chain has left. If the
+  fleet's mempool is still at such a block, the store empties it and fills it
+  again from its node.
 - **`/dbstats` reports the files of sediment.** The route stays. It now
   answers the size of the files on disk, the generation of the folder and the
   steps held in memory; the fields about column families, memtables,
