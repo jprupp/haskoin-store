@@ -198,7 +198,10 @@ settledStep folder = S.settled folder.sediment
 -- | One view of the folder and the reads over it.
 data Held n = Held
   { view :: !View,
-    chain :: !(Chain n)
+    chain :: !(Chain n),
+    -- | the folder of the view, for the places of moved blocks
+    -- ('movedPlaces')
+    folder :: !Folder
   }
 
 -- | The read functions of a view, by the name of a table. A table that
@@ -247,7 +250,7 @@ takeHeld folder net spanBits metrics = mask_ $ do
     modifyMVar folder.latest (\before -> readBlocks cv before >>= either (throwIO . BrokenBlocks) (\b -> return (b, b)))
       `onException` S.release v
   left <- readTVarIO folder.left
-  return Held {view = v, chain = chainWith net folder.keyed spanBits metrics left cv blocks}
+  return Held {view = v, chain = chainWith net folder.keyed spanBits metrics left cv blocks, folder}
 
 -- | Let a view go. A second release does nothing.
 releaseHeld :: Held n -> IO ()

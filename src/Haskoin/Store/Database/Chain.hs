@@ -34,6 +34,8 @@ module Haskoin.Store.Database.Chain
 
     -- * Blocks
     count,
+    recordAt,
+    txRecordsAt,
     getBestBlock,
     getBlocksAtHeight,
     getBlockHead,
@@ -839,6 +841,13 @@ checkSlots c = return $ case Blocks.newest c.blocks of
           [] -> Right ()
           (name, held) : _ ->
             Left ("The array " <> show name <> " holds " <> show held <> " records, and the best block names transactions up to " <> show needed)
+
+-- | The records in @txs@ of some transactions in a row, from a number:
+-- where each is in its block and its undo record.
+txRecordsAt :: Chain n -> Word64 -> Int -> IO [TxRecord]
+txRecordsAt c n k = do
+  bytes <- c.view.element txsName n k
+  orFail "txs" (mapM decodeTxRecord (records txRecordSize bytes))
 
 -- | The output number of the first output of the transaction of a
 -- number, in its block, and how many outputs it has: from its record in

@@ -60,9 +60,11 @@ import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Database.BlockIndex qualified as NI
+import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (Held (..), storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder (Held (..), queuedTag, storeOptions, withFolder, withHeld)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.Reader qualified as NR
 import Haskoin.Store.Database.Records
@@ -88,6 +90,7 @@ import Haskoin.Store.Database.Records
     txidKey,
   )
 import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.BlockIndex qualified as RI
 import Haskoin.Store.Database.Rocks.Bodies (chainTxData)
 import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Rocks.Reader
@@ -105,9 +108,11 @@ import Haskoin.Store.Database.Rocks.Reader
 import Haskoin.Store.Database.Schema
   ( Name,
     addressesName,
+    blockModeTag,
     blocksName,
     coinsName,
     idsName,
+    leftForGoodTag,
     spendersName,
     tokensName,
     txidsName,
@@ -262,6 +267,10 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
     withFolder (dir </> "folder") (net.name == bchRegTest.name) storeOptions $ \folder -> do
       r0 <- NR.readerOf net 20 3 Nothing folder
       let r = r0 {NR.blockFiles = db.blockFiles}
+          mode = SharedFilesMode "/node/blocks" "/node/blocks/index"
+      -- tags queued before the first step, which carries them
+      NI.settleBlockMode (const (return ())) r mode
+      NI.setLeftForGood r 3
       L.initBest r >>= either (fail . show) return
       L.initBest r >>= either (fail . show) return
       blocks <- forM [1 .. fromIntegral (length txss)] $ \height -> do
@@ -293,7 +302,32 @@ folderReads net txss = withViewOf net txss $ \db _ made ->
                 same "blocks at its height after its import again" [hash] atHeight'
               ]
       matched <- withHeld folder net 3 Nothing $ \held -> compareReads db held.chain made
-      return (taken .&&. matched)
+      -- the bodies, one by one and by blocks, and the raw blocks
+      bodiesRocks <- chainTxData db made.refs
+      bodies <- NB.chainTxData r made.refs
+      byBlocks <- forM blocks $ \(b, _, _) -> do
+        let hash = headerHash b.header
+        bd <- Q.getBlock db hash >>= maybe (fail "no block") return
+        (,) <$> chainTxData db [(h, BlockRef bd.height i) | (i, h) <- zip [0 ..] bd.txs] <*> NB.blockTxDataOrKeys r bd
+      raws <- forM blocks $ \(b, _, _) -> do
+        let hash = headerHash b.header
+        (,) <$> RI.getRawBlock db hash <*> NI.getRawBlock r hash
+      leftForGood <- NI.getLeftForGood r
+      queued <- (,) <$> queuedTag folder blockModeTag <*> queuedTag folder leftForGoodTag
+      NI.settleBlockMode (const (return ())) r mode
+      changed <- try (NI.settleBlockMode (const (return ())) r (SharedFilesMode "/other" "/other/index"))
+      return $
+        conjoin
+          [ taken,
+            matched,
+            same "files left for good, from the tag" (Just 3) leftForGood,
+            same "tags still queued" (Nothing, Nothing) queued,
+            same "another mode" True (either (\NI.ModeChanged {} -> True) (const False) changed),
+            same "bodies of the transactions" bodiesRocks bodies,
+            same "bodies of the blocks" (map fst byBlocks) (map snd byBlocks),
+            same "raw blocks" (map fst raws) (map snd raws),
+            same "raw blocks found" True (all (\(a, _) -> a /= Nothing) raws)
+          ]
 
 -- | A block taken back beside the block of the main chain at its height:
 -- it is found by its hash and after the other at its height, with all its

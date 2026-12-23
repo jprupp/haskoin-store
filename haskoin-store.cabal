@@ -95,8 +95,10 @@ library
       Haskoin.Store.Common
       Haskoin.Store.Cores
       Haskoin.Store.Counter
+      Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.BlockPages
       Haskoin.Store.Database.Blocks
+      Haskoin.Store.Database.Bodies
       Haskoin.Store.Database.Chain
       Haskoin.Store.Database.Derived
       Haskoin.Store.Database.Folder
