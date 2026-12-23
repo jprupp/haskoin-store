@@ -266,16 +266,17 @@ how much each moved, all without reading a transaction. So the history keeps num
   decodes only the front of the row (`newestEntries`).
 - **The blocks in memory** are rows of 81 bytes, one a block, in chunks of 1,024 (`Haskoin.Store.Database.Blocks`):
   the part of each record of `blocks` that the reads of transactions and histories need, which is its hash and time,
-  its numbers and counts, and its two places. A table of heights finds a block by its hash, with 6 bytes a block. Each
-  view has the rows of its own step, and shares all but the newest chunk with the view before it. The full chunks are
-  outside the heap of GHC, which would keep free room in proportion to them. The rest of a record (the header, the
-  work, the sizes, the amounts) is read from the folder in the same view when a block is asked for, so it belongs to
-  the same step as the row.
-- **The block of a number** is found in those rows, which hold the number of the first transaction of each
-  block: a search in memory (`heightOfNumber`). A place in the chain, with a height and a position, is worked out
-  from the number the same way. A page of a history does not search for each number: it steps down from the block of
-  the number before (`placesOf`). It keeps the places and the ids in arrays (`RefPage`), and the JSON of an answer of
-  many pages is written from them.
+  its numbers and counts, and its two places. A table of heights finds a block by its hash, with 6 bytes a block, and
+  another by a transaction number, with 4 bytes a block at most. Each view has the rows of its own step, and shares all
+  but the newest chunk with the view before it. The full chunks are outside the heap of GHC, which would keep free room
+  in proportion to them. The rest of a record (the header, the work, the sizes, the amounts) is read from the folder in
+  the same view when a block is asked for, so it belongs to the same step as the row.
+- **The block of a number** is found in those rows, which hold the number of the first transaction of each block
+  (`blockOfNumber`). The second table has the height of the block at every number that is a multiple of a power of two,
+  so a search looks only at the blocks between two of its heights, one or two where blocks are full. A place in the
+  chain, with a height and a position, is worked out from the number the same way. A page of a history searches only for
+  a number that is not in the block of the number before it (`placesOf`). It keeps the places and the ids in arrays
+  (`RefPage`), and the JSON of an answer of many pages is written from them.
 - **A number names a transaction only together with a block.** A block taken back frees its numbers, and the block that
   replaces it uses them again. So every reader has the block: its view, or the block hash of a tree in Redis.
 

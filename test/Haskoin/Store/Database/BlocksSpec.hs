@@ -42,21 +42,36 @@ spec = describe "The blocks in memory" $ do
     map (Blocks.heightOf blocks . hashOf) [6000 .. 6999] `shouldSatisfy` all (== Nothing)
   it "find the block of a tx number among blocks of any number of transactions, in any chunk" $
     property . withMaxSuccess 10 . forAll (counts 2500) $ \ks ->
-      findsNumbers (moreOf ks Blocks.noBlocks) ks
+      forM_ [id, Blocks.indexed] $ \tables ->
+        findsNumbers (tables (moreOf ks Blocks.noBlocks)) ks
+  it "find it by their marks when many blocks have one transaction and the rest thousands, and in blocks added since" $ do
+    let small = replicate 1500 1
+        large = take 1000 (cycle [4095, 4096, 4097, 1, 2048])
+        since = replicate 200 1 <> [9000, 1]
+    forM_ [small, large, small <> large, large <> small, [1], [7]] $ \ks -> do
+      let blocks = Blocks.indexed (moreOf ks Blocks.noBlocks)
+      findsNumbers blocks ks
+      findsNumbers (moreOf since blocks) (ks <> since)
+      findsNumbers (Blocks.indexed (moreOf (since <> since) blocks)) (ks <> since <> since)
   it "find it after blocks were forgotten on each side of the start of a chunk, and others taken there" $
     property . withMaxSuccess 5 $
       forAll ((,) <$> counts 2500 <*> counts 1100) $ \(ks, others) ->
-        forM_ [near + chunk | chunk <- [Blocks.chunkRows, 2 * Blocks.chunkRows], near <- [-1, 0, 1]] $ \kept -> do
-          let left = Blocks.truncate kept (moreOf ks Blocks.noBlocks)
-          findsNumbers left (take kept ks)
-          -- the numbers of the blocks forgotten are of no block
-          map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
-          findsNumbers (moreOf others left) (take kept ks <> others)
+        -- the marks are of the first blocks, of none, or of the first 2,000
+        -- and not of the rest
+        forM_ [Blocks.indexed (moreOf ks Blocks.noBlocks), moreOf ks Blocks.noBlocks, moreOf (drop 2000 ks) (Blocks.indexed (moreOf (take 2000 ks) Blocks.noBlocks))] $ \blocks ->
+          forM_ (1 : 2 : [near + chunk | chunk <- [Blocks.chunkRows, 2 * Blocks.chunkRows], near <- [-1, 0, 1]]) $ \kept -> do
+            let left = Blocks.truncate kept blocks
+                taken = moreOf others left
+            findsNumbers left (take kept ks)
+            -- the numbers of the blocks forgotten are of no block
+            map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
+            findsNumbers taken (take kept ks <> others)
+            findsNumbers (Blocks.indexed taken) (take kept ks <> others)
   it "give the places of numbers in any order, close together and far apart" $
     property . withMaxSuccess 10 . forAll (counts 700) $ \ks ->
       -- one number in so many, from all of them to a few in the whole chain
       forAll (choose (1, 20000)) $ \apart -> do
-        let blocks = moreOf ks Blocks.noBlocks
+        let blocks = Blocks.indexed (moreOf ks Blocks.noBlocks)
             end = last (firsts ks)
             newestFirst = [end - 1 - k | k <- [0, apart .. end - 1]]
         shuffled <- generate (shuffle (take 1000 newestFirst))
@@ -84,6 +99,7 @@ spec = describe "The blocks in memory" $ do
         map (Blocks.rowAt blocks) [0 .. 299] `shouldBe` map (Just . wanted) records
         Blocks.newest blocks `shouldBe` Just (wanted (last records))
         Blocks.rowAt blocks 300 `shouldBe` Nothing
+        map (Blocks.timeAt blocks) [0 .. 300] `shouldBe` map (Just . (.header.timestamp)) records <> [Nothing]
   it "refuse bytes that are not whole records, and a record that does not decode" $ do
     let refusal bytes = either Just (const Nothing) (Blocks.append bytes (added [0, 1]))
         broken = BS.take 220 (record 3 3) <> "\x02\0\0\0"
@@ -99,7 +115,7 @@ spec = describe "The blocks in memory" $ do
     blocks <- evaluate (Blocks.indexed (added [0 .. fromIntegral rows - 1]))
     held <- live
     Blocks.size blocks `shouldBe` rows
-    -- the table of the hashes and little else: the rows are 1.6 MiB
+    -- the two tables and little else: the rows are 1.6 MiB
     toInteger held - toInteger empty `shouldSatisfy` (< 512 * 1024)
   it "of an empty folder give nothing" $ do
     Blocks.size Blocks.noBlocks `shouldBe` 0
