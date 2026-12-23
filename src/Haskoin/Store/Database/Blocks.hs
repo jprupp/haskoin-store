@@ -324,19 +324,19 @@ newest b
 
 -- | The height of a block of the main chain, by its hash.
 heightOf :: Blocks -> BlockHash -> Maybe BlockHeight
-heightOf b hash = fromIntegral <$> newer (b.rows - 1)
+heightOf b hash = newer (b.rows - 1)
   where
     -- the block asked for is most often the newest
     newer height
       | height < b.covered = inTable (slotOf slots prefix)
-      | isIt height = Just height
+      | isIt height = Just $! fromIntegral height
       | otherwise = newer (height - 1)
     prefix = prefixOf hash
     slots = VU.length b.table
     isIt height = prefixIn b height == prefix && hashIn b height == hash
     inTable slot
       | held == free = Nothing
-      | height < b.covered && isIt height = Just height
+      | height < b.covered && isIt height = Just $! fromIntegral height
       | otherwise = inTable (after slots slot)
       where
         held = b.table VU.! slot

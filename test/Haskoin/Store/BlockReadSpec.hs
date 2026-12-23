@@ -80,7 +80,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (pageSpans, pieced)
-import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce)
+import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce, requestHeight)
 import Haskoin.Store.Web.State (bestAnswer, keptBest, newBestBlock, rawBlock)
 import System.FilePath ((</>))
 import System.Mem.StableName (makeStableName)
@@ -170,6 +170,12 @@ spec = sequential $ aroundAll withWorld $ do
               found <- (,) <$> blockAtOrAfter noted time <*> blockAtOrBefore noted time
               (found,) <$> atomicModifyIORef' read' ([],)
         forM_ w.blocks $ \b -> searched b `shouldReturn` ((Just b, Just b), replicate 2 (headerHash b.header))
+  it "gives the height of a request, and the time at a height, without a read of a block" $ \w ->
+    withSnapshotReader w.db $ \fixed ->
+      forM_ [pooledRead fixed w.pool, chainRead w.db] $ \q ->
+        forM_ w.blocks $ \b -> do
+          (requestHeight =<< pinnedAt b (shut q)) `shouldReturn` b.height
+          (shut q).getBlockTime b.height `shouldReturn` b.header.timestamp
   describe "the best block of the requests" $ do
     it "is read once while the tip is the same" $ \w ->
       withSnapshotReader w.db $ \fixed -> do

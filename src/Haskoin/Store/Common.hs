@@ -63,7 +63,6 @@ module Haskoin.Store.Common
     blockAtOrBefore,
     blockAtOrAfterMTP,
     coinbaseOnly,
-    mainBlockTime,
     nextSubsidy,
     xPubSummary,
     xPubTooLarge,
@@ -279,6 +278,12 @@ data StoreRead (n :: Net) = StoreRead
     getBestBlock :: IO (Maybe BlockHash),
     -- | hashes of all blocks imported at a height, side chains included
     getBlocksAtHeight :: BlockHeight -> IO [BlockHash],
+    -- | the time in the header of the block of the main chain at a height:
+    -- no block is read for it. A height above the best block is an error
+    getBlockTime :: BlockHeight -> IO Word32,
+    -- | the height of a block imported in the past, whether still in the
+    -- main chain or not: no block is read for it
+    getBlockHeight :: BlockHash -> IO (Maybe BlockHeight),
     -- | data of a block imported in the past, whether still in the main
     -- chain or not; check 'Haskoin.Store.Data.main' to know. It has the
     -- ids of all its transactions: an answer that lists them reads them a
@@ -813,25 +818,6 @@ coinbaseOnly True r = r {getBlock = \h -> r.getBlockHead h >>= mapM short}
   where
     short b = withTxIds b . concat <$> sequence (take 1 (r.getBlockTxIds 1 b))
 
--- | The time of the block of the main chain at a height, given how to read
--- the blocks at a height and the head of one: those of a t'StoreRead', or of an
--- import ("Haskoin.Store.Database.Logic"). It is what
--- 'Haskoin.Network.Ticks.fasterBlocksHeight' reads to find where a chain
--- of Bitcoin Cash switched to one-minute blocks, for the subsidy of a
--- block. A height without a block of the main chain, at or below the
--- best block, means a corrupt database: this throws, rather than give a
--- time that would move the switch.
-mainBlockTime ::
-  (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe BlockHead)) ->
-  BlockHeight ->
-  IO Word32
-mainBlockTime blocksAt headOf height = do
-  found <- mapM headOf =<< blocksAt height
-  case [b | Just b <- found, b.main] of
-    b : _ -> return b.header.timestamp
-    [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
-
 -- | The subsidy of the block after the one at a height of the main chain of
 -- a reader, in satoshi: that of the block that its miner may make next, a
 -- tenth of that of a block of ten minutes once the chain up to that height
@@ -840,7 +826,7 @@ mainBlockTime blocksAt headOf height = do
 -- height says it ('fasterBlocksHeight').
 nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockHeight -> IO Word64
 nextSubsidy net r height = do
-  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlockHead) height
+  switched <- fasterBlocksHeight net r.getBlockTime height
   return (blockSubsidy net switched (height + 1))
 
 -- | Events that the store can generate.

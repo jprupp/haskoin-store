@@ -1,6 +1,6 @@
 {-# LANGUAGE RecordWildCards #-}
 
-module Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, spec) where
+module Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, timed, spec) where
 
 import Control.Exception (evaluate)
 import Control.Monad (forM_)
@@ -191,6 +191,15 @@ moreOf ks blocks = either error id (Blocks.append (BS.concat (zipWith3 of' [size
     size = fromIntegral (Blocks.size blocks)
     next = maybe 0 (\b -> b.first + fromIntegral b.count) (Blocks.newest blocks)
     of' height k first = recordWith k first height
+
+-- | Blocks with these times in their headers.
+timed :: [Word32] -> Blocks.Blocks
+timed times = either error id (append =<< sequence (zipWith at [0 ..] times))
+  where
+    append records = Blocks.append (BS.concat records) Blocks.noBlocks
+    at height timestamp = do
+      BlockRecord {header, ..} <- decodeBlockRecord (record height height)
+      return (encodeBlockRecord BlockRecord {header = header {timestamp}, ..})
 
 -- | Three transactions a block.
 firstOf :: Word32 -> Word64

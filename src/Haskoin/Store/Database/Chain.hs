@@ -32,6 +32,8 @@ module Haskoin.Store.Database.Chain
     count,
     getBestBlock,
     getBlocksAtHeight,
+    getBlockTime,
+    getBlockHeight,
     recordAt,
     getBlockHead,
     getBlock,
@@ -429,6 +431,23 @@ getBlocksAtHeight c h = do
   let found = maybeToList (Blocks.hashAt c.blocks h) <> [l.hash | l <- c.left, l.head.height == h]
   unless (null found) $ count c $ \s -> incrementCounter s.dataBlockCount (length found)
   return found
+
+-- | The time in the header of the block of the main chain at a height, from
+-- memory. It is what 'Haskoin.Network.fasterBlocksHeight' asks for to find
+-- where a chain of Bitcoin Cash switched to one-minute blocks, for the subsidy
+-- of a block. A height above the best block is an error, rather than a time
+-- that would move the switch.
+getBlockTime :: Chain n -> BlockHeight -> IO Word32
+getBlockTime c height = maybe (throwIO (userError missing)) return (Blocks.timeAt c.blocks height)
+  where
+    missing = "The database has no block of the main chain at height " <> show height
+
+-- | The height of a block, of the main chain or taken back, from memory.
+getBlockHeight :: Chain n -> BlockHash -> IO (Maybe BlockHeight)
+getBlockHeight c h =
+  return $! case Blocks.heightOf c.blocks h of
+    Nothing -> (.head.height) <$> leftBlock c h
+    found -> found
 
 -- | The head of a block, without the ids of its transactions: of the main
 -- chain, which takes a read of its record ('recordAt'), or one taken back.
