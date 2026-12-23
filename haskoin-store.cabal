@@ -93,8 +93,8 @@ library
       Haskoin.Store.Bootstrap.Table
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
-      Haskoin.Store.Codec
       Haskoin.Store.Check
+      Haskoin.Store.Codec
       Haskoin.Store.Common
       Haskoin.Store.Cores
       Haskoin.Store.Counter
