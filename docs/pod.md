@@ -112,8 +112,19 @@ WantedBy=
 
 Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
 checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3; a new major series changes the files: run the install
-script again. `podman auto-update --dry-run` shows what it would do.
+it. `3` follows the newest release of the series 3, and never a release of another series: for that, run the installer
+of a release whose files name the new series. `podman auto-update --dry-run` shows what it would do.
+
+To stay on one version, pin its image: write the drop-in below for each of the three containers (`-node`, `-valkey`
+and `-store`), run `daemon-reload` and restart the pod. A pinned pod is not updated until you delete the drop-ins.
+
+```ini
+# ~/.config/containers/systemd/haskoin-btc-store.container.d/version.conf
+[Container]
+Image=ghcr.io/jprupp/haskoin-store:3.0.0
+```
+
+The same goes back to an older version, if its database has the same layout: a store refuses a newer database.
 
 A new image is not rolled back if it fails: watch `/health` after an update. The store of the pod is given
 `REPLACE_OLD_DATABASE=true`: a new image whose database layout is newer deletes the older database and builds it

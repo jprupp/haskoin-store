@@ -183,17 +183,18 @@ in its tag `store-version` (`storedVersion`), and decides (`versionStep`, pure):
 
 | The database | Without `--replace-old-database` | With it |
 | --- | --- | --- |
-| none, no version yet, or this version | kept | kept |
+| none (no folder, or an empty one), no version yet, or this version | kept | kept |
 | an older version | refused | replaced |
+| no manifest, but files: a RocksDB database, or files that the store does not know | refused | replaced |
 | a newer version | refused | refused |
 
 A refused database is left as it was, and the store stops with what to do: remove it, point the store at a new
 data directory, or, for an older one, start with the setting. A database that a newer release wrote is never
-deleted. Once a release has a conversion, it is chosen in the same place, before the replacement: convert if a
-migration exists, else replace if the setting is on, else refuse.
+deleted.
 
 **Reading the version.** The version is a tag in the manifest, a text file, so the store reads it without opening
-the database, and writes nothing. A folder with no manifest has no database, and the store builds one.
+the database, and writes nothing. A folder that is absent or empty has no database, and the store builds one. A folder
+with files and no manifest counts as an older version: a file named `CURRENT` says that it is a RocksDB database.
 
 **The replacement** runs in `settleVersion` of `Haskoin.Store.Prepare`, after the marker of a bootstrap cut
 short has been handled:
