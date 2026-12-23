@@ -1,3 +1,5 @@
+{-# LANGUAGE RecordWildCards #-}
+
 module Haskoin.Store.Database.BlocksSpec (spec) where
 
 import Control.Monad (forM_)
@@ -8,6 +10,7 @@ import Haskoin (BlockHash, BlockHeader (..), genesisBlock, headerHash)
 import Haskoin qualified
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Records
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Test.Hspec
 import Test.QuickCheck
@@ -39,11 +42,19 @@ spec = describe "The records of the blocks in memory" $ do
           -- the numbers of the blocks forgotten are of no block
           map (Blocks.blockOfNumber left) (drop kept (firsts ks)) `shouldSatisfy` all (== Nothing)
           findsNumbers (moreOf others left) (take kept ks <> others)
+  it "give what a body needs of a block, as the whole record has it" $
+    property . withMaxSuccess 20 $
+      forAll (vectorOf 300 anyRecord) $ \records -> do
+        let blocks = either error id (Blocks.append (BS.concat (map encodeBlockRecord records)) Blocks.noBlocks)
+            wanted r = Blocks.BodyBlock {hash = r.hash, time = r.header.timestamp, count = r.count, firstOutput = r.firstOutput, places = BlockFileVal {block = r.block, undo = r.undo}}
+        map (Blocks.bodyAt blocks) [0 .. 299] `shouldBe` map (Just . wanted) records
+        Blocks.bodyAt blocks 300 `shouldBe` Nothing
   it "refuse bytes that are not whole records" $
     either (const Nothing) (Just . Blocks.size) (Blocks.append (BS.drop 1 (record 0 0)) Blocks.noBlocks) `shouldBe` Nothing
   it "of an empty folder give nothing" $ do
     Blocks.size Blocks.noBlocks `shouldBe` 0
     Blocks.at Blocks.noBlocks 0 `shouldBe` Nothing
+    Blocks.bodyAt Blocks.noBlocks 0 `shouldBe` Nothing
     Blocks.newest Blocks.noBlocks `shouldBe` Nothing
     Blocks.heightOfNumber Blocks.noBlocks 0 `shouldBe` Nothing
 
@@ -142,3 +153,23 @@ recordWith count first seed =
         block = Place 0 0 0,
         undo = Nothing
       }
+
+-- | A record whose numbers fill their fields, with an undo record or not.
+anyRecord :: Gen BlockRecord
+anyRecord = do
+  header <- (\h timestamp -> h {timestamp}) . headerOf <$> chooseAny <*> chooseAny
+  size <- chooseAny
+  weight <- chooseAny
+  count <- chooseAny
+  first <- chooseAny
+  firstOutput <- chooseAny
+  outputCount <- chooseAny
+  outputs <- chooseAny
+  fee <- chooseAny
+  subsidy <- chooseAny
+  block <- place =<< number
+  undo <- oneof [return Nothing, Just <$> place block.file]
+  return BlockRecord {hash = headerHash header, work = 2 ^ (200 :: Int), ..}
+  where
+    number = fromIntegral <$> chooseAny @Word32
+    place file = Place file <$> number <*> number

@@ -30,7 +30,6 @@ module Haskoin.Store.Database.Chain
 
     -- * Blocks
     count,
-    recordAt,
     getBestBlock,
     getBlocksAtHeight,
     getBlockHead,

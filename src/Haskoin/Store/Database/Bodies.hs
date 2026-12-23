@@ -74,9 +74,10 @@ import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Cores (Grain (..), shared)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
-import Haskoin.Store.Database.Chain (Chain, Placed (..), findTxs, placedAt, recordAt, spendersAt)
+import Haskoin.Store.Database.Blocks qualified as Blocks
+import Haskoin.Store.Database.Chain (Chain (..), Placed (..), findTxs, placedAt, spendersAt)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
-import Haskoin.Store.Database.Records (BlockRecord (..), TxRecord (..))
+import Haskoin.Store.Database.Records (TxRecord (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), decodeUndo, decodeUndoCoins)
 
@@ -190,7 +191,7 @@ readTx r c relocating coins h ref records = case ref of
     | [tx] <- (genesisBlock @n).txs,
       txHash tx == h ->
         return (Right (encode tx, tx, [], fromIntegral (genesisBlock @n).header.timestamp, 0))
-  BlockRef {height, position} -> case recordAt c height of
+  BlockRef {height, position} -> case Blocks.bodyAt c.blocks height of
     Nothing -> missing "no block of the main chain at its height"
     Just b
       | position >= b.count -> missing "its block has fewer transactions"
@@ -198,7 +199,7 @@ readTx r c relocating coins h ref records = case ref of
           Nothing -> missing "the store reads no node's files"
           Just bf -> do
             t <- records
-            let time = fromIntegral b.header.timestamp
+            let time = fromIntegral b.time
                 firstOutput = b.firstOutput + fromIntegral t.record.firstOutput
                 readHere v = fmap (\(bytes, tx, cs) -> (bytes, tx, cs, time, firstOutput)) <$> readAt bf v (position == 0) t.record t.next
             placesOf r b >>= readHere >>= \case
