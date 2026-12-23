@@ -45,7 +45,7 @@ route is found and before its parameters are read:
 
 ## Why a fixed number is wrong
 
-A request that waits for RocksDB on the disk gives its core back and wants many slots. A request that computes
+A request that waits for the disk gives its core back and wants many slots. A request that computes
 wants about one slot a core: more only make every thread wait longer for its turn, the health check's included.
 No fixed number suits both, and the mix changes with the clients.
 

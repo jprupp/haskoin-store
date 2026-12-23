@@ -9,8 +9,8 @@ A Bitcoin (BTC) and Bitcoin Cash (BCH) block chain indexer with a REST
 API, written in Haskell. It follows a full node, Bitcoin Core for Bitcoin
 or Bitcoin Cash Node for Bitcoin Cash, through the node's JSON-RPC and
 its ZeroMQ messages. The node talks to the network and judges every block
-and transaction; the store indexes what the node took, in RocksDB, and
-serves it.
+and transaction; the store indexes what the node took, in flat files of
+its own, and serves it.
 
 Run it beside your node, with no argument, and it follows that node,
 whatever chain it is: it finds the node where `bitcoin-cli` finds it, and
@@ -53,7 +53,8 @@ all need exactly those answers, for many users at once, in milliseconds.
 
 Haskoin Store is the indexer that gives them. It takes each block of the
 node's best chain, keeps the shared mempool equal to the node's, keeps
-indices by address, transaction and extended public key in RocksDB, and
+indices by address, transaction and extended public key in a folder of flat
+files (the library sediment), and
 serves them over a REST API. The node talks to the peer-to-peer network and
 checks every rule of the chain; the store does neither, so it has no rules
 of its own to get wrong. It serves public Bitcoin and Bitcoin Cash APIs such
@@ -73,7 +74,7 @@ as api.haskoin.com. The principles of its design are in
 | Mempool         | One pool in Redis shared by the fleet, the mirror of the node's mempool; double-spend proofs on BCH |
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
-| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), a NixOS module ([Installing](#installing)); health check, StatsD metrics, RocksDB memory limits |
+| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), a NixOS module ([Installing](#installing)); health check, StatsD metrics, limits on open files |
 
 ### What is not included
 
@@ -182,14 +183,19 @@ NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /s
 - **Redis:** that of `--redis-url`, else the one on port 6379; anything else
   there is an error ([Configuration](#configuration)).
 - **An empty database** is built by the bootstrap from the node's block files,
-  then the store follows the node. The node must be out of its initial block
+  then the store follows the node. A store that was run before sediment
+  (4.0.0) has a RocksDB folder that the new store does not read: delete it,
+  and the store builds the new one from the node's files ([CHANGELOG](CHANGELOG.md)).
+  A reorganisation deeper than 100 blocks also means a build from nothing: the
+  store writes a marker, stops with exit status 75, and builds again at its next
+  start ([docs/bootstrap.md](docs/bootstrap.md)). The node must be out of its initial block
   download and keep an index of coin statistics (`-coinstatsindex=1`); the
   store waits for both. Meanwhile `/health` and every other route answer 503.
   The disk, memory and time that it needs are in
   [docs/bootstrap.md](docs/bootstrap.md#what-it-needs).
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
-from fragmenting RocksDB's memory.
+from fragmenting the memory of the store.
 
 ### The node
 
@@ -412,7 +418,7 @@ lists the page of each mechanism.
 
 ```
             RPC, ZeroMQ
-full node ─────────────► follower ──► RocksDB ──► web server ──► clients
+full node ─────────────► follower ──► sediment ──► web server ──► clients
     │                                                 ▲
     └──────────────────► mirror ──► Redis: tip, pool, cache ◄──► other stores
 ```
@@ -428,10 +434,12 @@ full node ─────────────► follower ──► RocksDB 
   tip; if it stops, another takes over ([docs/one-fleet.md](docs/one-fleet.md)).
 - The **mirror**, in the keeper, keeps the pool equal to its node's mempool
   ([docs/mempool-mirror.md](docs/mempool-mirror.md)).
-- The **web server** answers each request from one state: the view of RocksDB
+- The **web server** answers each request from one state: the view of the database
+  (the sediment folder and the newest blocks, which are held in memory)
   at the fleet tip, with the pool on top.
 
-Each block is one atomic RocksDB batch, so a crash never leaves a
+Each block is one step of the folder, and the folder names its files in one
+manifest that is replaced in one rename, so a crash never leaves a
 half-written block ([docs/block-import.md](docs/block-import.md)). A store with
 an empty database builds it from the node's files by a bootstrap
 ([docs/bootstrap.md](docs/bootstrap.md)). No release converts a database of
@@ -442,8 +450,8 @@ The modules are described at the top of each file under `src/`.
 ## Monitoring
 
 `/health` says whether a store can serve, and why not: 200, or 503 when a check
-fails, so point your load balancer at it. `/dbstats` says where RocksDB's memory
-and disk go. With `--statsd-host` the store sends metrics over StatsD (a Grafana
+fails, so point your load balancer at it. `/dbstats` says how big the database is on disk and
+what it holds in memory. With `--statsd-host` the store sends metrics over StatsD (a Grafana
 dashboard is in `tools/grafana/`), the log goes to standard error, and a store
 asked for more than it can do refuses long requests with 429. All of it is in
 [docs/monitoring.md](docs/monitoring.md). `hsq` prints a summary of a store's
@@ -526,8 +534,7 @@ set-up, the benchmarks, the releases and the rules for a change;
 - [haskoin-client](https://github.com/jprupp/haskoin-client) has the types and
   the client of this server's API.
 - [nqe](https://github.com/jprupp/nqe),
-  [rocksdb-haskell-jprupp](https://github.com/jprupp/rocksdb-haskell),
-  [rocksdb-query](https://github.com/jprupp/rocksdb-query) and
+  [sediment](https://github.com/jprupp/sediment) and
   [statsd-rupp](https://github.com/jprupp/statsd-rupp) provide concurrency,
   storage and metrics.
 

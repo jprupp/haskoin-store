@@ -96,7 +96,7 @@ In Grafana: Dashboards, New, Import, and upload `tools/grafana/haskoin-store.jso
 | One kind of request | For the kind chosen at the top: requests a second; the mean, median, 90th, 95th and 99th percentiles and the longest; time spent answering |
 | Overload | The limit on long requests, those running and waiting; refusals by reason; scheduler delay; cores in use; waits; the same by route ([congestion-control.md](congestion-control.md)) |
 | Blocks | The height of the best block, blocks imported a minute, the mean import time of a block by stage, and the stages of the latest block; the time until the shared mempool is in step after a block, its mean and that of the latest block |
-| Database | Reads by kind, open iterators, pending compaction, whether writes are delayed or stopped |
+| Database | Reads by kind, open iterators |
 | Fleet cache of xpubs | Hits and misses, and the share of hits |
 | Runtime | GHC's garbage collector: time stopped, pauses, collections, CPU, allocation, heap |
 
@@ -114,7 +114,7 @@ panel reads. `N` is the name of the metric with its prefix; the store sends no S
 | Timings sent whole: `web.cap.sojourn`, `web.cap.<route>.waited`, `web.cap.<route>.held`, `store.block`, `store.block_prepare`, `_prefetch`, `_read_unspents`, `_apply`, `_write`, `store.block_pool`, `store.block_tip` | `N:12\|ms` for each | The same, of every timing | The same; blocks a minute from `count` of `store.block` |
 | Counters sampled one in ten: `web.server_errors`, `web.client_errors`, `fleet.cache.*`, `db.best_block`, `db.blocks`, `db.txs`, `db.balances`, `db.unspents` | `N:3\|c\|@0.1` for one increment in ten | `value`: the sum of the increments sent, each over 0.1 | So many a second |
 | Counters sent whole: `web.requests_refused`, `web.cap.refused_*`, `web.cap.<route>.refused`, `rts.gcs`, `rts.major_gcs`, `rts.gc_pause_us`, `rts.gc_cpu_us`, `rts.allocated_bytes` | `N:3\|c` for each | `value`: the sum | So many a second |
-| Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `db.pending_compaction_bytes`, `db.write_delayed`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
+| Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
 | Gauges moved: `web.events_connected`, `db.iterators` | `N:+1\|g` and `N:-1\|g` at each change | `value`: all the changes added up since Telegraf started | The same |
 
 **Left out**: `rts.nonmoving_sync_us` and `rts.nonmoving_mark_us`, which are zero with GHC's default collector

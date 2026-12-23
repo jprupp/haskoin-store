@@ -4,7 +4,7 @@
 
 Every option of the store has a command-line flag and an environment
 variable, with a default that suits most machines. This page lists them by
-purpose (the node, the web server, Redis, health, metrics, RocksDB), says what
+purpose (the node, the web server, Redis, health, metrics, the database), says what
 Redis needs, and lists what is fixed in the code. `haskoin-store --help` shows
 the current values.
 
@@ -32,11 +32,6 @@ What has no option here is fixed, by a constant of the module that uses
 it. A builder who wants another value changes the constant and builds the
 store again. Where they are:
 
-- **RocksDB:** `Haskoin.Store.Database.Reader`: 256 MiB of memtables
-  (`writeBufferBytes`), 1 GiB of write-ahead log (`maxWalBytes`), every
-  table file open (`maxFiles = Nothing`), Bloom filters on what is read by key;
-  and `defaultBackgroundJobs` of `Haskoin.Store.Database.Stalls`, one
-  background job a core, 2 to 16 ([RocksDB](#rocksdb)).
 - **The cache of xpubs:** `xpubGapInit` of
   `Haskoin.Store.Database.Reader`, 20 addresses looked at for an xpub with
   no transactions.
@@ -180,62 +175,30 @@ These two options set the limits of its checks:
 | `--access-log` | `ACCESS_LOG` | off | Log every request, with the address of the client and the time it took |
 | `--debug` | `DEBUG` | off | Verbose logging |
 
-## RocksDB
+## Database
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--block-cache-mb` | `BLOCK_CACHE_MB` | `1024` | Shared block cache for data blocks; indexes and filters stay in memory outside it (0 = RocksDB default) |
+| `--block-cache-mb` | `BLOCK_CACHE_MB` | none | Accepted and ignored, with one line in the log, for the whole of version 4. It belonged to RocksDB, which the store no longer uses. Remove it from your command line; a later major version refuses it |
 
-Memory used by RocksDB is roughly the block cache plus the memtables, on top of
-the Haskell heap. `/dbstats` shows where it goes (`total.memory-bytes`).
+The store keeps its chain in a folder of flat files, written once and never
+changed, that a small manifest names (the library
+[sediment](https://github.com/jprupp/sediment)). It has no block cache, memtable or background job to size, so there is no
+option for them. It holds the newest blocks in memory (100 to 116 of them; the
+design estimates about 300 MB for them on Bitcoin) and the heights of the
+blocks; the rest is read from the files, and the system's page cache keeps
+what is read often. Leave memory free for that cache.
 
-Every table file stays open by default, and keeps its index and its
-filter in memory while it is open.
+The files that it opens are those of the folder, and the node's block and
+undo files, which the reader of the node's files keeps open once it has read
+a record there. So the hard limit of open files of the process
+(`LimitNOFILE` in systemd, `ulimit -Hn`) must be above the number of the
+node's block and undo files (about 11,000 on mainnet) plus the files of the
+folder, 4 for each processor and 64 more for its other work. The store raises
+its limit to the most that the system allows at its start. One that cannot
+hold them refuses to start, and says the limit and what it needs.
 
-- **Why all files open:** a lookup in a file that is not open opens it
-  first, which reads its footer and properties again. An open file costs a file
-  descriptor and a few kilobytes. The store raises its limit of open
-  files to the most that the system allows at its start, and the reader
-  of the node's files keeps each block and undo file of the node open too
-  once it has read a record there. So the hard limit of the process
-  (`LimitNOFILE` in systemd, `ulimit -Hn`) must be above the number of
-  table files (about one for each 64 MiB of database, and
-  `total.table-files` of `/dbstats`) plus the node's block and undo files
-  (about 11,000 on mainnet). A store whose limit cannot hold its open
-  files, the node's, and 4 for each processor and 64 more for its other work refuses to
-  start, and says the limit and what it needs.
-- **Indexes and filters stay in memory**, with their open files and
-  outside the block cache, so that data blocks cannot push them out and
-  every lookup reads them back. They come to about 0.9% of the database
-  (`/dbstats`, `total.table-reader-bytes`). Keep all files open
-  (above) so that they are read once, when the store starts, which takes
-  longer on a large database. The block cache (`--block-cache-mb`) holds
-  data blocks only.
-
-RocksDB flushes and compacts in the background. The store gives it one
-thread a core, at least 2 and at most 16, a quarter of them for flushes
-and the rest for compactions (`defaultBackgroundJobs`, a constant: no
-option sets another number).
-
-- **Why not RocksDB's two:** a fresh sync writes faster than one
-  compaction thread keeps up with, and RocksDB then delays writes and, past a
-  larger backlog, stops them. The store logs when RocksDB delays or stops
-  writes, and `/health` reports it
-  ([monitoring.md](monitoring.md#the-database)).
-- **Why not more than 16:** past that the disk is the limit, and more
-  threads only make reads wait longer for it.
-- Each compaction has one thread: `rocksdb-haskell-jprupp` cannot set
-  `max_subcompactions`.
-
-Bloom filters are on by default. They let RocksDB skip the table files that
-cannot have a key, which is most of what a lookup of a transaction, an
-output or a balance would otherwise read.
-
-- **What has them:** the data that is read by key: transactions, spenders,
-  unspent outputs, blocks and balances. The two indices by
-  address, which are scanned, do not.
-- **What they cost:** about 1.25 bytes for each key, held in memory with
-  the indexes, outside the block cache (above). On a chain with billions
-  of keys that is gigabytes: plan memory for it. They cannot be turned
-  off.
+The size on disk and the time to build are in
+[bootstrap.md](bootstrap.md#what-it-needs). `/dbstats` shows what the
+database holds now ([monitoring.md](monitoring.md#database-statistics)).
 
