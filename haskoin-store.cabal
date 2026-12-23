@@ -456,6 +456,7 @@ test-suite spec
       Haskoin.Store.Database.StatsSpec
       Haskoin.Store.Database.StepSpec
       Haskoin.Store.Database.VersionSpec
+      Haskoin.Store.Database.ViewReadsSpec
       Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec

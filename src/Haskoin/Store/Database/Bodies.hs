@@ -68,7 +68,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
 import Haskoin.Store.Database.Chain (Chain, recordAt, txRecordsAt)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..), TxRecord (..))
@@ -170,21 +170,17 @@ readTx r c relocating coins h ref = case ref of
                       [] -> Nothing
                     time = fromIntegral b.header.timestamp
                     readHere v = fmap (\(bytes, tx, cs) -> (bytes, tx, cs, time)) <$> readAt bf v (position == 0) t next
-                places <- getBlockFileVal r b.hash
-                case places of
-                  Nothing -> missing "the folder has no places for its block"
-                  Just v ->
-                    readHere v >>= \case
-                      Right found -> return (Right found)
-                      Left e
-                        | not relocating -> missing e
-                        | otherwise ->
-                            readIORef r.relocate >>= ($ b.hash) >>= \case
-                              Nothing -> missing "the block is not in the node's files"
-                              Just moved ->
-                                readHere moved >>= \case
-                                  Right found -> noteMoved r b.hash moved >> return (Right found)
-                                  Left e' -> missing e'
+                placesOf r b >>= readHere >>= \case
+                  Right found -> return (Right found)
+                  Left e
+                    | not relocating -> missing e
+                    | otherwise ->
+                        readIORef r.relocate >>= ($ b.hash) >>= \case
+                          Nothing -> missing "the block is not in the node's files"
+                          Just moved ->
+                            readHere moved >>= \case
+                              Right found -> noteMoved r b.hash moved >> return (Right found)
+                              Left e' -> missing e'
               [] -> missing "txs has no record of it"
   MemRef {} -> missing "not a place in the chain"
   where

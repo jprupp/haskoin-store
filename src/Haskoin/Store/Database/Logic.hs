@@ -111,9 +111,10 @@ importBlock r b node = importBlockAt r b node (genesisPlaces r.net)
 -- | Import a block that builds on the best block, given where the node's
 -- files hold it and its undo record, and give its data. 'PrevBlockNotBest'
 -- for a block that does not build on the best block; 'BestBlockNotFound'
--- for one other than the genesis block on an empty folder; 'Orphan' for
--- one that spends what is not in the chain, or is spent;
--- 'BlockNotInFiles' for an undo record that the node's files do not hold.
+-- for one other than the genesis block on an empty folder; 'OrphanInput'
+-- for one that spends what is not in the chain, or is spent; 'UndoNotRead'
+-- for an undo record that the node's files do not hold, or that does not
+-- fit the block.
 importBlockAt ::
   (KnownNetwork n) =>
   DatabaseReader n ->
@@ -201,8 +202,8 @@ importBlockTimed r b node places = do
     readUndo = case places.undo of
       Nothing -> return (Right Nothing)
       Just at -> case r.blockFiles of
-        Nothing -> return (Left BlockNotInFiles)
-        Just bf -> either (const (Left BlockNotInFiles)) (Right . Just) <$> readUndoData bf at b.header.prev
+        Nothing -> return (Left (UndoNotRead "the store reads no node's files"))
+        Just bf -> either (Left . UndoNotRead) (Right . Just) <$> readUndoData bf at b.header.prev
     -- the new coins of the block: on Bitcoin Cash, after the switch to
     -- blocks of one minute, of the blocks before it too
     subsidyOf c = do
@@ -214,7 +215,7 @@ importBlockTimed r b node places = do
 
 -- | Where each output that a block spends and does not make is, read in a
 -- view on all cores. An output that is not found is left out: the step
--- calls its input 'Orphan'.
+-- refuses its input as an 'OrphanInput'.
 findSources :: Chain n -> PreparedBlock n -> IO (Map.Map OutPoint Source)
 findSources c pb = do
   found <- concat <$> onAllCores 64 256 (mapM one) outside
