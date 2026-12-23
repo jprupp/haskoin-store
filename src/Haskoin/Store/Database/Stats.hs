@@ -10,7 +10,7 @@
 -- generation and the block of its files, the blocks that the layer in
 -- memory holds above them, and the size of each file.
 --
--- The types and the JSON are those of haskoin-client ('DbStats').
+-- The types and the JSON are those of haskoin-client, of its type t'DbStats'.
 --
 -- The figures are of one view of the folder, so they agree with each
 -- other. They cost the reading of the sizes of some thirty files, and no
