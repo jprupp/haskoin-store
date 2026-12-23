@@ -417,8 +417,8 @@ highestUpTo b n = go (min top (markAt mark)) (if above < top then above else b.r
 -- their order, or the first of them that no block holds.
 --
 -- It is made for the numbers of a history, which are in order: a number is
--- looked for in the block of the number before it, and searched for
--- ('highestUpTo') only when it is of another.
+-- looked for in the block of the number before it, and searched for only
+-- when it is of another.
 placesOf :: Blocks -> VU.Vector Word64 -> Either Word64 (VU.Vector (BlockHeight, Word32))
 placesOf b numbers = runST $ do
   places <- VUM.unsafeNew count
