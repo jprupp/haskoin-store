@@ -16,6 +16,7 @@ module Haskoin.Store.Fleet.CacheSpec
     -- * The test bed, for the specs of a fleet beside this one
     Bed (..),
     withBed,
+    withBedOf,
     keysOf,
     xpub,
     coins,

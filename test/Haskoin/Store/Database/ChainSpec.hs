@@ -73,7 +73,7 @@ import Haskoin.Store.Database.Layer (keepingLayer)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
-import Haskoin.Store.Database.Records (TxRecord (..), blockRecordSize, decodeTxId, encodeTxId, encodeTxNumber, encodeTxRecord, txRecordSize, txidKey)
+import Haskoin.Store.Database.Records (TxPlace (..), TxRecord (..), blockRecordSize, decodeTxId, encodeTxId, encodeTxNumber, encodeTxRecord, txRecordSize, txidKey)
 import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Database.Schema (Name, blockModeTag, blocksName, leftForGoodTag, spendersName, txidsName, txsName)
 import Haskoin.Store.Database.StepSpec (Model (..), plainModel)
@@ -145,7 +145,7 @@ spec = describe "The reads of a view of the sediment folder" $ do
             ]
   it "read the ids of numbers in their own order, each once, and give them in the order asked" $ do
     let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
-        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) (TxPlace 0 0 0)) | n <- [0 .. 4999]]))]
     (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
     let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view Blocks.noBlocks
         gives numbers asked = do
@@ -161,7 +161,7 @@ spec = describe "The reads of a view of the sediment folder" $ do
     C.getTxIdsIn chain [(n, MemRef 0) | n <- [5000, 4999]] `shouldThrow` (== C.TxIdsMissing 5000 1)
   it "read a page of numbers in one read for each run of them that goes down" $ do
     let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
-        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) 0 0 0) | n <- [0 .. 4999]]))]
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) (TxPlace 0 0 0)) | n <- [0 .. 4999]]))]
     (view, reads') <- counted (mapView arrays (0, Map.empty) Map.empty Map.empty (StepId 0 ""))
     -- ten transactions a block, and a block more than @txs@ holds
     let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view (moreOf (replicate 501 10) Blocks.noBlocks)
@@ -181,6 +181,19 @@ spec = describe "The reads of a view of the sediment folder" $ do
     gives [10, 12, 12, 11, 3000, 10] [(10, 1), (11, 2), (3000, 1), (10, 1)]
     C.refPage chain (VU.fromList [5000, 4999]) `shouldThrow` (== C.TxIdsMissing 5000 1)
     C.refPage chain (VU.fromList [5010, 4999]) `shouldThrow` (== C.NumberUnknown 5010)
+  it "find an id by the highest candidate whose record has it, and read no lower one" $ do
+    -- the transactions 1 and 4 have one id (BIP 30)
+    let idOf n = either error id (decodeTxId (encode (sha256 (encode (n :: Word64)))))
+        arrays = Map.fromList [(txsName, (txRecordSize, B.concat [encodeTxRecord (TxRecord (idOf n) (TxPlace 0 0 0)) | n <- [0, 1, 2, 3, 1, 5]]))]
+        index = Map.fromList [(txidKey (idOf n), map encodeTxNumber numbers) | (n, numbers) <- [(1, [1, 0, 4]), (2, [2, 3])]]
+    (view, reads') <- counted (mapView arrays (0, Map.empty) index Map.empty (StepId 0 ""))
+    let chain = C.chainWith btcRegTest keyedHash 3 Nothing [] view (moreOf [3, 3] Blocks.noBlocks)
+        finds n found asked = do
+          fmap (.number) <$> C.findTx chain (idOf n) `shouldReturn` found
+          reads' `shouldReturn` [(txsName, from, 2) | from <- asked]
+    finds 1 (Just 4) [4]
+    finds 2 (Just 2) [3, 2]
+    finds 7 Nothing []
   it "read the records of the blocks that are missing, those of a chunk at a time, and no others" $ do
     (view, reads') <- counted (blocksView [0 .. 2499])
     let given others = C.readBlocks view others >>= either fail return
@@ -374,7 +387,7 @@ settledReads opts plain folder r = do
       let at = fixed {NR.db = NR.Fixed held {chain = held.chain {C.view = view}}}
       tds <- NB.chainTxsWith at (\_ td -> return td) (unknownHash : map (.txid) plain.txs)
       _ <- reads'
-      raw <- NB.chainTxBytesWith at return (unknownHash : map (.txid) plain.txs)
+      raw <- NB.chainTxBytes at (unknownHash : map (.txid) plain.txs)
       ((tds, raw),) <$> reads'
     NR.Live _ -> fail "a live reader for one view"
   byBlocks <- mapM (NB.blockTxDataOrKeys r . blockData) blocks

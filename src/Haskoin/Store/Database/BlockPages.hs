@@ -30,7 +30,9 @@
 -- once the one before it is read. So the pages of transactions read the
 -- records one after the other: the bytes of the block, and its undo data,
 -- the coins that its transactions spend, with no checksum checked (the
--- import checks it, "Haskoin.Store.Database.Bodies"). Each page reads on
+-- import checks it, "Haskoin.Store.Database.Bodies"). The pages that give
+-- the bytes of the transactions decode none: they step over each one to
+-- find its size ('sizeOfTx'). Each page reads on
 -- where the one before it stopped, and keeps the part of the slice that
 -- it did not use for the next. The pages of an answer are read in
 -- parallel ("Warpy.Server.Pieces"): a page waits for the one before it to
@@ -78,6 +80,7 @@ import Haskoin
     TxOut (..),
     VarInt (..),
     blockHashToHex,
+    chainSegWit,
     headerHash,
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes)
@@ -89,6 +92,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), undoCoins)
 import Haskoin.Store.NodeFiles.Compress (Step (..), parseCompactSize, runParse)
+import Haskoin.Store.Settled.Kernel.Scan (Refusal (Truncated), sizeOfTx)
 import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | The bytes of a record read at once: 256 KiB, half a megabyte of
@@ -199,16 +203,26 @@ more h s n = do
     Just bytes | not (B.null bytes) -> return s {buffer = s.buffer <> bytes, next = s.next + B.length bytes}
     _ -> throwIO (PageFailure h "a part of a record is not in the node's files any more")
 
--- | The next item of the block record, with its bytes.
-takeGet :: BlockHash -> Get a -> Stream -> IO ((ByteString, a), Stream)
+-- | The next item of the block record.
+takeGet :: BlockHash -> Get a -> Stream -> IO (a, Stream)
 takeGet h parser s =
   case runGetFailure ((,) <$> parser <*> remaining) s.buffer of
-    Right (a, left) ->
-      let used = B.length s.buffer - left
-       in return ((B.take used s.buffer, a), s {buffer = B.drop used s.buffer})
+    Right (a, left) -> return (a, s {buffer = B.takeEnd left s.buffer})
     -- the bytes so far end inside the item: read more of the record
     Left Bytewise.Short {} -> more h s 1 >>= takeGet h parser
-    Left e -> throwIO (PageFailure h ("bytes of the block record are not a transaction: " <> describeFailure e))
+    Left e -> throwIO (noTransaction h (describeFailure e))
+
+-- | The bytes of the next transaction of the block record, on a network
+-- with SegWit or not.
+takeTx :: BlockHash -> Bool -> Stream -> IO (ByteString, Stream)
+takeTx h segWit s = case sizeOfTx segWit s.buffer of
+  Right size -> let (tx, rest) = B.splitAt size s.buffer in return (tx, s {buffer = rest})
+  Left Truncated -> more h s 1 >>= takeTx h segWit
+  Left e -> throwIO (noTransaction h (show e))
+
+-- | Bytes of the block record that no transaction has.
+noTransaction :: BlockHash -> String -> PageFailure
+noTransaction h e = PageFailure h ("bytes of the block record are not a transaction: " <> e)
 
 -- | The next list of coins of the undo record, or its count of lists.
 takeParse :: BlockHash -> (ByteString -> Step a) -> Stream -> IO (a, Stream)
@@ -238,7 +252,7 @@ startBlock how h b (Found bf v first) = do
             buffer = B.drop 80 first,
             next = B.length first
           }
-  ((_, VarInt n), s') <- takeGet h get s
+  (VarInt n, s') <- takeGet h get s
   return (if fromIntegral n == b.count then Just s' else Nothing)
 
 -- | The undo record of a block found, after its count of lists of coins, if
@@ -324,7 +338,7 @@ blockTxBytePagesWith how r b size
     txs :: Int -> Cursor -> [ByteString] -> IO ([ByteString], Cursor)
     txs 0 c acc = return (reverse acc, c)
     txs n (Cursor s u) acc = do
-      ((bytes, _), s') <- takeGet h (get :: Get (Tx n)) s
+      (bytes, s') <- takeTx h (chainSegWit r.net) s
       txs (n - 1) (Cursor s' u) (bytes : acc)
 
 -- | The transactions of a block of the main chain with the coins that they
@@ -358,12 +372,12 @@ blockTxDataPagesWith how r b size
     page start n c = go start n c []
     go _ 0 c acc = return (reverse acc, c)
     go i n (Cursor s u) acc = do
-      ((_, tx), s') <- takeGet h (get :: Get (Tx n)) s
+      (tx, s') <- takeGet h (get :: Get (Tx n)) s
       (coins, u') <- case u of
         Just us | i > 0 -> fmap Just <$> takeParse h (\bytes -> runParse (undoCoins r.net) bytes 0) us
         _ -> return ([], u)
       unless (i == 0 || length coins == length tx.inputs) $
         throwIO (PageFailure h "the undo record has not one coin for each input of a transaction")
-      let prevs = IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins])
+      let prevs = IntMap.fromDistinctAscList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins])
           td = TxData (BlockRef b.height (fromIntegral i)) tx prevs False False time IntMap.empty
       go (i + 1) (n - 1) (Cursor s' u') (td : acc)
