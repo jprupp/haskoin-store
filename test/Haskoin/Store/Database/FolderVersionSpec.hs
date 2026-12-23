@@ -5,6 +5,7 @@ module Haskoin.Store.Database.FolderVersionSpec (spec) where
 
 import Control.Exception (displayException)
 import Control.Monad (forM_)
+import Data.ByteString qualified as B
 import Data.List (isInfixOf)
 import Data.Word (Word32)
 import Haskoin (btcRegTest)
@@ -15,6 +16,8 @@ import Haskoin.Store.Database.Version
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Sediment (FoldFailure (..), OpenFailure (..))
+import Sediment.Manifest (versionOf)
+import Sediment.Names (manifestName)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -65,6 +68,11 @@ spec = describe "the version of the folder" $ do
           FoldFailed (FoldFailure "why")
         ]
       $ \e -> folderRefusal e `shouldBe` Nothing
+    it "calls a manifest of an older format an older database, and says a later release only of a newer one" $ do
+      folderRefusal (FolderNotOpened "d" (OtherVersion (manifestFormat - 1)))
+        `shouldBe` Just (versionRefusal False (OlderFormat (manifestFormat - 1)))
+      folderRefusal (FolderNotOpened "d" (OtherVersion (manifestFormat + 1)))
+        `shouldSatisfy` maybe False (isInfixOf "a later release wrote it")
     it "calls a folder of unknown files a database to refuse or replace" $ do
       versionStep False (Just UnknownFolder) `shouldBe` RefuseDatabase UnknownFolder
       versionStep True (Just UnknownFolder) `shouldBe` ReplaceDatabase UnknownFolder
@@ -105,6 +113,16 @@ spec = describe "the version of the folder" $ do
         forM_ [storeVersion - 1, storeVersion + 1] $ \v -> do
           stampVersion (dir </> "db") v
           storedVersion (dir </> "db") `shouldReturn` Just (FolderVersion v)
+    it "knows the format of the manifests that sediment writes, and one of an older format for an older database" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        settledFolder (dir </> "db")
+        versionOf manifestWord <$> B.readFile (dir </> "db" </> manifestName) `shouldReturn` Just manifestFormat
+        stampFormat (dir </> "db") 2
+        storedVersion (dir </> "db") `shouldReturn` Just (OlderFormat 2)
+        stampFormat (dir </> "db") (manifestFormat + 1)
+        storedVersion (dir </> "db") `shouldThrow` \case
+          FolderNotOpened _ (OtherVersion v) -> v == manifestFormat + 1
+          _ -> False
     it "is asked again when the folder is opened, which refuses another" $
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         settledFolder (dir </> "db")
@@ -139,5 +157,5 @@ spec = describe "the version of the folder" $ do
         displayException ModeChanged {recorded = mode, wanted = other}
           `shouldSatisfy` \said -> all (`isInfixOf` said) ["/home/a user/blocks", "/elsewhere/blocks"]
   where
-    older = RocksDatabase : map FolderVersion [0, 24, storeVersion - 1]
+    older = RocksDatabase : OlderFormat 2 : map FolderVersion [0, 24, storeVersion - 1]
     newer = map FolderVersion [storeVersion + 1, maxBound :: Word32]

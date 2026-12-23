@@ -195,6 +195,11 @@ migration exists, else replace if the setting is on, else refuse.
 **Reading the version.** The version is a tag in the manifest, a text file, so the store reads it without opening
 the database, and writes nothing. A folder with no manifest has no database, and the store builds one.
 
+The first line of the manifest names the version of its format. When that is older than the one this release
+reads (`manifestFormat`), an earlier release wrote the database, and the store takes it for an older version
+without reading the tag. When it is newer, a later release wrote it: the store refuses it, with the setting or
+without.
+
 **The replacement** runs in `settleVersion` of `Haskoin.Store.Prepare`, after the marker of a bootstrap cut
 short has been handled:
 

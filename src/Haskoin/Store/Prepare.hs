@@ -529,7 +529,7 @@ replacedFolder folder = folder </> "db-replaced"
 -- module. First delete what a replacement cut short left. Gives why the
 -- database is built again, if it is replaced; throws t'DatabaseRefused',
 -- having changed nothing, if it is refused, which is also a folder whose
--- manifest cannot be read or is of another format, and a folder of files
+-- manifest cannot be read or is of a newer format, and a folder of files
 -- that this store did not write, which only @--replace-old-database@
 -- deletes. Any other failure to read the folder is a t'PrepareFailed'.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
