@@ -396,7 +396,7 @@ extractCoins ::
   -- | tasks at once
   Int ->
   -- | the loads of block files in memory at once at most, those being
-  -- worked on included (see 'loadedAhead'): the plan of the build sets it
+  -- worked on included (see @loadedAhead@): the plan of the build sets it
   Int ->
   -- | the block files, which are those of the places of the table
   BlockReader n ->
@@ -508,7 +508,7 @@ fileCoins ::
   IO Extracted
 fileCoins node txsPath bits build buckets locks entries bytes = do
   -- The places of the transactions of each block, through a descriptor
-  -- and into memory that is taken once: see 'loadedAhead' for why not
+  -- and into memory that is taken once: see @loadedAhead@ for why not
   -- through a handle
   let most = maximum (0 : [8 * fromIntegral entry.txCount | (_, entry) <- entries])
   part <- withFd txsPath ReadOnly $ \txs -> withMemory most $ \memory ->
