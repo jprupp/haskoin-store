@@ -120,6 +120,7 @@ module Haskoin.Store.BlockFiles
     readUndoData,
     readUndoBytes,
     checksumSize,
+    notHeld,
 
     -- * A walk of a whole file
     withNodeFile,
@@ -309,12 +310,13 @@ readBlockBytes r = readRecord r BlockFile 0
 
 -- | The undo data at a place, checked against its checksum and the hash
 -- of the parent of its block ('checkUndo'). 'Left' says why it is not:
--- the file does not hold the whole record, or the checksum differs.
+-- the file does not hold the whole record, or is not there ('notHeld'), or
+-- the checksum differs.
 readUndoData :: BlockReader n -> Place -> BlockHash -> IO (Either String ByteString)
 readUndoData r place parent =
   readRecord r UndoFile checksumSize place <&> \case
     Just bytes -> checkUndo parent bytes
-    Nothing -> Left "the undo record is not whole in the file"
+    Nothing -> Left (notHeld UndoFile place)
 
 -- | Bytes of an undo file at a place, unmasked, or 'Nothing' if the file
 -- does not have all of them: a part of an undo record, such as the coins
@@ -323,6 +325,11 @@ readUndoData r place parent =
 -- what it reads.
 readUndoBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readUndoBytes r = readRecord r UndoFile 0
+
+-- | Why the bytes at a place could not be read, for a caller that cannot go
+-- on without them: a read gives nothing in both cases.
+notHeld :: Kind -> Place -> String
+notHeld kind place = fileName kind place.file <> " is not there, or ends inside the record"
 
 -- | The bytes at a place of a file, and some more after them, unmasked,
 -- or 'Nothing' if the file does not hold them all, or is not there.

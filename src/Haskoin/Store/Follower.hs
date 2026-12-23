@@ -342,7 +342,8 @@ data Follower (n :: Net) = Follower
     settled :: !(IORef Bool)
   }
 
--- | An import that failed: the walk stops, for good.
+-- | An import or a revert that failed: the walk stops, and
+-- 'importStopKind' says for how long.
 newtype ImportFailed = ImportFailed ImportException
   deriving (Show)
 

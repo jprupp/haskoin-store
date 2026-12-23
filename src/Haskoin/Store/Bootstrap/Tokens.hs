@@ -91,7 +91,7 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
+import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), notHeld, readBlockBytes, readUndoData)
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), scriptTokens)
@@ -224,7 +224,7 @@ chainTokens atOnce folder blocks end bits
     one height acc = case blockAt blocks height of
       Nothing -> failed height "the table of blocks has no record for it"
       Just entry -> do
-        raw <- readBlockBytes folder entry.block >>= maybe (failed height "the block is not whole in its file") pure
+        raw <- readBlockBytes folder entry.block >>= maybe (failed height (notHeld BlockFile entry.block)) pure
         block <- either (failed height) pure (decode raw)
         undo <- forM entry.undo $ \place ->
           readUndoData folder place block.header.prev >>= either (failed height) pure

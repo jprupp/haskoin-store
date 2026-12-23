@@ -144,7 +144,8 @@ The reads of a record:
   for the block's new place, as for any record that is not at its place.
 - `readUndoData` reads the undo record at a place, and checks its
   checksum against the hash of the parent of its block. It says why it
-  refuses: the file ends inside the record, or the checksum differs.
+  refuses: the file is not there or ends inside the record, with the
+  file's name, or the checksum differs.
 - `readUndoBytes` reads a part of an undo record, such as the coins of
   one transaction (`Haskoin.Store.Database.Bodies`), or nothing if the
   file does not hold all of it.

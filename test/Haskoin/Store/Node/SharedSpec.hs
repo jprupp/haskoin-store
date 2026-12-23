@@ -426,7 +426,7 @@ spec = describe "The node's files shared by a store" $ do
     it "stops the follower for good, but until a walk when the undo record cannot be used" $ do
       map importStopKind [PrevBlockNotBest, OrphanInput nullOutPoint, BestBlockNotFound, TxSpent]
         `shouldBe` replicate 4 Lasting
-      importStopKind (UndoNotRead "the undo record is not whole in the file") `shouldBe` Walked
+      importStopKind (UndoNotRead "rev00000.dat is not there, or ends inside the record") `shouldBe` Walked
   describe "a failure of the watch" $ do
     it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
       let h = chain !! 0

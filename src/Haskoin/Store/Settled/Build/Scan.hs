@@ -103,7 +103,7 @@ import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Network.Data (Network)
 import Haskoin.Network.Kind (KnownChain, Net)
-import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, readBlockBytes)
+import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, notHeld, readBlockBytes)
 import Haskoin.Store.Bootstrap.Blocks (BlockFacts (..), putFacts)
 import Haskoin.Store.NodeFiles (Place (..), decodeUndo)
 import Haskoin.Store.NodeFiles.ChainMap
@@ -702,9 +702,11 @@ settleByChain run loaded job places = case decode (slice job.block.offset job.bl
     blockAt :: BlockHeight -> IO (Maybe (Block n))
     blockAt height = case chainBlock run.chain height of
       Nothing -> pure Nothing
-      Just found -> either (const Nothing) Just . decode <$> (readBlockBytes run.node found.block.place >>= whole)
-    -- the end of a file inside a block throws, as a failure of the system
-    whole = maybe (ioError (userError "the node's file ends inside a block that the scan read")) pure
+      Just found -> either (const Nothing) Just . decode <$> (readBlockBytes run.node found.block.place >>= whole height found.block.place)
+    -- a block that the scan read and that is gone throws, as a failure of
+    -- the system
+    whole height place =
+      maybe (ioError (userError (printf "Block %d could not be read again: %s" height (notHeld BlockFile place)))) pure
 
 -- | A job with another undo record.
 withUndo :: BlockJob -> UndoPlace -> BlockJob

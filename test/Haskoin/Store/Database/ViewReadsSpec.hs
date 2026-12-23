@@ -37,7 +37,7 @@ import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), TxData (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
-import Haskoin.Store.Database.BlockPages (blockSlices)
+import Haskoin.Store.Database.BlockPages (blockSlices, blockTxDataPages)
 import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytesWith, chainTxData, chainTxsWith)
 import Haskoin.Store.Database.Chain qualified as C
 import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..))
@@ -115,8 +115,10 @@ spec = describe "The reads of the chain" $ do
           -- a read of the block when its recorded places are in files that
           -- are not there, with how often it asked where the block is
           moved :: IO a -> IO (a, Int)
-          moved ask = do
-            noteMoved db h BlockFileVal {block = gone right.block, undo = gone <$> right.undo}
+          moved = movedFrom BlockFileVal {block = gone right.block, undo = gone <$> right.undo}
+          movedFrom :: BlockFileVal -> IO a -> IO (a, Int)
+          movedFrom places ask = do
+            noteMoved db h places
             asked <- newIORef (0 :: Int)
             writeIORef db.relocate $ \_ -> atomicModifyIORef' asked (\n -> (n + 1, Just right))
             (,) <$> ask <*> readIORef asked
@@ -127,6 +129,16 @@ spec = describe "The reads of the chain" $ do
       moved (chainTxBytesWith db return [fst ref]) `shouldReturn` ([(fst ref, encode (paying 1))], 1)
       moved (fmap (map fst) <$> blockTxData db block) `shouldReturn` (Just (idsWith (paying 1)), 1)
       moved (fmap (fmap B.concat) . traverse sequence =<< blockSlices db h) `shouldReturn` (bytes, 1)
+      b <- headOf db h
+      let paged = fmap (map (.tx) . concat) <$> (traverse sequence =<< blockTxDataPages db b 1)
+      moved paged `shouldReturn` (Just [coinbase 3, paying 1], 1)
+      -- the block still at its place, and its undo file gone
+      movedFrom right {undo = gone <$> right.undo} paged `shouldReturn` (Just [coinbase 3, paying 1], 1)
+      getBlockFileVal db h `shouldReturn` Just right
+      -- and the files hold it nowhere: read by key, and no failure
+      noteMoved db h right {undo = gone <$> right.undo}
+      writeIORef db.relocate (\_ -> return Nothing)
+      paged `shouldReturn` Nothing
   it "that give pages, or take or give tx numbers, are refused on a reader of the newest view" $
     withDb $ \db -> do
       _ <- mine db []
