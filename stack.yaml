@@ -49,5 +49,13 @@ extra-deps:
     commit: d6d745585d3fd6656b06782eefde4122a318f812
   - git: https://github.com/jprupp/murmur3
     commit: da9625037629036d5673f15426356dda23fb75a1
+  # Warp receives each connection into blocks of 16 KiB that recv takes with
+  # malloc, outside GHC's heap: a dead block waits for a major collection,
+  # which a load of small requests brings too seldom. This copy of recv
+  # 0.1.3, the version of the snapshot, takes the blocks in GHC's heap, where
+  # the collector counts them. vendor/README.md says what differs and when to
+  # delete the folder; flake.nix builds the same copy. The path has no "./":
+  # check-stack-paths of the CI rejects one that starts so.
+  - vendor/recv-0.1.3
   - git: https://github.com/jprupp/testbed
     commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429

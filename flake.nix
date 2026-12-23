@@ -132,6 +132,9 @@
         nqe = final.callCabal2nix "nqe" nqe { };
         murmur3 = final.callCabal2nix "murmur3" murmur3 { };
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
+        # Warp reads each connection into blocks that recv takes with
+        # malloc; vendor/README.md says what this copy changes.
+        recv = hl.dontCheck (final.callCabal2nix "recv" ./vendor/recv-0.1.3 { });
         # time-manager 0.4 and later, which package.yaml requires: nixpkgs
         # has 0.3.2, whose timer edits queue up under load. Warp and its
         # chain below are the versions that accept 0.4 (network-run 0.6.0
