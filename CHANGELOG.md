@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   NixOS), and start 4.0.0. Either way it builds
   the new database from the node's files, hours on Bitcoin
   ([docs/bootstrap.md](docs/bootstrap.md)), and `/health` answers 503 with a
-  check `preparation` until it is done. The node and Redis are untouched. The
+  check `preparation` until it is done. A pod does not move to 4.0.0 by
+  itself: the tag of its image names a series, and it follows the newest
+  release of that series only ([docs/pod.md](docs/pod.md#updates)). The node and Redis are untouched. The
   design estimates the database at about 220 GB on Bitcoin, where RocksDB
   took 500 to 700 GB: an estimate, to be confirmed by a build. A
   reorganisation deeper than 100 blocks, which Bitcoin does not see, makes
@@ -120,17 +122,25 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   [haskoin-client](https://github.com/jprupp/haskoin-client)**, the package
   that holds them now that haskoin-core has only the Bitcoin types. The
   module names are the same.
-- **persist replaces cereal and bytes** as the one binary serialisation,
+- **bytewise replaces cereal and bytes** as the one binary serialisation,
   in the library, the program, the tests, the benchmark and the tools.
   What the store keeps in Redis, reads in the node's files and sends as JSON
   is unchanged: a test holds the record bytes of the database folder
-  (`Haskoin.Store.Database.GoldenSpec`).
+  (`Haskoin.Store.Database.CombineSpec`), and another the bytes of the
+  other stored values (`Haskoin.Store.Database.GoldenSpec`).
   A database of 3.0.0 does not open (see the entry on sediment above).
+- **The fleet tip no longer goes back after a loss of power.** A store takes
+  the keeping only when its newest block, and its node's best block, have
+  at least the work of the block that the last keeper held next. A fleet
+  whose stores and nodes all lost their newest blocks waits for the nodes to
+  hear them again, and keeps its pool. If those blocks are gone for good,
+  delete the key `fleet:next` in Redis
+  ([docs/keeper.md](docs/keeper.md#the-rules), rule 6).
 - **Temporary pins.** haskoin-core 5 and the libraries beside it
   (haskoin-client, sediment, bytewise, warpy, warpy-server,
   nqe, statsd-rupp, secp256k1-haskell, murmur3, testbed) are taken from a
-  commit of their master, in `stack.yaml` and `flake.nix`, until each has
-  a release; the bounds of `package.yaml` that wait for those releases are
+  commit of their master, or of a branch that `stack.yaml` names, in
+  `stack.yaml` and `flake.nix`, until each has a release; the bounds of `package.yaml` that wait for those releases are
   marked there.
 - **Valkey in the store's own folders.** The native installer and the NixOS
   module run each network's Valkey with its data in
@@ -154,9 +164,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `defaultBalVal` or `defaultTokBalVal` where you wrote `def`. Text is
   converted with `Data.Text`, and bytes are read as text leniently
   (`decodeUtf8Lenient`) where they were before, so no log line and no
-  answer changes. The temporary pins moved to the masters of haskoin-core,
-  haskoin-client and the other libraries that dropped the same two packages
-  (`defaultNoTx` and the like of haskoin-client).
+  answer changes. haskoin-core, haskoin-client and the other libraries of the
+  temporary pins dropped the same two packages (`defaultNoTx` and the like
+  of haskoin-client).
 
 ## [3.0.0] - 2026-12-17
 
@@ -199,8 +209,8 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (flat files, no RocksDB;
-   2.2.0 wrote 24) and nothing converts it; delete the old database folder. The store refuses another version and says
+4. **Build the database again.** Its format is new (version 33; 2.2.0 wrote
+   24) and nothing converts it. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
    files once the node has synced (the *bootstrap*,
@@ -224,7 +234,7 @@ Three words used below:
 6. **Run the store under a supervisor that restarts it.** A store that loses
    Redis now stops, naming it, where 2.2.0 answered 503.
 7. **Raise the limit of open files if the store asks** (`LimitNOFILE`): it
-   keeps every block file of the node open.
+   keeps every RocksDB file and every block file of the node open.
 8. **Check the command line and the environment** against the options below.
    A gone option is refused on the command line, but a gone environment
    variable is ignored: look for them. A variable whose value does not parse
@@ -266,8 +276,6 @@ Three words used below:
   chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
   has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)), and no
   limit on regtest; `-1` means no limit on any network.
-- **Ignored:** `--block-cache-mb` (`BLOCK_CACHE_MB`): RocksDB is gone. It is
-  accepted with one line in the log for the whole of 4.x.
 - **New:** `--node-blocks`, `--replace-old-database`, `--no-xpub-cache`
   (`NO_XPUB_CACHE`: this store does not use the xpub cache), and, for a
   Bitcoin Cash regtest, `--upgrade2027-activation-time`.
@@ -399,13 +407,6 @@ names (README, "Using it from Haskell").
 - **The fleet tip is the keeper's newest block**, where it was the newest
   block that every store had; a store that has not imported it yet waits
   for the import instead of answering 503.
-- **The fleet tip no longer goes back after a loss of power.** A store takes
-  the keeping only when its newest block, and its node's best block, have
-  at least the work of the block that the last keeper held next. A fleet
-  whose stores and nodes all lost their newest blocks waits for the nodes to
-  hear them again, and keeps its pool. If those blocks are gone for good,
-  delete the key `fleet:next` in Redis
-  ([docs/keeper.md](docs/keeper.md#the-rules), rule 6).
 - **Only the keeper writes the pool.** What the node keeps, replaces or
   drops decides what the pool holds; the store expires nothing by its own
   clock.
