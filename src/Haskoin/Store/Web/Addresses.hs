@@ -26,11 +26,16 @@ module Haskoin.Store.Web.Addresses
     handleTokenTxs,
     refStream,
     unspentStream,
+    mixedUnspentJson,
   )
 where
 
 import Control.Exception (throwIO)
-import Haskoin (KnownNetwork)
+import Data.ByteString.Builder qualified as BB
+import Data.ByteString.Builder.Extra qualified as BB
+import Data.ByteString.Lazy qualified as BL
+import Data.HashMap.Lazy qualified as HashMap
+import Haskoin (Address, KnownNetwork, addrJson)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -81,15 +86,36 @@ refStream = \case
     encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
 -- | The stream of unspent outputs read in pages, in hand if the first page
--- holds them all. Outputs of one address in a row share its JSON
--- ('unspentJsonList'): a long list is mostly of one address, and its JSON is
--- a fifth of the work of an output.
-unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
-unspentStream = \case
+-- holds them all, given what writes the JSON of each output of a page: the
+-- text of an address is a fifth of the work of an output, and is made once
+-- for its outputs in a page, by 'unspentJsonList' if they come in a row, as
+-- those of one address do, and by 'mixedUnspentJson' if not.
+unspentStream :: ([Unspent n] -> [BB.Builder]) -> Pages (Unspent n) -> Stream (Unspent n)
+unspentStream write = \case
   Pages xs [] -> streamOfEncoded (encoded xs)
   Pages xs more -> PagedEncoded defaultReadAhead (map (fmap (fmap encoded)) (return (Just xs) : more))
   where
-    encoded us = zipWith (\bytes value -> Encoded {bytes, value}) (unspentJsonList us) us
+    encoded us = zipWith (\bytes value -> Encoded {bytes, value}) (write us) us
+
+-- | The JSON of each unspent output of a list whose addresses come mixed, as
+-- those of several addresses do, given what writes the JSON of an address
+-- ('addrJson'). That is asked for twice at most for each address, however
+-- many outputs the address has: its first output is written as any other, and
+-- the bytes for the rest are made only if there is another.
+mixedUnspentJson :: forall n. (KnownNetwork n) => (Address n -> BB.Builder) -> [Unspent n] -> [BB.Builder]
+mixedUnspentJson write = go HashMap.empty
+  where
+    go :: HashMap.HashMap (Address n) BB.Builder -> [Unspent n] -> [BB.Builder]
+    go _ [] = []
+    go made (u : us) = case u.address of
+      Nothing -> unspentJsonWith (BB.byteString "null") u : go made us
+      Just a -> case HashMap.lookup a made of
+        Just json -> unspentJsonWith json u : go made us
+        Nothing -> unspentJsonWith (write a) u : go (HashMap.insert a (inBytes (write a)) made) us
+    inBytes =
+      BB.byteString
+        . BL.toStrict
+        . BB.toLazyByteStringWith (BB.untrimmedStrategy 128 BB.smallChunkSize) BL.empty
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
 -- transactions of an address, in pieces. Which transactions they are is
@@ -139,7 +165,7 @@ handleAddrUnspent ::
   GetAddrUnspent n ->
   IO (Stream (Unspent n))
 handleAddrUnspent st p (GetAddrUnspent addr pLimits) =
-  unspentStream <$> (p.query.addressesUnspentPages [addr] =<< paramToLimits st p False pLimits)
+  unspentStream unspentJsonList <$> (p.query.addressesUnspentPages [addr] =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/unspent?addresses=…@: unspent outputs of several addresses.
 handleAddrsUnspent ::
@@ -150,7 +176,7 @@ handleAddrsUnspent ::
   IO (Stream (Unspent n))
 handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
-  unspentStream <$> (p.query.addressesUnspentPages addrs =<< paramToLimits st p False pLimits)
+  unspentStream (mixedUnspentJson addrJson) <$> (p.query.addressesUnspentPages addrs =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an
 -- address, one per category (CashTokens). Empty on Bitcoin.
