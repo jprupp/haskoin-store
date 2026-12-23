@@ -436,7 +436,7 @@ checkReadable option path =
 -- opening: another process holds the database (most often a store that is
 -- still running, with the same @--dir@ and network), or the user may not
 -- write it. A folder that this store can never open (a manifest of another
--- format or unreadable, another version) is a 'DatabaseRefused', which
+-- format or unreadable, another version) is a t'Haskoin.Store.Prepare.DatabaseRefused', which
 -- ends the program with 78, not 1: see 'folderRefusal'. Only the opening is explained: once the action has started,
 -- an error of the action goes through as it is, since it is not about
 -- opening the database.
