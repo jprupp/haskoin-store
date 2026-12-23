@@ -18,7 +18,7 @@
 -- list), which have no checksum.
 module Haskoin.Store.Check
   ( databasesOf,
-    checkDatabase,
+    checkFolders,
     reportOf,
     shownSize,
   )
@@ -57,8 +57,8 @@ databasesOf dir Nothing = do
           else Right folders
 
 -- | Check each database: the lines to print, and whether all are sound.
-checkDatabase :: [FilePath] -> IO ([String], Bool)
-checkDatabase folders = do
+checkFolders :: [FilePath] -> IO ([String], Bool)
+checkFolders folders = do
   reports <- mapM (\f -> reportOf f <$> verify f) folders
   pure (concatMap fst reports, all snd reports)
 
