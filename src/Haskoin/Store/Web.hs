@@ -284,6 +284,8 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
+    methodGet,
+    methodHead,
     status429,
     status503,
     statusIsClientError,
@@ -296,7 +298,9 @@ import Network.Wai
     Request (..),
     ResponseReceived,
     mapResponseHeaders,
+    responseBuilder,
     responseStatus,
+    responseToStream,
   )
 import Network.Wai.Handler.Warp
   ( defaultSettings,
@@ -308,7 +312,6 @@ import Network.Wai.Handler.Warp qualified as Warp
 import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
 import Network.Wai.Handler.WebSockets (isWebSocketsReq)
 import Network.Wai.Internal (Response (ResponseStream))
-import Network.Wai.Middleware.Autohead (autohead)
 import Network.WebSockets
   ( PendingConnection,
     acceptRequest,
@@ -713,7 +716,7 @@ withWebApplication config serve = do
                         ( logged
                             . dated date
                             . Cors.anyOrigin
-                            . autohead
+                            . headed
                             . compressed
                             . counted metrics
                         )
@@ -816,6 +819,17 @@ withWebApplication config serve = do
 dated :: IORef Dated -> Middleware
 dated ref app req respond =
   app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
+
+-- | Answer a @HEAD@ as the @GET@ of the same address, with its status and
+-- headers and an empty body. A body in pieces is dropped unread, so what
+-- it would have fetched is not fetched.
+headed :: Middleware
+headed app req respond
+  | req.requestMethod == methodHead =
+      app req {requestMethod = methodGet} $ \res ->
+        let (status, headers, _) = responseToStream res
+         in respond (responseBuilder status headers mempty)
+  | otherwise = app req respond
 
 -- | The @Date@ header of now, to keep for @dateNow@.
 newDated :: IO (IORef Dated)

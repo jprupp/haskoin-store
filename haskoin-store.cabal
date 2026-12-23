@@ -293,7 +293,6 @@ library
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5

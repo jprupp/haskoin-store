@@ -151,7 +151,6 @@ library:
     # columns of the map of the chain (Haskoin.Store.Settled)
     - vector ^>= 0.13.2.0
     - wai ^>= 3.2.5
-    - wai-extra ^>= 3.1.18
     - wai-websockets ^>= 3.0.1.2
     - warp ^>= 3.4.17
     - warp-tls ^>= 3.4.14
