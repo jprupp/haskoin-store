@@ -25,6 +25,7 @@ module Haskoin.Store.Web.Addresses
     handleTokenUnspent,
     handleTokenTxs,
     refStream,
+    unspentStream,
   )
 where
 
@@ -84,7 +85,7 @@ refStream = \case
     encoded p = [Encoded {bytes = refJson p i, value = refAt p i} | i <- [0 .. refCount p - 1]]
 
 -- | The stream of unspent outputs read in pages, in hand if the first page
--- holds them all. The pages after it are written as 'encodedUnspents'.
+-- holds them all. The pages after it are written as @encodedUnspents@.
 unspentStream :: (KnownNetwork n) => Pages (Unspent n) -> Stream (Unspent n)
 unspentStream = \case
   Pages xs [] -> streamOf xs
@@ -98,7 +99,11 @@ unspentStream = \case
 encodedUnspents :: forall n. (KnownNetwork n) => [Unspent n] -> [Encoded (Unspent n)]
 encodedUnspents = go Nothing HashMap.empty
   where
-    go :: Maybe (Address n, BB.Builder) -> HashMap.HashMap (Address n) BB.Builder -> [Unspent n] -> [Encoded (Unspent n)]
+    go ::
+      Maybe (Address n, BB.Builder) ->
+      HashMap.HashMap (Address n) BB.Builder ->
+      [Unspent n] ->
+      [Encoded (Unspent n)]
     go _ _ [] = []
     go before made (u : us) = case u.address of
       Nothing -> with (BB.byteString "null") : go before made us
