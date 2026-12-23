@@ -8,9 +8,9 @@
 --
 -- The store's folder of flat files: the handle of the library
 -- ("Sediment") with the tables of "Haskoin.Store.Database.Schema", and
--- what the store keeps beside it in memory: the records of the blocks of
--- the last view taken, to make those of the next one, and the blocks that
--- this process took back.
+-- what the store keeps beside it in memory: the blocks of the last view
+-- taken, to make those of the next one, and the blocks that this process
+-- took back.
 --
 -- A t'Held' is one view of the folder with its t'Chain': what the reads of
 -- "Haskoin.Store.Database.Chain" read. A view does not change. It keeps
@@ -172,7 +172,7 @@ data Folder = Folder
     -- | the address key of the folder: SipHash-2-4 with 128 bits, keyed
     -- with the seed of the folder
     keyed :: ByteString -> ByteString,
-    -- | the records of the blocks of the last view taken, for the next
+    -- | the blocks of the last view taken, for the next
     latest :: !(MVar Blocks),
     -- | the blocks that this process took back, newest first; one that
     -- was pushed again since may still be here ('takeHeld')
@@ -195,8 +195,8 @@ data FolderFailure
   | -- | the folder records this version of the database, not the store's
     -- ('storeVersion'; "Haskoin.Store.Database.Version")
     OtherStoreVersion !FilePath !ByteString
-  | -- | the records of the blocks of a view do not decode, or are not of
-    -- its step
+  | -- | the records of the blocks of a view are refused, or are not of its
+    -- step
     BrokenBlocks !String
   | -- | the tag of the mended places does not decode
     BrokenMended !String
@@ -355,7 +355,7 @@ chainViewOf folder v =
     allNames = map (.name) sc.arrays <> map (.name) sc.slots <> map (.name) sc.indexes <> map (.name) sc.runs
 
 -- | The newest view of the folder, with its chain, retained: release it
--- with 'releaseHeld'. The records of its blocks are made from those of the
+-- with 'releaseHeld'. Its blocks in memory are made from those of the
 -- last view taken. Records that are broken are thrown as 'BrokenBlocks'.
 takeHeld :: Folder -> Network n -> Int -> Maybe DataMetrics -> IO (Held n)
 takeHeld folder net spanBits metrics = mask_ $ S.current folder.sediment >>= heldFrom folder net spanBits metrics

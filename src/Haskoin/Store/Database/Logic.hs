@@ -264,14 +264,15 @@ takeBack r h = do
               Just height
                 | height == 0 -> return (Left BestBlockNotFound)
                 | otherwise -> do
-                    let bhead = (recordHead height best) {main = False}
-                    txids <- C.blockTxIds c (recordHead height best)
-                    return (Right (height, best, bhead, txids))
+                    record <- C.recordAt c height h
+                    let bhead = recordHead height record
+                    txids <- C.blockTxIds c bhead
+                    return (Right (height, record, bhead {main = False}, txids))
   case found of
     Left e -> return (Left (NotToTakeBack e))
-    Right (height, best, bhead, txids) -> do
-      let parent = StepId {height = height - 1, hash = encodeSmall best.header.prev}
-      rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids, places = BlockFileVal {block = best.block, undo = best.undo}}] >>= \case
+    Right (height, record, bhead, txids) -> do
+      let parent = StepId {height = height - 1, hash = encodeSmall record.header.prev}
+      rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids, places = BlockFileVal {block = record.block, undo = record.undo}}] >>= \case
         Left e -> return (Left (StepsNotDropped e))
         Right () -> return (Right TakenBack {hash = h, head = bhead})
   where

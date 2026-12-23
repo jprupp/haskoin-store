@@ -35,7 +35,7 @@
 --
 -- = The chain in memory
 --
--- Each view holds the records of the main chain in memory
+-- Each view holds the blocks of the main chain in memory
 -- ("Haskoin.Store.Database.Blocks"), made from those of the last view
 -- taken, which it shares but for its newest blocks. A request that reads
 -- through a view finds its blocks there.

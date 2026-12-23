@@ -1,43 +1,52 @@
 {-# LANGUAGE RecordWildCards #-}
 
-module Haskoin.Store.Database.BlocksSpec (moreOf, spec) where
+module Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, spec) where
 
+import Control.Exception (evaluate)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Either (isLeft)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin (BlockHash, BlockHeader (..), genesisBlock, headerHash)
 import Haskoin qualified
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
+import System.Mem (performMajorGC)
 import Test.Hspec
 import Test.QuickCheck
 
 spec :: Spec
-spec = describe "The records of the blocks in memory" $ do
+spec = describe "The blocks in memory" $ do
   it "hold the blocks added, past the end of a chunk" $
-    checks (added [0 .. 599]) [0 .. 599]
+    checks (added [0 .. 2499]) [0 .. 2499]
   it "are the same when the blocks come one by one" $
-    checks (foldl (\b h -> more [h] b) Blocks.noBlocks [0 .. 299]) [0 .. 299]
-  it "forget the blocks above a height, and take others there" $
+    checks (foldl (\b h -> more [h] b) Blocks.noBlocks [0 .. 1099]) [0 .. 1099]
+  it "forget the blocks above a height, and take others there, found by hash in a table from before, or in a new one" $
     property . withMaxSuccess 10 $
-      forAll ((,,) <$> choose (1, 600) <*> choose (0, 600) <*> choose (1, 300)) $ \(n, kept, new) -> do
+      forAll ((,,) <$> choose (1, 2000) <*> choose (0, 2000) <*> choose (1, 700)) $ \(n, kept, new) -> do
         let left = min n kept
-            blocks = more [1000 + fromIntegral left .. 999 + fromIntegral (left + new)] (Blocks.truncate kept (added [0 .. fromIntegral n - 1]))
-        checks blocks (take left [0 ..] <> [1000 + fromIntegral left .. 999 + fromIntegral (left + new)])
-        [Blocks.heightOf blocks (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]] `shouldSatisfy` all (== Nothing)
-  it "find thousands of blocks by hash, sorted or added since" $
-    checks (more [5000 .. 5100] (added [0 .. 4999])) [0 .. 5100]
+            others = [10000 + fromIntegral left .. 9999 + fromIntegral (left + new)]
+            blocks = more others (Blocks.truncate kept (Blocks.indexed (added [0 .. fromIntegral n - 1])))
+        forM_ [blocks, Blocks.indexed blocks] $ \these -> do
+          checks these (take left [0 ..] <> others)
+          [Blocks.heightOf these (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]] `shouldSatisfy` all (== Nothing)
+  it "find thousands of blocks by hash, in the table or added since" $ do
+    let blocks = more [5000 .. 5100] (Blocks.indexed (added [0 .. 4999]))
+    checks blocks [0 .. 5100]
+    map (Blocks.heightOf blocks . hashOf) [6000 .. 6999] `shouldSatisfy` all (== Nothing)
   it "find the block of a tx number among blocks of any number of transactions, in any chunk" $
-    property . withMaxSuccess 10 . forAll (counts 700) $ \ks ->
+    property . withMaxSuccess 10 . forAll (counts 2500) $ \ks ->
       findsNumbers (moreOf ks Blocks.noBlocks) ks
   it "find it after blocks were forgotten on each side of the start of a chunk, and others taken there" $
     property . withMaxSuccess 5 $
-      forAll ((,) <$> counts 700 <*> counts 300) $ \(ks, others) ->
-        forM_ [255, 256, 257, 511, 512, 513] $ \kept -> do
+      forAll ((,) <$> counts 2500 <*> counts 1100) $ \(ks, others) ->
+        forM_ [near + chunk | chunk <- [Blocks.chunkRows, 2 * Blocks.chunkRows], near <- [-1, 0, 1]] $ \kept -> do
           let left = Blocks.truncate kept (moreOf ks Blocks.noBlocks)
           findsNumbers left (take kept ks)
           -- the numbers of the blocks forgotten are of no block
@@ -58,19 +67,44 @@ spec = describe "The records of the blocks in memory" $ do
     Blocks.placesOf blocks (VU.fromList [5, 0, 7, 6]) `shouldBe` Left 7
     Blocks.placesOf blocks (VU.fromList [5, 3, 2, 1, 0]) `shouldBe` Right (VU.fromList [(2, 2), (2, 0), (1, 0), (0, 1), (0, 0)])
     Blocks.placesOf Blocks.noBlocks (VU.fromList [0]) `shouldBe` Left 0
-  it "give what a body needs of a block, as the whole record has it" $
-    property . withMaxSuccess 20 $
+  it "give of each block what its whole record has" $
+    property . withMaxSuccess 10 $
       forAll (vectorOf 300 anyRecord) $ \records -> do
         let blocks = either error id (Blocks.append (BS.concat (map encodeBlockRecord records)) Blocks.noBlocks)
-            wanted r = Blocks.BodyBlock {hash = r.hash, time = r.header.timestamp, count = r.count, firstOutput = r.firstOutput, places = BlockFileVal {block = r.block, undo = r.undo}}
-        map (Blocks.bodyAt blocks) [0 .. 299] `shouldBe` map (Just . wanted) records
-        Blocks.bodyAt blocks 300 `shouldBe` Nothing
-  it "refuse bytes that are not whole records" $
-    either (const Nothing) (Just . Blocks.size) (Blocks.append (BS.drop 1 (record 0 0)) Blocks.noBlocks) `shouldBe` Nothing
+            wanted r =
+              Blocks.Row
+                { hash = r.hash,
+                  time = r.header.timestamp,
+                  count = r.count,
+                  first = r.first,
+                  firstOutput = r.firstOutput,
+                  outputCount = r.outputCount,
+                  places = BlockFileVal {block = r.block, undo = r.undo}
+                }
+        map (Blocks.rowAt blocks) [0 .. 299] `shouldBe` map (Just . wanted) records
+        Blocks.newest blocks `shouldBe` Just (wanted (last records))
+        Blocks.rowAt blocks 300 `shouldBe` Nothing
+  it "refuse bytes that are not whole records, and a record that does not decode" $ do
+    let refusal bytes = either Just (const Nothing) (Blocks.append bytes (added [0, 1]))
+        broken = BS.take 220 (record 3 3) <> "\x02\0\0\0"
+    refusal (BS.drop 1 (record 2 2)) `shouldBe` Just "records of blocks in 223 bytes"
+    refusal (record 2 2 <> broken) `shouldBe` Just "block at height 3: 2 for whether it has an undo record"
+    decodeBlockRecord broken `shouldSatisfy` isLeft
+    refusal (record 2 2 <> record 3 3) `shouldBe` Nothing
+  inProcessOfItsOwn [] "keep their full chunks out of the heap of GHC" $ do
+    requireHeapStats
+    let live = performMajorGC >> (.gc.gcdetails_live_bytes) <$> getRTSStats
+        rows = 20 * Blocks.chunkRows
+    empty <- live
+    blocks <- evaluate (Blocks.indexed (added [0 .. fromIntegral rows - 1]))
+    held <- live
+    Blocks.size blocks `shouldBe` rows
+    -- the table of the hashes and little else: the rows are 1.6 MiB
+    toInteger held - toInteger empty `shouldSatisfy` (< 512 * 1024)
   it "of an empty folder give nothing" $ do
     Blocks.size Blocks.noBlocks `shouldBe` 0
-    Blocks.at Blocks.noBlocks 0 `shouldBe` Nothing
-    Blocks.bodyAt Blocks.noBlocks 0 `shouldBe` Nothing
+    Blocks.rowAt Blocks.noBlocks 0 `shouldBe` Nothing
+    Blocks.heightOf Blocks.noBlocks (hashOf 0) `shouldBe` Nothing
     Blocks.newest Blocks.noBlocks `shouldBe` Nothing
     Blocks.heightOfNumber Blocks.noBlocks 0 `shouldBe` Nothing
 
@@ -82,7 +116,7 @@ checks blocks seeds = do
       heights = [0 .. fromIntegral n - 1]
   Blocks.size blocks `shouldBe` n
   map (Blocks.hashAt blocks) heights `shouldBe` map (Just . hashOf) seeds
-  map (fmap (.hash) . Blocks.at blocks) heights `shouldBe` map (Just . hashOf) seeds
+  map (fmap (.hash) . Blocks.rowAt blocks) heights `shouldBe` map (Just . hashOf) seeds
   map (Blocks.heightOf blocks . hashOf) seeds `shouldBe` map Just heights
   (Blocks.newest blocks >>= Blocks.heightOf blocks . (.hash)) `shouldBe` Just (fromIntegral n - 1)
   map (Blocks.heightOfNumber blocks) (concat [[firstOf h, firstOf h + 2] | h <- heights]) `shouldBe` concat [[Just h, Just h] | h <- heights]
@@ -91,7 +125,7 @@ checks blocks seeds = do
   map (Blocks.numbersAt blocks) heights `shouldBe` map Just numbers
   map (Blocks.blockOfNumber blocks . (.first)) numbers `shouldBe` map Just numbers
   Blocks.numbersAt blocks (fromIntegral n) `shouldBe` Nothing
-  Blocks.at blocks (fromIntegral n) `shouldBe` Nothing
+  Blocks.rowAt blocks (fromIntegral n) `shouldBe` Nothing
 
 -- | The blocks, from height 0, have these numbers of transactions: each is
 -- found by its first tx number, one in its middle and its last, and the
@@ -120,14 +154,17 @@ firsts = scanl (\n k -> n + fromIntegral k) 0
 counts :: Int -> Gen [Word32]
 counts n = vectorOf n (frequency [(4, choose (1, 3)), (1, choose (4, 5000))])
 
+-- | The blocks of the seeds given, from height 0.
 added :: [Word32] -> Blocks.Blocks
 added seeds = more seeds Blocks.noBlocks
 
 -- | Blocks with the seeds given after others.
 more :: [Word32] -> Blocks.Blocks -> Blocks.Blocks
-more seeds blocks =
-  either error id $
-    Blocks.append (BS.concat (zipWith record [fromIntegral (Blocks.size blocks) ..] seeds)) blocks
+more seeds blocks = either error id (Blocks.append (recordsFrom (fromIntegral (Blocks.size blocks)) seeds) blocks)
+
+-- | The records of the blocks of the seeds given, from a height up.
+recordsFrom :: Word32 -> [Word32] -> ByteString
+recordsFrom height = BS.concat . zipWith record [height ..]
 
 -- | Blocks with these numbers of transactions after others.
 moreOf :: [Word32] -> Blocks.Blocks -> Blocks.Blocks
@@ -141,6 +178,7 @@ moreOf ks blocks = either error id (Blocks.append (BS.concat (zipWith3 of' [size
 firstOf :: Word32 -> Word64
 firstOf height = 3 * fromIntegral height
 
+-- | The hash of the block of a seed.
 hashOf :: Word32 -> BlockHash
 hashOf = headerHash . headerOf
 

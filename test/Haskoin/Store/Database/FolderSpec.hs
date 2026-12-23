@@ -22,7 +22,7 @@ import Control.Concurrent.Async (Async, ExceptionInLinkedThread (..), asyncThrea
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, withMVar)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (fromException)
-import Control.Monad (foldM, forM_, void)
+import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B8
 import Data.List (isPrefixOf, isSuffixOf)
@@ -30,6 +30,7 @@ import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
 import GHC.Conc (BlockReason (BlockedOnSTM), ThreadStatus (ThreadBlocked))
 import Haskoin (BlockHash, Net (BtcRegTest), btcRegTest, headerHash)
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Database.BlockIndex
 import Haskoin.Store.Database.Chain qualified as C
@@ -43,6 +44,7 @@ import Haskoin.Store.Database.Logic
     writerFolder,
   )
 import Haskoin.Store.Database.Mended (isOver, maxMended, mendedCount)
+import Haskoin.Store.Database.PlainChain (chainFrom)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), readerOf)
 import Haskoin.Store.Database.Schema (mendedTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
@@ -51,7 +53,7 @@ import Haskoin.Store.Integration.Backoff (blockedWithin)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepared (ImportException (..))
-import Haskoin.Store.TestBlocks (nextBlock)
+import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock)
 import Sediment (Step (..), StepId (..))
 import Sediment qualified as S
 import Sediment.Handle (Published (..), Sediment (..))
@@ -235,6 +237,21 @@ spec = describe "The changes of the folder" $ do
           C.getBlocksAtHeight held.chain b.height `shouldReturn` [hashOf b]
         withHeld folder r.net r.spanBits r.metrics $ \now ->
           C.getBlocksAtHeight now.chain b.height `shouldReturn` [hashOf b]
+    it "give the head of each block of its own chain, in the files or in memory, when others have its place" $
+      withDir $ \dir -> withReader dir $ \folder r -> do
+        low <- grow r 4 (genesisNode btcRegTest)
+        old <- branch r 600 low
+        withHeld folder r.net r.spanBits r.metrics $ \older -> do
+          forM_ (reverse old) $ \b -> back r (hashOf b) `shouldReturn` Right ()
+          new <- branch r 1200 low
+          _ <- grow r 6 (last new)
+          settled <- fold folder
+          settled `shouldSatisfy` (> (last new).height)
+          withHeld folder r.net r.spanBits r.metrics $ \now -> do
+            let headers chain = mapM (fmap (fmap (.header)) . C.getBlockHead chain . hashOf)
+            headers older.chain (low : old) `shouldReturn` map (Just . (.header)) (low : old)
+            headers now.chain (low : new) `shouldReturn` map (Just . (.header)) (low : new)
+            headers older.chain new `shouldReturn` [Nothing, Nothing]
   describe "with a layer that is full" $ do
     it "wait before the next step, and go on after a fold" $
       withDir $ \dir -> withFolder dir False small $ \folder -> do
@@ -324,6 +341,12 @@ grow r n parent = foldM (\on _ -> put on) parent [1 .. n]
     put on = do
       let (block, node) = nextBlock on.height on.header []
       importBlock r block node >>= either (fail . show) (const (return node))
+
+-- | Two blocks with only a coinbase, on a block, with so many seconds
+-- between them.
+branch :: DatabaseReader 'BtcRegTest -> Word32 -> BlockNode -> IO [BlockNode]
+branch r apart parent = forM (chainFrom apart parent [[coinbaseTx (parent.height + n)] | n <- [1, 2]]) $ \(block, node) ->
+  importBlock r block node >>= either (fail . show) (const (return node))
 
 -- | One block with only a coinbase, on a block, with its places.
 growAt :: DatabaseReader 'BtcRegTest -> BlockFileVal -> BlockNode -> IO BlockNode

@@ -62,7 +62,7 @@ import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..), TxRef (..), Unspent (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex qualified as NI
 import Haskoin.Store.Database.Blocks qualified as Blocks
-import Haskoin.Store.Database.BlocksSpec (moreOf)
+import Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom)
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
@@ -161,7 +161,34 @@ spec = describe "The reads of a view of the sediment folder" $ do
     gives [10, 12, 12, 11, 3000, 10] [(10, 1), (11, 2), (3000, 1), (10, 1)]
     C.refPage chain (VU.fromList [5000, 4999]) `shouldThrow` (== C.TxIdsMissing 5000 1)
     C.refPage chain (VU.fromList [5010, 4999]) `shouldThrow` (== C.NumberUnknown 5010)
+  it "read the records of the blocks that are missing, those of a chunk at a time, and no others" $ do
+    (view, reads') <- counted (blocksView [0 .. 2499])
+    let given others = C.readBlocks view others >>= either fail return
+        holdsAll blocks = map (Blocks.hashAt blocks) [0 .. 2500] `shouldBe` map (Just . hashOf) [0 .. 2499] <> [Nothing]
+    blocks <- given Blocks.noBlocks
+    holdsAll blocks
+    reads' `shouldReturn` [(blocksName, 0, 1024), (blocksName, 1024, 1024), (blocksName, 2048, 452)]
+    _ <- given blocks
+    reads' `shouldReturn` []
+    -- two blocks of the other step are not of this one
+    given (added ([0 .. 1499] <> [9000, 9001])) >>= holdsAll
+    reads' `shouldReturn` [(blocksName, from, n) | (from, n) <- [(1501, 1), (1500, 1), (1499, 1), (1500, 548), (2048, 452)]]
+  it "read the record of a block for its head, and refuse one of another block" $ do
+    (view, reads') <- counted (blocksView [0 .. 9])
+    blocks <- C.readBlocks view Blocks.noBlocks >>= either fail return
+    _ <- reads'
+    let chainOver v = C.chainWith btcRegTest keyedHash 3 Nothing [] v blocks
+        headIn v h = C.getBlockHead (chainOver v) h
+    fmap (\b -> (b.height, headerHash b.header, b.first)) <$> headIn view (hashOf 7) `shouldReturn` Just (7, hashOf 7, 21)
+    reads' `shouldReturn` [(blocksName, 7, 1)]
+    headIn view (hashOf 10) `shouldReturn` Nothing
+    reads' `shouldReturn` []
+    headIn (blocksView ([0 .. 6] <> [100 .. 102])) (hashOf 7) `shouldThrow` anyIOException
   where
+    -- the view of a folder with only the records of the blocks of these seeds
+    blocksView seeds =
+      mapView (Map.singleton blocksName (blockRecordSize, recordsFrom 0 seeds)) (0, Map.empty) Map.empty Map.empty $
+        StepId (fromIntegral (length seeds) - 1) (encode (hashOf (last seeds)))
     folding = FolderOptions {keep = 2, foldEvery = 1, joinAbove = 1024 * 1024}
     quickCheck' p =
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case

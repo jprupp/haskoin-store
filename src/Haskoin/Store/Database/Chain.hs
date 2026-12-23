@@ -32,6 +32,7 @@ module Haskoin.Store.Database.Chain
     count,
     getBestBlock,
     getBlocksAtHeight,
+    recordAt,
     getBlockHead,
     getBlock,
     blockTxIds,
@@ -127,7 +128,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, maybeToList)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Foreign.Marshal.Utils (copyBytes)
@@ -143,6 +144,7 @@ import Haskoin
     Tx (..),
     TxHash,
     TxOut (..),
+    blockHashToHex,
     eitherToMaybe,
     headerHash,
     scriptToAddressBS,
@@ -270,8 +272,8 @@ data LeftBlock = LeftBlock
     places :: !BlockFileVal
   }
 
--- | What the reads read: a view, the records of the blocks of the main
--- chain (all of @blocks@, read once: "Haskoin.Store.Database.Blocks"), and
+-- | What the reads read: a view, the blocks of the main chain (a part of
+-- each record of @blocks@, read once: "Haskoin.Store.Database.Blocks"), and
 -- the blocks taken back, newest first.
 data Chain n = Chain
   { view :: !ChainView,
@@ -286,8 +288,8 @@ data Chain n = Chain
     metrics :: !(Maybe DataMetrics)
   }
 
--- | A t'Chain' of a view, with the records of @blocks@ read from it
--- ('readBlocks'), or why they do not decode.
+-- | A t'Chain' of a view, with its blocks read from it ('readBlocks'), or
+-- why they are refused.
 newChain ::
   Network n ->
   (ByteString -> ByteString) ->
@@ -299,8 +301,8 @@ newChain ::
 newChain net keyed spanBits metrics left view =
   fmap (chainWith net keyed spanBits metrics left view) <$> readBlocks view Blocks.noBlocks
 
--- | A t'Chain' of a view and the records of its blocks, which must be
--- those of the view's step ('readBlocks').
+-- | A t'Chain' of a view and its blocks, which must be those of the view's
+-- step ('readBlocks').
 chainWith ::
   Network n ->
   (ByteString -> ByteString) ->
@@ -313,10 +315,11 @@ chainWith ::
 chainWith net keyed spanBits metrics left view blocks =
   Chain {view, net, blocks, left, keyed, spanBits, metrics}
 
--- | The records of the blocks of a view, given those of another step, or
--- why they are refused. Blocks above the last one that both have are
--- dropped, and those that are missing are read, in one read. It reads
--- nothing when the blocks given are those of the view.
+-- | The blocks of a view, given those of another step, or why they are
+-- refused. Blocks above the last one that both have are dropped, and the
+-- records of those that are missing are read, so many at a time that the
+-- bytes of all of them are never held at once. It reads nothing when the
+-- blocks given are those of the view.
 readBlocks :: ChainView -> Blocks -> IO (Either String Blocks)
 readBlocks view before = case view.step of
   Nothing -> return (Right Blocks.noBlocks)
@@ -329,17 +332,29 @@ readBlocks view before = case view.step of
           then return (Right (Blocks.truncate total before))
           else do
             common <- lastShared (min total (Blocks.size before))
-            bytes <- view.element blocksName (fromIntegral common) (total - common)
-            return $
-              if BS.length bytes /= (total - common) * blockRecordSize
-                then Left ("the view has " <> show total <> " blocks, and gives " <> show (BS.length bytes) <> " bytes of those from height " <> show common)
-                else do
-                  blocks <- Blocks.append bytes (Blocks.truncate common before)
-                  if (encodeSmall <$> Blocks.hashAt blocks tip.height) == Just tip.hash
-                    then Right blocks
-                    else Left ("the last of the " <> show total <> " blocks is not the block of the view's step")
+            added <- addUpTo total (Blocks.truncate common before)
+            return $ do
+              blocks <- added
+              if (encodeSmall <$> Blocks.hashAt blocks tip.height) == Just tip.hash
+                then Right $! Blocks.indexed blocks
+                else Left ("the last of the " <> show total <> " blocks is not the block of the view's step")
       else return (Left ("the view is at height " <> show tip.height <> " and has " <> show total <> " blocks"))
   where
+    -- each read ends where a chunk of the blocks does
+    addUpTo total blocks
+      | missing <= 0 = return (Right blocks)
+      | otherwise = do
+          bytes <- view.element blocksName (fromIntegral from) n
+          if BS.length bytes == n * blockRecordSize
+            then either (return . Left) (addUpTo total) (Blocks.append bytes blocks)
+            else return (Left (short total (BS.length bytes) n from))
+      where
+        from = Blocks.size blocks
+        missing = total - from
+        n = min missing (Blocks.chunkRows - from `mod` Blocks.chunkRows)
+    short total bytes n from =
+      unwords
+        ["the view has", show total, "blocks, and gives", show bytes, "bytes of", show n, "of them from height", show from]
     -- how many blocks from the genesis block up are the same, of so many
     lastShared 0 = return 0
     lastShared n = do
@@ -384,9 +399,19 @@ orFail what = either (throwIO . userError . ((what <> ": ") <>)) return
 -- Blocks
 -------------------------------------------------------------------------------
 
--- | The record of the block of the main chain at a height.
-recordAt :: Chain n -> BlockHeight -> Maybe BlockRecord
-recordAt c = Blocks.at c.blocks
+-- | The whole record of a block of the main chain, given its height and its
+-- hash, which 'blocks' has: one read of the view. The blocks in memory are
+-- those of the same view, so the record is that of the block. One of another
+-- block is an error: the folder contradicts itself.
+recordAt :: Chain n -> BlockHeight -> BlockHash -> IO BlockRecord
+recordAt c height h = do
+  record <- orFail "blocks" . decodeBlockRecord =<< c.view.element blocksName (fromIntegral height) 1
+  unless (record.hash == h) $
+    throwIO . userError . unwords $
+      ["blocks: the record at height", show height, "is that of block", hex record.hash <> ", not of", hex h]
+  return record
+  where
+    hex = show . blockHashToHex
 
 -- | Hash of the best block, if the folder has any.
 getBestBlock :: Chain n -> IO (Maybe BlockHash)
@@ -398,17 +423,18 @@ getBestBlock c = do
 -- back, newest first.
 getBlocksAtHeight :: Chain n -> BlockHeight -> IO [BlockHash]
 getBlocksAtHeight c h = do
-  let found = [r.hash | Just r <- [recordAt c h]] <> [l.hash | l <- c.left, l.head.height == h]
+  let found = maybeToList (Blocks.hashAt c.blocks h) <> [l.hash | l <- c.left, l.head.height == h]
   unless (null found) $ count c $ \s -> incrementCounter s.dataBlockCount (length found)
   return found
 
 -- | The head of a block, without the ids of its transactions: of the main
--- chain, or one taken back. Its slot is its first tx number.
+-- chain, which takes a read of its record ('recordAt'), or one taken back.
+-- Its slot is its first tx number.
 getBlockHead :: Chain n -> BlockHash -> IO (Maybe BlockHead)
 getBlockHead c h = do
-  let found = case Blocks.heightOf c.blocks h of
-        Just height | Just r <- recordAt c height -> Just (recordHead height r)
-        _ -> (.head) <$> leftBlock c h
+  found <- case Blocks.heightOf c.blocks h of
+    Just height -> Just . recordHead height <$> recordAt c height h
+    Nothing -> return ((.head) <$> leftBlock c h)
   mapM_ (\_ -> count c $ \s -> incrementCounter s.dataBlockCount 1) found
   return found
 
@@ -453,7 +479,7 @@ txIdPages c b n = [txIdsFrom c b start k | (start, k) <- spans]
 txIdsFrom :: Chain n -> BlockHead -> Int -> Int -> IO [TxHash]
 txIdsFrom c b start n
   | n <= 0 = return []
-  | Just r <- recordAt c =<< Blocks.heightOf c.blocks h = do
+  | Just r <- Blocks.rowAt c.blocks =<< Blocks.heightOf c.blocks h = do
       let from = r.first + fromIntegral start
       bytes <- c.view.element txsName from n
       unless (BS.length bytes == n * txRecordSize) $ throwIO (TxIdsMissing from n)
@@ -501,8 +527,8 @@ rowEntries c a sp bytes =
     Right es -> return es
     Left e -> throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e))
 
--- | What finds the block of a tx number: the records of the blocks, and
--- the block found last, as the numbers of a history come many to a block.
+-- | What finds the block of a tx number: the blocks in memory, and the
+-- block found last, as the numbers of a history come many to a block.
 data Places = Places !Blocks !(IORef Found)
 
 -- | The first number of the block found last, the first after it, and
@@ -922,7 +948,7 @@ checkSlots c = return $ case Blocks.newest c.blocks of
 -- outputs it has: up to those of the next transaction, or all that are
 -- left of its block for the last one.
 outputsOf :: Chain n -> Placed -> IO (Word64, Word32)
-outputsOf c t = case recordAt c t.ref.height of
+outputsOf c t = case Blocks.rowAt c.blocks t.ref.height of
   Nothing -> throwIO (PlaceUnknown t.ref)
   Just r ->
     let first = t.record.firstOutput

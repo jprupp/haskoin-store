@@ -211,7 +211,7 @@ readTx r c relocating h ref records finish = case ref of
     | [tx] <- (genesisBlock @n).txs,
       txHash tx == h ->
         finish Body {bytes = encode tx, time = fromIntegral (genesisBlock @n).header.timestamp, firstOutput = 0, coins = noCoins}
-  BlockRef {height, position} -> case Blocks.bodyAt c.blocks height of
+  BlockRef {height, position} -> case Blocks.rowAt c.blocks height of
     Nothing -> missing "no block of the main chain at its height"
     Just b
       | position >= b.count -> missing "its block has fewer transactions"

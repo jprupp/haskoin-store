@@ -114,10 +114,10 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
+import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
-import Haskoin.Store.Database.Records (blockRecordSize)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
 import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
@@ -1223,17 +1223,18 @@ hears bed = withRamDir $ \dir -> do
       return (length (filter (\l -> "for its mempool" `isInfixOf` l || "Reading the mempool" `isInfixOf` l) said))
 
 -- | The heap of a store does not grow with the blocks that it follows, but
--- for the record of each.
+-- for the entry of each in the table of the hashes.
 --
 -- The store follows the node to its tip, and the heap is measured once it
 -- is quiet; the node then finds many blocks more, in pieces, and the heap
 -- is measured again once the store has them and is quiet. Measured in the
 -- middle of its work, the heap holds what a step keeps of its last block,
 -- whichever the sample catches, so it is measured quiet at both ends. The
--- store holds the record of each block of the main chain by design
--- ("Haskoin.Store.Database.Blocks"): the limit is that and a little more,
--- small enough to fail a leak of a hundred bytes a block. The test
--- suite runs with @+RTS -T@; without it, the test fails.
+-- store holds a row for each block of the main chain by design
+-- ("Haskoin.Store.Database.Blocks"), but only those of the newest chunk are
+-- in the heap. The limit is that chunk, the table and a little more, small
+-- enough to fail a leak of a hundred bytes a block. The test suite runs
+-- with @+RTS -T@; without it, the test fails.
 --
 -- What is measured is the store alone: no web server and a logger that
 -- keeps nothing. Two buffers that are bounded by design would fill during
@@ -1252,10 +1253,11 @@ heapFlat bed = do
       reaches store 120
       late <- rested
       let growth = fromIntegral late - fromIntegral early :: Integer
-      growth `shouldSatisfy` (< 256 * 1024 + 2000 * recordInMemory)
+      growth `shouldSatisfy` (< 64 * 1024 + newestChunk + 2000 * tableEntry)
   where
-    -- the record of a block, and its entry of the index by hash
-    recordInMemory = fromIntegral blockRecordSize + 16
+    newestChunk = fromIntegral (Blocks.chunkRows * Blocks.rowSize)
+    -- a table has three slots of 4 bytes for two blocks
+    tableEntry = 6
     silent = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
     -- the store has the best block of its node, within so many seconds
     reaches store seconds = do

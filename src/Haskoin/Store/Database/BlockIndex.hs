@@ -97,7 +97,6 @@ import Haskoin.Store.Database.Folder
     unsettledMoves,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
-import Haskoin.Store.Database.Records (BlockRecord (..))
 import Haskoin.Store.Database.Schema (blockModeTag, leftForGoodTag)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..))
 import Haskoin.Store.NodeFiles (Place (..))
@@ -128,10 +127,10 @@ getBlockFileVal r h =
     Just v -> return (Just v)
     Nothing -> withChain r $ \c -> return (recordedPlaces c h)
 
--- | 'getBlockFileVal' of a block whose record the caller has: no view is
+-- | 'getBlockFileVal' of a block whose row the caller has: no view is
 -- taken, so the places are never missing because the newest view has no
 -- such block any more.
-placesOf :: DatabaseReader n -> Blocks.BodyBlock -> IO BlockFileVal
+placesOf :: DatabaseReader n -> Blocks.Row -> IO BlockFileVal
 placesOf r b = fromMaybe b.places <$> movedPlaces (readerFolder r) b.hash
 
 -- | The places of the blocks of the main chain, as one view has them. They
@@ -153,7 +152,7 @@ mainPlaces :: DatabaseReader n -> IO (Maybe MainPlaces)
 mainPlaces r = do
   blocks <- withChain r (return . (.blocks))
   moved <- movedNow (readerFolder r)
-  let placesAt h = Blocks.bodyAt blocks h <&> \b -> (b.hash, fromMaybe b.places (moved >>= ($ b.hash)))
+  let placesAt h = Blocks.rowAt blocks h <&> \b -> (b.hash, fromMaybe b.places (moved >>= ($ b.hash)))
   return $
     Blocks.newest blocks <&> \b ->
       MainPlaces
@@ -198,7 +197,7 @@ settledPlaces r =
 recordedPlaces :: Chain n -> BlockHash -> Maybe BlockFileVal
 recordedPlaces c h = ofMain <|> ((.places) <$> leftBlock c h)
   where
-    ofMain = (.places) <$> (Blocks.bodyAt c.blocks =<< Blocks.heightOf c.blocks h)
+    ofMain = (.places) <$> (Blocks.rowAt c.blocks =<< Blocks.heightOf c.blocks h)
 
 -- | Note where a read found a block in the node's files: kept in memory
 -- only. That is enough. The files left for good do not rise after a start

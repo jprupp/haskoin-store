@@ -441,10 +441,11 @@ one. `records` is `null` for a `run`, which does not count them.
 
 The resident memory of the store is its GHC heap, the newest blocks of the database and the page cache that the system gives its files.
 
-- **The database** holds the newest blocks in memory (100 to 116 at the tip, never more than 232) and reads the
-  rest from its files, which the system's page cache keeps: memory that the heap leaves free goes to that cache
-  ([Configuration](configuration.md#database)). `/dbstats` shows the steps held
-  ([Database statistics](#database-statistics)).
+- **The database** holds the newest blocks in memory (100 to 116 at the tip, never more than 232), the directories of
+  its files (`directory-bytes`), and about 90 bytes for each block of the chain, of which 81 are outside the heap:
+  `rts.live_bytes` and `rts.heap_bytes` do not count them. It reads the rest from its files, which the system's page
+  cache keeps: memory that the heap leaves free goes to that cache ([Configuration](configuration.md#database)).
+  `/dbstats` shows the steps held ([Database statistics](#database-statistics)).
 - **The heap** gives memory back to the system as soon as it no longer needs it. The executable is built with
   `--disable-delayed-os-memory-return` for that. Without the flag, Linux keeps counting returned memory as
   resident until it needs it, and the heap looks as if it never shrinks after a peak.

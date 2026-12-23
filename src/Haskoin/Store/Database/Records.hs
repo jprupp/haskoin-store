@@ -302,7 +302,8 @@ addressKey keyed address
 -------------------------------------------------------------------------------
 
 -- | A block of the main chain, the record of its height in the array
--- @blocks@. The whole array is read into memory when the folder opens.
+-- @blocks@. The memory holds a part of each record
+-- ("Haskoin.Store.Database.Blocks").
 data BlockRecord = BlockRecord
   { header :: !BlockHeader,
     hash :: !BlockHash,

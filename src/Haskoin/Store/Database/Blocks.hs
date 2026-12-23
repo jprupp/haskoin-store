@@ -6,10 +6,13 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The records of the blocks of the main chain in memory
--- (the type t'Haskoin.Store.Database.Records.BlockRecord'), one a height, with the
--- height of each hash. Most reads of a transaction or of a page of a
--- history need its block, and find it here without a read of the folder.
+-- The blocks of the main chain in memory: of each a t'Row', the part of its
+-- record (the type t'Haskoin.Store.Database.Records.BlockRecord') that the
+-- reads of transactions and histories need, with the height of each hash.
+-- Those reads find the block here without a read of the folder. What a row
+-- lacks (the header, the work, the sizes and the amounts) is read from the
+-- folder, in the view that the rows were made of:
+-- 'Haskoin.Store.Database.Chain.recordAt'.
 --
 -- A value of t'Blocks' never changes. Each view of the store holds the
 -- blocks of its own step, and those of the next step share all but their
@@ -17,26 +20,31 @@
 --
 -- = Layout
 --
--- The records stay in their bytes, @chunkRows@ of them a chunk, and each
--- chunk is one pinned byte string: the garbage collector never copies them
--- or looks inside. A record is decoded when it is read, and once when it is
--- added, so one that does not decode is refused there.
+-- A row is 'rowSize' bytes, copied from the record as they are, and
+-- 'chunkRows' of them are a chunk, which is one byte string. A full chunk
+-- never changes, and its memory comes from @malloc@: it does not count as
+-- live in the heap, which GHC lets grow in proportion to what is live. The
+-- last chunk is made again with each block, so it stays in the heap, where
+-- its garbage counts and brings the next collection closer.
 --
--- A hash is found by its first 8 bytes, as a number: in a sorted array
--- for most blocks, in a map for those added since the array was made. The
--- record at the height found says whether the hash is the one asked, so an
--- entry of a block that is gone finds nothing.
+-- A hash is found in a table of heights, by its first 8 bytes. The row at a
+-- height found says whether the hash is the one asked, so an entry of a
+-- block that is gone finds nothing. The table never changes either. The
+-- newest rows, those since the table was made, are searched one by one, and
+-- 'indexed' makes the table again before they are many.
 module Haskoin.Store.Database.Blocks
   ( Blocks,
     noBlocks,
     size,
     append,
     truncate,
+    indexed,
+    chunkRows,
+    rowSize,
 
     -- * Reading
-    at,
-    BodyBlock (..),
-    bodyAt,
+    Row (..),
+    rowAt,
     hashAt,
     fileAt,
     newest,
@@ -49,93 +57,121 @@ module Haskoin.Store.Database.Blocks
   )
 where
 
+import Control.Applicative ((<|>))
+import Control.Exception (mask_)
+import Control.Monad (forM_)
 import Control.Monad.ST (runST)
-import Data.Bits (shiftL, shiftR, (.|.))
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe qualified as BU
 import Data.Foldable (find)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
-import Data.List (sort)
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
-import Data.Word (Word32, Word64, byteSwap32)
+import Data.Word (Word32, Word64, Word8, byteSwap32)
+import Foreign.Marshal.Alloc (mallocBytes)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin (BlockHash, BlockHeight)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
-import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, decodeBlockRecord, word64At)
+import Haskoin.Store.Database.Records (blockRecordSize, word64At)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
+import System.IO.Unsafe (unsafePerformIO)
 import Prelude hiding (truncate)
 
 -- | The blocks of the main chain from the genesis block up to a block.
 data Blocks = Blocks
   { rows :: !Int,
-    -- | the records, @chunkRows@ a chunk; the last chunk holds the rest
+    -- | the rows, 'chunkRows' a chunk; the last chunk holds the rest
     chunks :: !(V.Vector ByteString),
     -- | the first tx number of each chunk
     starts :: !(VU.Vector Word64),
-    -- | the start of the hash and the height of the blocks up to some
-    -- height, in order
-    sorted :: !(VU.Vector (Int, Int)),
-    -- | the heights of the blocks added since, by the start of the hash
-    added :: !(IntMap [Int])
+    -- | how many blocks from the genesis block up 'table' finds
+    covered :: !Int,
+    -- | heights, each at the slot of its hash ('slotOf') or at the first free
+    -- one after it; a third of the slots are 'free'
+    table :: !(VU.Vector Word32)
   }
 
--- | Records in a chunk: 56 KiB of them, which is what a block copies.
+-- | Rows in a chunk: 81 KiB of them, which is the most that a block copies.
 chunkRows :: Int
-chunkRows = 256
+chunkRows = 1024
+
+-- | Bytes of a row: 81.
+--
+-- +------+------+-----------------------------------------------+--------------+
+-- | Byte | Size | Field                                         | In a record  |
+-- +======+======+===============================================+==============+
+-- | 0    | 32   | hash                                          | 80           |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 32   | 4    | time of the header, least significant first   | 68           |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 36   | 4    | tx count                                      | 152          |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 40   | 16   | first tx number, first output number (8 each) | 156          |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 56   | 4    | output count                                  | 172          |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 60   | 12   | block place: file, offset, size               | 200          |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 72   | 8    | undo place: offset, size                      | 212          |
+-- +------+------+-----------------------------------------------+--------------+
+-- | 80   | 1    | 1 if there is an undo record, else 0          | 220          |
+-- +------+------+-----------------------------------------------+--------------+
+rowSize :: Int
+rowSize = 81
+
+-- | Write the row of a record ('rowSize').
+writeRow :: Ptr Word8 -> Ptr Word8 -> IO ()
+writeRow record row = forM_ [(80, 0, 32), (68, 32, 4), (152, 36, 24), (200, 60, 21)] $ \(from, to, bytes) ->
+  copyBytes (row `plusPtr` to) (record `plusPtr` from) bytes
 
 -- | No blocks: those of an empty folder.
 noBlocks :: Blocks
-noBlocks = Blocks {rows = 0, chunks = V.empty, starts = VU.empty, sorted = VU.empty, added = IntMap.empty}
+noBlocks = Blocks {rows = 0, chunks = V.empty, starts = VU.empty, covered = 0, table = VU.singleton free}
 
 -- | How many blocks: the height of the newest, plus one.
 size :: Blocks -> Int
 size b = b.rows
 
--- | Add the records of the next blocks, given in their bytes, or why they
--- are refused.
+-- | Add the next blocks, given their records in their bytes, or why they
+-- are refused: as 'Haskoin.Store.Database.Records.decodeBlockRecord' refuses
+-- one, by its size or by what it says of its undo record.
 append :: ByteString -> Blocks -> Either String Blocks
 append bytes b
   | BS.length bytes `mod` blockRecordSize /= 0 = Left ("records of blocks in " <> show (BS.length bytes) <> " bytes")
-  | otherwise = do
-      let new = BS.length bytes `div` blockRecordSize
-          recordOf i = BU.unsafeTake blockRecordSize (BU.unsafeDrop (i * blockRecordSize) bytes)
-      entries <- mapM (\i -> (\ !r -> (prefixOf r.hash, b.rows + i)) <$> named i (decodeBlockRecord (recordOf i))) [0 .. new - 1]
-      let (whole, lastChunk) = case V.unsnoc b.chunks of
-            Just (before, c) | BS.length c < chunkRows * blockRecordSize -> (before, c)
-            _ -> (b.chunks, BS.empty)
-          chunks = whole <> V.fromList (split (lastChunk <> bytes))
-      return $
-        settle
-          Blocks
-            { rows = b.rows + new,
-              chunks,
-              starts = startsOf chunks,
-              sorted = b.sorted,
-              added = foldl' (\m (k, h) -> IntMap.insertWith (<>) k [h] m) b.added entries
-            }
+  | Just i <- find ((> 1) . undoFlag) [0 .. new - 1] =
+      Left $
+        "block at height " <> show (b.rows + i) <> ": " <> show (undoFlag i) <> " for whether it has an undo record"
+  | otherwise = Right b {rows, chunks, starts = startsOf chunks}
   where
-    named i = either (\e -> Left ("block at height " <> show (b.rows + i) <> ": " <> e)) Right
-    split c
-      | BS.null c = []
-      | otherwise =
-          -- a copy: a chunk does not hold the bytes that it was cut from
-          let (this, rest) = BS.splitAt (chunkRows * blockRecordSize) c
-           in BS.copy this : split rest
+    new = BS.length bytes `div` blockRecordSize
+    undoFlag i = BS.index bytes (i * blockRecordSize + 220)
+    rows = b.rows + new
+    whole = b.rows `div` chunkRows
+    chunks = V.take whole b.chunks <> V.generate ((rows + chunkRows - 1) `div` chunkRows - whole) (chunkAt . (+ whole))
+    -- the rows that the blocks have of it, then those of the records
+    chunkAt c = make ((end - start) * rowSize) $ \to -> do
+      forM_ (b.chunks V.!? c) $ \before ->
+        BU.unsafeUseAsCStringLen before $ \(from, size') -> copyBytes to (castPtr from) size'
+      BU.unsafeUseAsCString bytes $ \from ->
+        forM_ [max start b.rows .. end - 1] $ \h ->
+          writeRow (from `plusPtr` ((h - b.rows) * blockRecordSize)) (to `plusPtr` ((h - start) * rowSize))
+      where
+        start = c * chunkRows
+        end = min rows (start + chunkRows)
+        make = if end - start == chunkRows then outsideHeap else BI.unsafeCreate
 
--- | Make the sorted array again when the map has grown to a part of it,
--- so that the map stays small and the work for each block does too.
-settle :: Blocks -> Blocks
-settle b
-  | IntMap.size b.added <= 4096 + VU.length b.sorted `div` 4 = b
-  | otherwise =
-      b
-        { sorted = VU.fromListN b.rows (sort [(prefixOf (hashIn b h), h) | h <- [0 .. b.rows - 1]]),
-          added = IntMap.empty
-        }
+-- | A byte string of a size in memory from @malloc@, which is freed when
+-- nothing holds it any more, given what writes its bytes.
+outsideHeap :: Int -> (Ptr Word8 -> IO ()) -> ByteString
+outsideHeap bytes write = unsafePerformIO . mask_ $ do
+  memory <- mallocBytes bytes
+  write memory
+  BU.unsafePackMallocCStringLen (castPtr memory, bytes)
 
 -- | The first so many blocks.
 truncate :: Int -> Blocks -> Blocks
@@ -145,63 +181,92 @@ truncate n b
   | otherwise =
       let (whole, rest) = n `divMod` chunkRows
           kept = V.take whole b.chunks
-          part = BS.take (rest * blockRecordSize) (b.chunks V.! whole)
+          part = BS.take (rest * rowSize) (b.chunks V.! whole)
           chunks = if rest == 0 then kept else V.snoc kept part
-       in b {rows = n, chunks, starts = startsOf chunks}
+       in b {rows = n, chunks, starts = startsOf chunks, covered = min n b.covered}
+
+-- | The same blocks, with a table of all of them if more than 256 are
+-- outside it: 'heightOf' looks at each of those. The work is that of all the
+-- blocks, so it is for the end of an addition, not for each part of one.
+indexed :: Blocks -> Blocks
+indexed b
+  | b.rows - b.covered <= 256 = b
+  | otherwise = b {covered = b.rows, table}
+  where
+    table = VU.create $ do
+      slots <- VUM.replicate (b.rows + b.rows `div` 2 + 1) free
+      let put height slot =
+            VUM.read slots slot >>= \held ->
+              if held == free
+                then VUM.write slots slot (fromIntegral height)
+                else put height (after (VUM.length slots) slot)
+      forM_ [0 .. b.rows - 1] $ \height -> put height (slotOf (VUM.length slots) (prefixIn b height))
+      return slots
+
+-- | A slot of the table that holds no height.
+free :: Word32
+free = maxBound
+
+-- | The slot of a hash in a table of so many, by its first 8 bytes
+-- ('prefixOf').
+slotOf :: Int -> Word64 -> Int
+slotOf slots prefix = fromIntegral (prefix `rem` fromIntegral slots)
+
+-- | The slot after another in a table of so many.
+after :: Int -> Int -> Int
+after slots slot = if slot + 1 == slots then 0 else slot + 1
 
 -- | The first tx number of each chunk. No chunk is empty.
 startsOf :: V.Vector ByteString -> VU.Vector Word64
 startsOf = VU.convert . V.map (`firstOf` 0)
 
--- | The record of the block at a height, if the chain has one.
-at :: Blocks -> BlockHeight -> Maybe BlockRecord
-at b height
-  | inside b height = Just (either refused id (decodeBlockRecord (recordIn b (fromIntegral height))))
-  | otherwise = Nothing
-  where
-    -- 'append' decoded these bytes
-    refused e = error ("block at height " <> show height <> ": " <> e)
-
--- | What a read of the body of a transaction needs of its block.
-data BodyBlock = BodyBlock
+-- | What the memory holds of a block. Its fields are those of its record,
+-- the type t'Haskoin.Store.Database.Records.BlockRecord'.
+data Row = Row
   { hash :: !BlockHash,
     -- | the time in its header
     time :: !Word32,
     -- | how many transactions it has
     count :: !Word32,
+    -- | the number of its first transaction
+    first :: !Word64,
     -- | the number of its first output
     firstOutput :: !Word64,
+    -- | how many outputs it has, of all its transactions
+    outputCount :: !Word32,
     -- | where the node's files held it when it was added
     places :: !BlockFileVal
   }
   deriving (Eq, Show)
 
--- | The fields that a body needs of the block at a height, if the chain
--- has one. Each is read at its place in the record, which is as
--- 'Haskoin.Store.Database.Records.decodeBlockRecord' reads it, and the rest
--- of the record, the chain work among it, is not decoded.
-bodyAt :: Blocks -> BlockHeight -> Maybe BodyBlock
-bodyAt b height
+-- | The block at a height, if the chain has one.
+rowAt :: Blocks -> BlockHeight -> Maybe Row
+rowAt b height
   | inside b height =
       Just
-        BodyBlock
+        Row
           { hash = hashIn b (fromIntegral height),
             -- a header has its numbers least significant byte first
-            time = byteSwap32 (word32At 68),
-            count = word32At 152,
-            firstOutput = word64At record 164,
+            time = byteSwap32 (word32At row 32),
+            count = word32At row 36,
+            first = word64At row 40,
+            firstOutput = word64At row 48,
+            outputCount = word32At row 56,
             places =
               BlockFileVal
-                { block = Place {file, offset = int 204, size = int 208},
-                  undo = if BS.index record 220 == 0 then Nothing else Just Place {file, offset = int 212, size = int 216}
+                { block = Place {file, offset = int 64, size = int 68},
+                  undo = if BS.index row 80 == 0 then Nothing else Just Place {file, offset = int 72, size = int 76}
                 }
           }
   | otherwise = Nothing
   where
-    record = recordIn b (fromIntegral height)
-    file = int 200
-    int = fromIntegral . word32At
-    word32At place = fromIntegral (word64At record (place - 4)) :: Word32
+    row = rowIn b (fromIntegral height)
+    file = int 60
+    int = fromIntegral . word32At row
+
+-- | The four bytes of a row from a place that is not in its first four.
+word32At :: ByteString -> Int -> Word32
+word32At row place = fromIntegral (word64At row (place - 4))
 
 -- | The hash of the block at a height, if the chain has one.
 hashAt :: Blocks -> BlockHeight -> Maybe BlockHash
@@ -209,36 +274,37 @@ hashAt b height
   | inside b height = Just (hashIn b (fromIntegral height))
   | otherwise = Nothing
 
--- | The number of the node's file that the record of the block at a height
--- names, if the chain has the block: four bytes of the record, and nothing
+-- | The number of the node's file that the row of the block at a height
+-- names, if the chain has the block: four bytes of the row, and nothing
 -- else of it is decoded.
 fileAt :: Blocks -> BlockHeight -> Maybe Int
 fileAt b height
-  | inside b height = Just (fromIntegral (word64At (recordIn b (fromIntegral height)) 200 `shiftR` 32))
+  | inside b height = Just (fromIntegral (word32At (rowIn b (fromIntegral height)) 60))
   | otherwise = Nothing
 
 inside :: Blocks -> BlockHeight -> Bool
 inside b height = toInteger height < toInteger b.rows
 
 -- | The newest block.
-newest :: Blocks -> Maybe BlockRecord
+newest :: Blocks -> Maybe Row
 newest b
   | b.rows == 0 = Nothing
-  | otherwise = at b (fromIntegral (b.rows - 1))
+  | otherwise = rowAt b (fromIntegral (b.rows - 1))
 
 -- | The height of a block of the main chain, by its hash.
 heightOf :: Blocks -> BlockHash -> Maybe BlockHeight
-heightOf b hash = fromIntegral <$> find isIt (IntMap.findWithDefault [] prefix b.added <> inSorted)
+heightOf b hash = fromIntegral <$> (find isIt [b.covered .. b.rows - 1] <|> inTable (slotOf slots prefix))
   where
     prefix = prefixOf hash
-    isIt h = h < b.rows && hashIn b h == hash
-    inSorted = map snd . VU.toList . VU.takeWhile ((== prefix) . fst) $ VU.drop (lowest 0 (VU.length b.sorted)) b.sorted
-    -- the first entry that is not below the prefix
-    lowest lo hi
-      | lo >= hi = lo
-      | otherwise =
-          let mid = (lo + hi) `div` 2
-           in if fst (b.sorted VU.! mid) < prefix then lowest (mid + 1) hi else lowest lo mid
+    slots = VU.length b.table
+    isIt height = prefixIn b height == prefix && hashIn b height == hash
+    inTable slot
+      | held == free = Nothing
+      | height < b.covered && isIt height = Just height
+      | otherwise = inTable (after slots slot)
+      where
+        held = b.table VU.! slot
+        height = fromIntegral held
 
 -- | The height of the block of the main chain that holds a tx number.
 heightOfNumber :: Blocks -> Word64 -> Maybe BlockHeight
@@ -265,7 +331,7 @@ numbersAt b height
   | otherwise = Nothing
 
 -- | The block of the main chain that holds a tx number: a search for its
--- chunk, then one inside the chunk. It reads two numbers of a record and
+-- chunk, then one inside the chunk. It reads two numbers of a row and
 -- decodes nothing else: every row of a history or of a list of unspent
 -- outputs asks for it.
 blockOfNumber :: Blocks -> Word64 -> Maybe Numbers
@@ -276,7 +342,7 @@ blockOfNumber b n
   where
     c = highest (VU.unsafeIndex b.starts) (VU.length b.starts - 1)
     chunk = V.unsafeIndex b.chunks c
-    row = highest (firstOf chunk) (BS.length chunk `div` blockRecordSize - 1)
+    row = highest (firstOf chunk) (BS.length chunk `div` rowSize - 1)
     first = firstOf chunk row
     end = first + countOf chunk row
     -- the highest of the places from 0 whose number is not above n: that
@@ -319,35 +385,35 @@ placesOf b numbers = runST $ do
       | steps > 0 && n < block.first = numbersAt b (block.height - 1) >>= \below -> from (steps - 1) below n
       | otherwise = blockOfNumber b n
 
--- | The bytes of the record at a height below 'Haskoin.Store.Database.Blocks.size'.
-recordIn :: Blocks -> Int -> ByteString
-recordIn b h =
+-- | The bytes of the row at a height that the blocks have.
+rowIn :: Blocks -> Int -> ByteString
+rowIn b h =
   let (chunk, row) = h `divMod` chunkRows
-   in BS.take blockRecordSize (BS.drop (row * blockRecordSize) (b.chunks V.! chunk))
+   in BS.take rowSize (BS.drop (row * rowSize) (b.chunks V.! chunk))
 
--- | The hash in a record: 32 bytes after the header of 80.
+-- | The hash in the row at a height.
 hashIn :: Blocks -> Int -> BlockHash
-hashIn b h = case decodeSmall (BS.take 32 (BS.drop 80 (recordIn b h))) of
+hashIn b h = case decodeSmall (BS.take 32 (rowIn b h)) of
   Right hash -> hash
   Left e -> error ("hash of the block at height " <> show h <> ": " <> e)
 
--- | The first tx number in the record at a row of a chunk: after the
--- header, the hash, the work and three numbers of 4 bytes.
+-- | The first 8 bytes of the hash in the row at a height, as 'prefixOf'
+-- gives them.
+prefixIn :: Blocks -> Int -> Word64
+prefixIn b h = word64At (rowIn b h) 0
+
+-- | The first tx number in a row of a chunk.
 firstOf :: ByteString -> Int -> Word64
-firstOf chunk row = word64At chunk (row * blockRecordSize + 156)
+firstOf chunk row = word64At chunk (row * rowSize + 40)
 {-# INLINE firstOf #-}
 
--- | How many transactions the record at a row of a chunk says its block
--- has: the 4 bytes before its first tx number.
+-- | How many transactions a row of a chunk says its block has: the 4 bytes
+-- before its first tx number.
 countOf :: ByteString -> Int -> Word64
-countOf chunk row = word64At chunk (row * blockRecordSize + 152) `shiftR` 32
+countOf chunk row = word64At chunk (row * rowSize + 36) `shiftR` 32
 {-# INLINE countOf #-}
-
--- | A number, most significant byte first.
-number :: ByteString -> Word64
-number = BS.foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral byte) 0
 
 -- | The first 8 bytes of a hash, as a number. They are as good as random:
 -- the zeros of the work are at the other end.
-prefixOf :: BlockHash -> Int
-prefixOf = fromIntegral . number . BS.take 8 . encodeSmall
+prefixOf :: BlockHash -> Word64
+prefixOf hash = word64At (encodeSmall hash) 0

@@ -231,7 +231,7 @@ imports the blocks again from the node's files.
 
 | Table | What it is | Its key or index |
 | --- | --- | --- |
-| `blocks` | One record for each block of the main chain, of 224 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. All of it is read into memory when a view is taken. | height |
+| `blocks` | One record for each block of the main chain, of 224 bytes: header, hash, chain work, size, weight, the count and the numbers of its first transaction and first output, its fees, and the places of its block record and undo record in the node's files. 81 bytes of each are held in memory (below). | height |
 | `txs` | The id of each transaction, where it starts in its block's record, where its coins start in the block's undo record, and where its first output is. 44 bytes. | tx number |
 | `txids` | The tx number of an id. A hash index, with a seed that belongs to the folder. | txid |
 | `spenders` | The transaction and input that spend each output; all ones if nothing does. 8 bytes. | output number |
@@ -264,7 +264,14 @@ how much each moved, all without reading a transaction. So the history keeps num
   fee of the transaction and the fee (`encodeEntries` of `Haskoin.Store.Database.Types`). So the amounts and the fees
   are in the history, and the count of a span is one pass over the lengths. A page of the newest entries of a long row
   decodes only the front of the row (`newestEntries`).
-- **The block of a number** is found in the `blocks` table, which holds the number of the first transaction of each
+- **The blocks in memory** are rows of 81 bytes, one a block, in chunks of 1,024 (`Haskoin.Store.Database.Blocks`):
+  the part of each record of `blocks` that the reads of transactions and histories need, which is its hash and time,
+  its numbers and counts, and its two places. A table of heights finds a block by its hash, with 6 bytes a block. Each
+  view has the rows of its own step, and shares all but the newest chunk with the view before it. The full chunks are
+  outside the heap of GHC, which would keep free room in proportion to them. The rest of a record (the header, the
+  work, the sizes, the amounts) is read from the folder in the same view when a block is asked for, so it belongs to
+  the same step as the row.
+- **The block of a number** is found in those rows, which hold the number of the first transaction of each
   block: a search in memory (`heightOfNumber`). A place in the chain, with a height and a position, is worked out
   from the number the same way. A page of a history does not search for each number: it steps down from the block of
   the number before (`placesOf`). It keeps the places and the ids in arrays (`RefPage`), and the JSON of an answer of
@@ -300,7 +307,7 @@ record), are read in the node's files (`Haskoin.Store.Database.Bodies`), in thes
 | --- | --- | --- |
 | 1 | `txids` | a tx number, which the next step confirms |
 | 2 | `txs`, the record of the number and the next one | that the id is that of the number; where the transaction starts and ends in the block record, and where its coins start and end in the undo record |
-| 3 | `blocks` (in memory) | the block that holds the number, and the places of its block record and undo record |
+| 3 | the row of the block (in memory) | the block that holds the number, and the places of its block record and undo record |
 | 4 | two reads of the node's files | the bytes, and the coins |
 
 If the node crashes before it has flushed its files to disk, it may later write other blocks over the places that the store
