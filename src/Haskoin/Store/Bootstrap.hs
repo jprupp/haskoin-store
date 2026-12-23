@@ -90,7 +90,9 @@
 --
 -- So the peak is that of the scan and the join: at most
 -- @min M (1 GiB + P × 320 MiB)@. For Bitcoin, estimated at 1.4 billion
--- transactions, 3.5 billion outputs (@B@ = 440 MB) and 2.5 billion
+-- transactions, 3.5 billion outputs, all of them (@B@ = 440 MB; the disk
+-- estimate of docs\/bootstrap.md counts other things, and was made apart),
+-- and 2.5 billion
 -- history rows, on 24 processors:
 --
 -- +-----------------+-------------+-----------+--------+--------+
@@ -138,8 +140,8 @@ module Haskoin.Store.Bootstrap
   )
 where
 
-import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (Exception (..), bracket, onException, throwIO)
+import Control.Concurrent.MVar (newMVar)
+import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
@@ -147,6 +149,7 @@ import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
 import Data.Either (isRight)
 import Data.Foldable (toList)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -450,7 +453,7 @@ buildWith b node = do
   b.tell "reading the coins"
   bits <- B.readFile (unspentFile folders)
   let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
-  found <- extractCoins atOnce node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
+  found <- extractCoins atOnce (2 * atOnce) node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
   b.tell "checking the coins with the node"
   b.checkCoins top endHash (found.coins, found.amount) >>= either failed pure
   b.tell "writing the coins and the unspent outputs of each address"
@@ -560,24 +563,36 @@ spreadAddresses b atOnce count chain firstOutputs firstTxs = do
           | c :: ChainBlock <- toList chain,
             isBip30Unspendable c.block.height c.block.hash
           ]
-  handles <- forM paths $ \p -> openBinaryFile p WriteMode >>= newMVar
-  _ <- pooled atOnce (IntMap.toList (byFile chain)) $ \(file, heights) -> do
-    let first = firstOutputs VS.! fromIntegral (minimum heights)
-        outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
-    withFd (spendersFile folders) ReadOnly $ \fd -> withMemory (8 * outputs) $ \part -> do
-      readAt (spendersFile folders) fd (8 * fromIntegral first) part (8 * outputs)
-      let it =
-            Spread
-              { partFirst = first,
-                part,
-                partOutputs = fromIntegral outputs,
-                firstOutputs,
-                firstTxs,
-                dropped,
-                buckets = fromIntegral count
-              }
-      spreadFile it handles (fundingsFile folders file)
-  forM_ handles (`withMVar` hClose)
+  -- the handles are closed on every exit, an exception too
+  opened <- newIORef []
+  let open p = do
+        h <- openBinaryFile p WriteMode
+        modifyIORef' opened (h :)
+        newMVar h
+      closeAll = readIORef opened >>= mapM_ hClose
+  handles <- forM paths open `onException` closeAll
+  _ <-
+    pooled
+      atOnce
+      (IntMap.toList (byFile chain))
+      ( \(file, heights) -> do
+          let first = firstOutputs VS.! fromIntegral (minimum heights)
+              outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
+          withFd (spendersFile folders) ReadOnly $ \fd -> withMemory (8 * outputs) $ \part -> do
+            readAt (spendersFile folders) fd (8 * fromIntegral first) part (8 * outputs)
+            let it =
+                  Spread
+                    { partFirst = first,
+                      part,
+                      partOutputs = fromIntegral outputs,
+                      firstOutputs,
+                      firstTxs,
+                      dropped,
+                      buckets = fromIntegral count
+                    }
+            spreadFile it handles (fundingsFile folders file)
+      )
+      `finally` closeAll
   pure paths
 
 -------------------------------------------------------------------------------
@@ -700,7 +715,7 @@ folderWith f b node = do
       bits <- B.readFile (unspentFile folders)
       let buckets = bucketsFor (B.foldl' (\n byte -> n + popCount byte) 0 bits)
           tasks = extractAtOnce cores memory (B.length bits)
-      (,) buckets <$> extractCoins tasks node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
+      (,) buckets <$> extractCoins tasks (tasks + (tasks + 3) `div` 4) node blocks (txsFile folders) bits b.buildDir buckets (\_ _ -> pure ())
     b.tell "writing the coins"
     -- a record of the run is never larger than that of its coin
     coinRecords <- newKeyBuckets tables "coin-records" coinsKeySize (keyBucketsFor limit (fromIntegral found.written))

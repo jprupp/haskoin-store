@@ -220,6 +220,15 @@ int haskoin_store_table_put(struct haskoin_store_table_writer *writer,
 int haskoin_store_table_close(struct haskoin_store_table_writer *writer,
                               size_t *rows, char **error);
 
+/* Maps a file of exactly "size" bytes (more than 0) read only. Gives the
+ * bytes, or NULL when the file cannot be opened, is not that size or cannot
+ * be mapped. The pages belong to the page cache: the system can reclaim
+ * them, and they are not counted in the memory of the process. */
+const uint8_t *haskoin_store_map_file(const char *path, size_t size);
+
+/* Unmaps what haskoin_store_map_file gave. */
+void haskoin_store_unmap_file(const uint8_t *bytes, size_t size);
+
 /* Frees the text of an error. */
 void haskoin_store_table_free(char *error);
 

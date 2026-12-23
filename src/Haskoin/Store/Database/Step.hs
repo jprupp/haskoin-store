@@ -293,8 +293,9 @@ undoCoins net txs = \case
       | length lists + 1 == length txs -> Right ([] : lists)
     _ -> Left BlockNotInFiles
 
--- | A tx number in the 4 bytes that the tables keep: an error past 2^32 -
--- 1, which no chain will reach for a long time.
+-- | A tx number in the 4 bytes that the tables keep: an error past
+-- 2^32 - 2 (the largest that fits), which no chain will reach for a long
+-- time.
 txNumber :: Word64 -> Word32
 txNumber n
   | Left why <- txNumber32 n = error why

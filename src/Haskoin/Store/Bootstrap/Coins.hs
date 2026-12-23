@@ -395,6 +395,9 @@ data Extracted = Extracted
 extractCoins ::
   -- | tasks at once
   Int ->
+  -- | the loads of block files in memory at once at most, those being
+  -- worked on included (see 'loadedAhead'): the plan of the build sets it
+  Int ->
   -- | the block files, which are those of the places of the table
   BlockReader n ->
   Blocks ->
@@ -408,7 +411,7 @@ extractCoins ::
   Int ->
   (Int -> Int -> IO ()) ->
   IO Extracted
-extractCoins atOnce node blocks txsPath bits build buckets report = do
+extractCoins atOnce ahead node blocks txsPath bits build buckets report = do
   removePathForcibly (coinsFolder build)
   createDirectoryIfMissing True (coinsFolder build)
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
@@ -426,7 +429,7 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
       load arena (file, _) =
         readStartWith unmaskPiece arena (node.path </> fileName BlockFile file) maxBound
       unmaskPiece piece offset size = when masked (unmaskInPlace node.key offset piece size)
-  parts <- loadedAhead atOnce load byFile $ \(_, inFile) bytes -> do
+  parts <- loadedAhead atOnce ahead load byFile $ \(_, inFile) bytes -> do
     !part <- fileCoins node txsPath bits build buckets locks inFile bytes
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count (length byFile)
@@ -459,15 +462,15 @@ data Part = Part
 --
 -- The loads run on threads of their own, as many as the tasks, ahead of
 -- the tasks: a task never waits for the drive while a core is free, and
--- a read never holds a task. A load for each task and one more for each
--- four are in memory at once at most, those being worked on included. The bytes are memory of
+-- a read never holds a task. At most @ahead@ loads are in memory at once,
+-- those being worked on included. The bytes are memory of
 -- an arena, freed when their task ends, however it ends: a task must
 -- keep no slice of them, so it evaluates what it gives.
-loadedAhead :: Int -> (Arena -> a -> IO (Ptr Word8, Int)) -> [a] -> (a -> ByteString -> IO b) -> IO [b]
-loadedAhead atOnce load items task = withArena $ \arena -> do
+loadedAhead :: Int -> Int -> (Arena -> a -> IO (Ptr Word8, Int)) -> [a] -> (a -> ByteString -> IO b) -> IO [b]
+loadedAhead atOnce ahead load items task = withArena $ \arena -> do
   waiting <- newIORef items
   ready <- newChan
-  room <- newQSem (tasks + (tasks + 3) `div` 4)
+  room <- newQSem (max 1 ahead)
   let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); item : rest -> (rest, Just item))
       loader =
         next >>= \case

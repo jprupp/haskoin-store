@@ -363,6 +363,27 @@ static int map_fees(const char *path, size_t size, const uint8_t **fees, char **
     return 0;
 }
 
+const uint8_t *haskoin_store_map_file(const char *path, size_t size)
+{
+    struct stat info;
+    void *memory;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NULL;
+    if (fstat(fd, &info) != 0 || (uint64_t)info.st_size != size) {
+        close(fd);
+        return NULL;
+    }
+    memory = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    return memory == MAP_FAILED ? NULL : memory;
+}
+
+void haskoin_store_unmap_file(const uint8_t *bytes, size_t size)
+{
+    munmap((void *)bytes, size);
+}
+
 /* The rows of one address: its entries, one for each number with the
  * amounts of that number added up, a row for each span, the newest span
  * first and in a row the newest entry first; then its balance. Gives 0; 1 when a sink failed, whose error

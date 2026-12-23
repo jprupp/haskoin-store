@@ -126,8 +126,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    each 32 MiB of fundings, as far as the limit of open files allows, and a bucket waits until the memory that the tasks
    share has room for it. Each bucket is sorted in memory, and for each address the step sums what each number paid and spent, and writes one balance record and one
    history row for each span of 65,536 numbers, the newest span first, with the entries and their amounts
-   ([architecture.md](architecture.md#the-number-of-a-transaction)). The fee of a spend is read from its place in the file
-   of the fees. The records go to a second set of buckets, by their keys, and from there, one bucket sorted in memory at a
+   ([architecture.md](architecture.md#the-number-of-a-transaction)). The fee of a spend is read from a read-only memory map of the file
+   of the fees (its pages belong to the page cache and can be reclaimed). The records go to a second set of buckets, by their keys, and from there, one bucket sorted in memory at a
    time (`Haskoin.Store.Bootstrap.KeyBuckets`), to the `addresses` table.
 7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are
    read once more; the coins kernel (`cbits/haskoin_store_coins.c`) steps
@@ -177,7 +177,7 @@ compares every record, which proves the records of the bootstrap against the ste
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary
-files are largest after the join: some 520 GB on Bitcoin (24 bytes for each of 3.7 billion spends,
+files are largest after the join: some 520 GB on Bitcoin, a rough estimate that was made apart from the 3.5 billion outputs of the memory plan in `Bootstrap.hs` (24 bytes for each of 3.7 billion spends,
 40 for each of 1.3 billion transactions, 68 for each of 4.2 billion
 outputs with an address, 40 for each transaction in the facts of the
 blocks, 8 for each output in the flat file of the spenders). Each later

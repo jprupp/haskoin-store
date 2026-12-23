@@ -45,7 +45,7 @@ module Haskoin.Store.Bootstrap.Rows
 where
 
 import Control.Concurrent.MVar (MVar, withMVar)
-import Control.Exception (throwIO)
+import Control.Exception (bracket, throwIO)
 import Control.Monad (foldM, forM_, unless, when)
 import Data.Bits (Bits, complement, shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
@@ -53,8 +53,9 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
+import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Store.Bootstrap.KeyBuckets (KeyBuckets, withKeyWriter, writerBuffer)
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
@@ -215,7 +216,9 @@ bytesPerFunding = 35 + 44 + 53
 -- A bucket is a task, on so many threads. A task waits until the memory
 -- given has room for it ('addressTaskBytes'), and one that needs more
 -- than all of it runs alone. The fee of a spend is read from its place
--- in the file of the fees, which is never in memory whole.
+-- in a read-only map of the file of the fees: its pages are the page
+-- cache's, which the system may reclaim, and are not counted in the memory
+-- given.
 addressRecordsOf ::
   -- | the threads
   Int ->
@@ -240,18 +243,42 @@ addressRecordsOf threads memory keyed feesPath firsts bits out buckets = do
     throwIO (TableError feesPath "a transaction has no fee in the file of the fees")
   let shared = max 1 memory
   room <- newRoom shared
-  inThreads threads buckets (const (pure ())) withFees $ \feeOf bucket -> do
-    there <- doesFileExist bucket
-    size <- if there then fromIntegral <$> getFileSize bucket else pure 0
-    withRoom room (min shared (addressTaskBytes size)) $
-      withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
-        withKeyWriter out (addressRowsOf bucket keyed feeOf firsts bits records count)
+  withFees feesPath (fromIntegral feesSize) $ \feeOf ->
+    inThreads threads buckets (const (pure ())) ($ feeOf) $ \fee bucket -> do
+      there <- doesFileExist bucket
+      size <- if there then fromIntegral <$> getFileSize bucket else pure 0
+      withRoom room (min shared (addressTaskBytes size)) $
+        withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
+          withKeyWriter out (addressRowsOf bucket keyed fee firsts bits records count)
+
+-- | Gives the use the fee of a transaction by its number, from a read-only
+-- map of the file of the fees (@size@ bytes). Every thread reads the same
+-- map. The pages belong to the page cache: the system can reclaim them
+-- and takes them from the file again when they are needed. A number
+-- outside the file is an error. The map is undone on every exit.
+withFees :: FilePath -> Int -> ((Word32 -> IO Word64) -> IO a) -> IO a
+withFees path size use
+  | size <= 0 = use (outside path size)
+  | otherwise = bracket open (`c_unmap_file` fromIntegral size) $ \bytes -> use $ \number ->
+      if 8 * (fromIntegral number + 1) > size
+        then outside path size number
+        else foldM (\n i -> (\byte -> n `shiftL` 8 .|. fromIntegral (byte :: Word8)) <$> peekByteOff bytes (8 * fromIntegral number + i)) (0 :: Word64) [7, 6 .. 0 :: Int]
   where
-    withFees use =
-      withFd feesPath ReadOnly $ \fd -> withMemory 8 $ \fee ->
-        use $ \number -> do
-          readAt feesPath fd (8 * fromIntegral number) fee 8
-          foldM (\n i -> (\byte -> n `shiftL` 8 .|. fromIntegral (byte :: Word8)) <$> peekByteOff fee i) (0 :: Word64) [7, 6 .. 0]
+    open = withCString path $ \cpath -> do
+      bytes <- c_map_file cpath (fromIntegral size)
+      when (bytes == nullPtr) . throwIO $ TableError path "the file of the fees cannot be mapped, or is not of the size that it was given"
+      pure bytes
+
+outside :: FilePath -> Int -> Word32 -> IO a
+outside path size number =
+  throwIO . TableError path $
+    "the fee of transaction " <> show number <> " is outside the file of the fees, of " <> show size <> " bytes"
+
+foreign import ccall unsafe "haskoin_store_table.h haskoin_store_map_file"
+  c_map_file :: CString -> CSize -> IO (Ptr Word8)
+
+foreign import ccall unsafe "haskoin_store_table.h haskoin_store_unmap_file"
+  c_unmap_file :: Ptr Word8 -> CSize -> IO ()
 
 -- | The bytes of an entry of 'addressRowsOf': which address of the bucket
 -- (the index of its first record, 4 bytes) and the tx number (4), most
