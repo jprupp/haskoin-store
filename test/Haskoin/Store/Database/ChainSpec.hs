@@ -64,7 +64,7 @@ import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Bodies qualified as NB
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Folder (FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
+import Haskoin.Store.Database.Folder (Folder, FolderOptions (..), Held (..), ownTag, settledStep, storeOptions, withFolder, withHeld)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
@@ -202,7 +202,7 @@ sameReads net txss = withPlainChain net (chainFrom 600 (genesisNode net) txss) $
 
 -- | Run an action with an empty sediment folder of these settings and its
 -- reader, which reads the block files given.
-withStore :: FolderOptions -> Network n -> BlockReader n -> (S.Sediment -> NR.DatabaseReader n -> IO a) -> IO a
+withStore :: FolderOptions -> Network n -> BlockReader n -> (Folder -> NR.DatabaseReader n -> IO a) -> IO a
 withStore opts net files action =
   withSystemTempDirectory "haskoin-store-folder-" $ \dir ->
     withFolder (dir </> "folder") (net.name == bchRegTest.name) opts $ \folder -> do
@@ -584,16 +584,17 @@ compareReads net plain chain = do
   -- tokens
   tokens <- fmap concat . forM (unknownHash : categories plain) $ \c ->
     sequence $
-      same "holders, in order" (inOrder [(a, v) | ((a, c'), v) <- Map.toList held, c' == c])
-        <$> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList))
-          : [ same ("category txs from " <> show from) [TxRef {block = t.place, txid = t.txid} | t <- categoryTxs plain c, upTo (from >>= startAt) t.number]
-                <$> runConduit (C.chainCatTxsC chain from c .| sinkList)
-            | from <- froms
-            ]
-            <> [ same ("category outputs from " <> show from) [unspentOf o | o <- categoryCoins plain c, upTo (from >>= startAt) o.maker]
-                   <$> runConduit (C.chainCatUnspentsC chain from c .| sinkList)
-               | from <- froms
-               ]
+      ( same "holders, in order" (inOrder [(a, v) | ((a, c'), v) <- Map.toList held, c' == c])
+          <$> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList))
+      )
+        : [ same ("category txs from " <> show from) [TxRef {block = t.place, txid = t.txid} | t <- categoryTxs plain c, upTo (from >>= startAt) t.number]
+              <$> runConduit (C.chainCatTxsC chain from c .| sinkList)
+          | from <- froms
+          ]
+          <> [ same ("category outputs from " <> show from) [unspentOf o | o <- categoryCoins plain c, upTo (from >>= startAt) o.maker]
+                 <$> runConduit (C.chainCatUnspentsC chain from c .| sinkList)
+             | from <- froms
+             ]
   -- an address that the chain does not have, among the others
   let unknownAddress = either error id (scriptToAddressBS ("\x76\xa9\x14" <> B.replicate 20 0xee <> "\x88\xac"))
       as = Map.keys addressBalances
