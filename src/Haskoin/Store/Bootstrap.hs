@@ -214,7 +214,7 @@ import Haskoin.Store.NodeFiles.ChainMap
     describeMapError,
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
-import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
+import Haskoin.Store.Settled.Build.Machine (availableMemory, giveBackFreeMemory, readMachine)
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), scanToFiles)
 import Haskoin.Store.Settled.Build.Scan qualified as Scan
 import Haskoin.Store.Settled.Build.ScanFiles
@@ -224,6 +224,7 @@ import Haskoin.Store.Settled.Build.ScanFiles
     factsFile,
     feesFile,
     fundingsFile,
+    readLargeFees,
     txsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
@@ -543,7 +544,11 @@ folderWith f b node = do
     addresses <-
       newKeyBuckets tables "address-records" addressesKeySize $
         keyBucketsFor limit (bytesPerFunding * (fundings `div` addressRecordSize))
-    addressRecordsOf cores (memory `div` 2) keyed (feesFile folders) firstTxs b.spanBits addresses addressBuckets
+    largeFees <- readLargeFees folders >>= either (failed . ("the file of the large fees: " <>)) pure
+    feesSize <- fromIntegral <$> getFileSize (feesFile folders)
+    feesFit <- (feesSize + memory <=) <$> availableMemory
+    addressRecordsOf cores (memory `div` 2) keyed (feesFile folders) feesFit largeFees firstTxs b.spanBits addresses $
+      addressBuckets
     _ <- intoRun builder addressesName (drainKeyBuckets addresses)
     b.tell "reading the coins"
     (buckets, found) <- do

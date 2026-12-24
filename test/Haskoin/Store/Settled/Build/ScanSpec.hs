@@ -81,12 +81,14 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
           `shouldReturn` BS.concat
             [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
   it
-    "writes to fees.dat, at 8 times its number, the fee of each transaction of chain.json, 0 for a coinbase"
+    "writes to fees.dat, at 4 times its number, the fee of each transaction of chain.json, 0 for a coinbase, and \
+    \lists no large fee"
     $ \reference ->
-      scanned plain blocksFolder $ \folders _ ->
+      scanned plain blocksFolder $ \folders _ -> do
+        readLargeFees folders `shouldReturn` Right mempty
         BS.readFile (feesFile folders)
           `shouldReturn` BS.concat
-            [ BS.pack [fromIntegral (fee `shiftR` (8 * k)) | k <- [0 .. 7]]
+            [ BS.pack [fromIntegral (fee `shiftR` (8 * k)) | k <- [0 .. 3]]
             | node <- reference.nodes,
               tx <- node.transactions,
               let fee = fromMaybe 0 tx.fee
@@ -323,7 +325,7 @@ doubtSpec = describe "a block of a doubt" $ do
         map fst written
           `shouldBe` sort
             ( ["build/scan/facts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
-                <> ["build/scan/fees.dat"]
+                <> ["build/scan/fees-large.dat", "build/scan/fees.dat"]
                 <> ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> [ "build/scan/settled.dat",
                      "build/scan/spends/00000.dat",

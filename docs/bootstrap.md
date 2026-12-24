@@ -108,8 +108,9 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    they spend; the row of each transaction, by its id; for each block
    file, the outputs that pay an address (the fundings) and the facts of
    each block (its size, weight, fees, the ids and places of its
-   transactions), and the fee of each transaction by its number, 8 bytes
-   each, which the history rows of the addresses carry.
+   transactions), and the fee of each transaction by its number, 4 bytes
+   each, which the history rows of the addresses carry. A fee of 2^32 - 1 satoshis (some 42.9 coins) or more is in
+   a small list beside them.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is
    placed at its output, which gives the spender of every output in one
    flat file, 8 bytes an output, and one bit for each output that nothing
@@ -210,6 +211,10 @@ would not keep the cores busier.
 **The peak is that budget and about a tenth more**, in the scan and the join; the later steps plan with less
 (`Haskoin.Store.Bootstrap` has the formula of each). The fixed share on Bitcoin is about 1 GB (a bit for each
 output, and some 100 bytes for each block); a budget of 4 GB or more is advised there.
+Beside the budget, the step of the addresses is much faster when the page cache can hold the file of the fees, 4 bytes
+for each transaction (some 6 GB on Bitcoin): it reads the file in no order. The step looks at the memory available
+when it starts, and tells the system to read each page alone only when the file does not fit beside the budget: with
+that advice Linux drops the pages of the file first, even when there is room for all (`cbits/haskoin_store_map.h`).
 
 **What the store keeps afterwards.** The steps take their buffers with
 `malloc` on many threads, and the C library keeps much of what is freed. So

@@ -359,6 +359,8 @@ data Run (n :: Net) = Run
     totals :: !(VSM.IOVector BlockResult),
     -- | the undo record that each block of a doubt got
     settled :: !(IORef [SettledUndo]),
+    -- | the fees that the file of the fees does not hold
+    largeFees :: !(IORef LargeFees),
     -- | the memory of the files that are loaded
     arena :: !Arena
   }
@@ -378,9 +380,10 @@ scanFromNothing ::
 scanFromNothing plan folders node chain doubts files report = do
   totals <- VSM.new blocks
   settled <- newIORef []
+  largeFees <- newIORef mempty
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
-  createFlat (feesFile folders) (8 * transactions)
+  createFlat (feesFile folders) (4 * transactions)
   mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
   withSpendFiles $ \spends -> withArena $ \arena -> do
     let run =
@@ -404,6 +407,7 @@ scanFromNothing plan folders node chain doubts files report = do
               spends,
               totals,
               settled,
+              largeFees,
               arena
             }
     scanCost <- runTasks run files report
@@ -595,8 +599,11 @@ storeBatch run task (fundings, facts) blocks batch = do
         uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count)
       VS.unsafeWith batch.txIds $ \ids ->
         uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count)
-      VS.unsafeWith batch.txFees $ \fees ->
-        uncurry writeAt task.fees (8 * firstTx) (fees `plusPtr` (8 * from)) (8 * count)
+      let (fees, large) = shortFees firstTx (VS.slice from count batch.txFees)
+      VS.unsafeWith fees $ \records ->
+        uncurry writeAt task.fees (4 * firstTx) (castPtr records) (4 * count)
+      unless (null large) $
+        atomicModifyIORef' run.largeFees (\others -> (large <> others, ()))
     forM_ blocks $ \(job, result) -> VSM.write run.totals (fromIntegral job.height) result
   flushed <- readIORef writes
   pure mempty {routing = routes - flushed, writing = flushed + placed}
@@ -716,9 +723,9 @@ withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.
 
 -- | The end of a run whose every file is scanned: checks that the scan
 -- counted this many transactions, those of its blocks, and that the
--- files hold the records that the kernel counted, writes the totals and
--- the undo records of the blocks of doubts, has every file written to the
--- drive, and gives the marker to write.
+-- files hold the records that the kernel counted, writes the totals, the
+-- undo records of the blocks of doubts and the large fees, has every file
+-- written to the drive, and gives the marker to write.
 finish :: Run n -> Int -> IO Marker
 finish run transactions = do
   totals <- VS.unsafeFreeze run.totals
@@ -741,6 +748,7 @@ finish run transactions = do
       writeWhole path descriptor (castPtr bytes) (sizeOf (undefined :: BlockResult) * VS.length totals)
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (BS.writeFile (settledFile run.folders) (encodeSettled settled))
+  BS.writeFile (largeFeesFile run.folders) . encodeLargeFees =<< readIORef run.largeFees
   pure
     Marker
       { tipHeight,

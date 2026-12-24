@@ -28,6 +28,8 @@
 -- whole machine in @\/proc\/meminfo@, and a budget from it would have
 -- the process killed. So the room under the limit of its group, and of
 -- each group above it that has one, counts instead when it is smaller.
+-- The pages of files that a group holds are part of its room
+-- ('roomUnder').
 -- Only version 2 of the control groups is read, the one of the systemd
 -- of today.
 --
@@ -57,6 +59,8 @@
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,
+    availableMemory,
+    roomUnder,
     raiseOpenFiles,
     openFilesLimit,
     roomForFolder,
@@ -73,7 +77,7 @@ where
 import Control.Concurrent (getNumCapabilities)
 import Control.Exception (IOException, try)
 import Data.ByteString.Char8 qualified as BC
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Haskoin.Store.BlockFiles (BlockReader, Kind (..), fileNumbers)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
 import System.Directory (listDirectory)
@@ -130,9 +134,22 @@ groupRooms =
     room group = do
       limit <- number (group <> "/memory.max")
       used <- number (group <> "/memory.current")
-      pure ((-) <$> limit <*> used)
+      counts <- fromMaybe "" <$> readText ("/sys/fs/cgroup" <> group <> "/memory.stat")
+      pure (roomUnder counts <$> limit <*> used)
     -- A limit of "max" is no number, and no limit
     number file = (>>= readMaybe) <$> readText ("/sys/fs/cgroup" <> file)
+
+-- | The memory that a control group can still give, in bytes, from its
+-- @memory.stat@, its limit and the memory it uses. The pages of files
+-- that it holds in the page cache count as used there, but the system
+-- reclaims them when they are needed, so they are room here, as they are
+-- in @MemAvailable@.
+roomUnder :: String -> Int -> Int -> Int
+roomUnder counts limit used = limit - used + sum (mapMaybe cached (lines counts))
+  where
+    cached line = case words line of
+      [name, bytes] | name `elem` ["active_file", "inactive_file"] -> readMaybe bytes
+      _ -> Nothing
 
 -- | The count of the files that the process has open now.
 filesOpen :: IO Int

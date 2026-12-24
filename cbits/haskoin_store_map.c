@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-const uint8_t *haskoin_store_map_file(const char *path, size_t size)
+const uint8_t *haskoin_store_map_file(const char *path, size_t size, int fits)
 {
     struct stat info;
     void *memory;
@@ -22,8 +22,9 @@ const uint8_t *haskoin_store_map_file(const char *path, size_t size)
     close(fd);
     if (memory == MAP_FAILED)
         return NULL;
-    /* Reads at random places: no pages read around each. Only advice. */
-    (void)madvise(memory, size, MADV_RANDOM);
+    /* Only advice: see the header for what it costs a file that fits. */
+    if (!fits)
+        (void)madvise(memory, size, MADV_RANDOM);
     return memory;
 }
 

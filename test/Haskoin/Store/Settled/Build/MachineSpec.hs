@@ -26,6 +26,12 @@ spec = do
     it "gives no memory for a negative setting" $
       budgetOf (Just (-1)) 8000 `shouldBe` 0
 
+  describe "roomUnder" $ do
+    it "counts the pages of files that a control group holds as room, and no other count" $
+      roomUnder "anon 300\nfile 650\ninactive_file 400\nactive_file 200\n" 2000 1000 `shouldBe` 1600
+    it "is the limit less the memory used when the counts cannot be read" $
+      roomUnder "" 2000 1000 `shouldBe` 1000
+
   describe "the limit of open files" $ do
     it "is raised to the hard limit, and read as it is after" $ do
       raised <- raiseOpenFiles
