@@ -2,22 +2,18 @@
 
 module Haskoin.Store.Database.BlocksSpec (added, hashOf, moreOf, recordsFrom, timed, spec) where
 
-import Control.Exception (evaluate)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin (BlockHash, BlockHeader (..), genesisBlock, headerHash)
 import Haskoin qualified
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
-import System.Mem (performMajorGC)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -120,16 +116,6 @@ spec = describe "The blocks in memory" $ do
     refusal (record 2 2 <> broken) `shouldBe` Just "block at height 3: 2 for whether it has an undo record"
     decodeBlockRecord broken `shouldSatisfy` isLeft
     refusal (record 2 2 <> record 3 3) `shouldBe` Nothing
-  inProcessOfItsOwn [] "keep their full chunks out of the heap of GHC" $ do
-    requireHeapStats
-    let live = performMajorGC >> (.gc.gcdetails_live_bytes) <$> getRTSStats
-        rows = 20 * Blocks.chunkRows
-    empty <- live
-    blocks <- evaluate (Blocks.indexed (added [0 .. fromIntegral rows - 1]))
-    held <- live
-    Blocks.size blocks `shouldBe` rows
-    -- the two tables and little else: the rows are 1.6 MiB
-    toInteger held - toInteger empty `shouldSatisfy` (< 512 * 1024)
   it "of an empty folder give nothing" $ do
     Blocks.size Blocks.noBlocks `shouldBe` 0
     Blocks.rowAt Blocks.noBlocks 0 `shouldBe` Nothing

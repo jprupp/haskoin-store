@@ -323,7 +323,8 @@ own copy of the block over a leftover that the earlier walk had read. The cursor
 which are not read again. A block that no look finds makes the watch walk again from the cursors. The watch
 forgets every block it gives, since the database keeps its places. It holds only the records it found and did
 not give, the blocks ahead of the store, and the cursors and floors. So a block costs the same work and memory
-whatever the blocks before it since the last flush (`Haskoin.Store.Node.WatchCostSpec`).
+whatever the blocks before it since the last flush. `Haskoin.Store.Node.WatchCostSpec` checks that the
+records already read are not needed again.
 
 **The files from the first not left for good.** The first walk reads every block and undo file from its first
 byte, starting at the first file that may not be left for good (the tag `left-for-good` of the manifest). A store

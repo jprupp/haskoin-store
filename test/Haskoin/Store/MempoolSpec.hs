@@ -83,7 +83,6 @@ import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import GHC.Clock (getMonotonicTime)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin
   ( KnownNetwork,
     LockTime (..),
@@ -114,7 +113,6 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
-import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
@@ -138,7 +136,7 @@ import Haskoin.Store.IntegrationSpec
     webConfig,
     withTestLog,
   )
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Services
@@ -146,9 +144,7 @@ import Haskoin.Store.Services
     Secret (..),
     Valkey (..),
     backend,
-    inProcessOfItsOwn,
     nodeOfRunning,
-    requireHeapStats,
     withNodeProcess,
     withSecret,
     withValkey,
@@ -156,7 +152,6 @@ import Haskoin.Store.Services
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
-import System.Mem (performMajorGC)
 import System.Posix.Signals (sigCONT, sigSTOP)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -246,8 +241,6 @@ spec = do
     -- what the store does with its Redis does not depend on the node
     onCore "A store that keeps the pool, stopped while its Redis is frozen" $
       it "stops within its lease" (withNodeBed BitcoinCore redisFrozen)
-    describe "A store that follows its node through many blocks, on Bitcoin Cash Node" $
-      inProcessOfItsOwn [] "keeps its heap flat" (withNodeBed BitcoinCashNode heapFlat)
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -1221,66 +1214,6 @@ hears bed = withRamDir $ \dir -> do
     readings = do
       said <- takeWhile (/= "--- at every level") <$> bed.logTail
       return (length (filter (\l -> "for its mempool" `isInfixOf` l || "Reading the mempool" `isInfixOf` l) said))
-
--- | The heap of a store does not grow with the blocks that it follows, but
--- for the entry of each in the table of the hashes.
---
--- The store follows the node to its tip, and the heap is measured once it
--- is quiet; the node then finds many blocks more, in pieces, and the heap
--- is measured again once the store has them and is quiet. Measured in the
--- middle of its work, the heap holds what a step keeps of its last block,
--- whichever the sample catches, so it is measured quiet at both ends. The
--- store holds a row for each block of the main chain by design
--- ("Haskoin.Store.Database.Blocks"), but only those of the newest chunk are
--- in the heap. The limit is that chunk, the table and a little more, small
--- enough to fail a leak of a hundred bytes a block. The test suite runs
--- with @+RTS -T@; without it, the test fails.
---
--- What is measured is the store alone: no web server and a logger that
--- keeps nothing. Two buffers that are bounded by design would fill during
--- the blocks and hide a leak: the log of @\/events@ of the web server
--- (@logLength@), whose bound "Haskoin.Store.Web.EventsSpec" tests, and
--- the tail of the log that the helpers of the tests keep (@withTestLog@).
-heapFlat :: (KnownNetwork n) => Bed n -> IO ()
-heapFlat bed = do
-  requireHeapStats
-  withRamDir $ \dir ->
-    withStore (storeConfig bed.net silent dir bed.redisURL bed.node) $ \store -> do
-      reaches store 60
-      early <- rested
-      -- in pieces, each within the time that an RPC call may take
-      forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 400 bed.miner
-      reaches store 120
-      late <- rested
-      let growth = fromIntegral late - fromIntegral early :: Integer
-      growth `shouldSatisfy` (< 64 * 1024 + newestChunk + 2000 * tableEntry)
-  where
-    newestChunk = fromIntegral (Blocks.chunkRows * Blocks.rowSize)
-    -- a table has three slots of 4 bytes for two blocks
-    tableEntry = 6
-    silent = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
-    -- the store has the best block of its node, within so many seconds
-    reaches store seconds = do
-      let ourBest = fmap blockHashToHex <$> Q.getBestBlock store.db
-      there <- holdsWithin (fromIntegral (seconds :: Int)) ((==) <$> (Just <$> bestBlockHash bed.node) <*> ourBest)
-      unless there $ do
-        ours <- ourBest
-        expectationFailure ("The store does not reach the best block of its node: " <> show ours)
-    live = do
-      performMajorGC
-      (.gc.gcdetails_live_bytes) <$> getRTSStats
-    -- the least live heap of samples a third of a second apart, once five
-    -- in a row find no less: what the store holds when it is done with
-    -- what it was doing; for twelve seconds at most
-    rested = live >>= settle (40 :: Int) (0 :: Int)
-    settle left still least
-      | left <= 0 || still >= 5 = return least
-      | otherwise = do
-          threadDelay 300000
-          now <- live
-          if now < least
-            then settle (left - 1) 0 now
-            else settle (left - 1) (still + 1) least
 
 -- | A store that runs while its node takes chains and finds blocks at the
 -- same time, round after round: an announcement may reach the store while

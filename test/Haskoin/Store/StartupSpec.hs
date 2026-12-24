@@ -71,7 +71,7 @@ spec = do
     -- a process of its own: the signal is the process's, and the handler
     -- that was there comes back whatever happens. Nothing is waited for:
     -- the exception ends the delay, whose length only bounds a failure
-    inProcessOfItsOwn [] "stops the program as an interrupt does, in the thread that asked for it" $ do
+    inProcessOfItsOwn "stops the program as an interrupt does, in the thread that asked for it" $ do
       let terminated = raiseSignal sigTERM >> threadDelay 30000000
       stopped <- try (bracket stopOnTerminate (\old -> installHandler sigTERM old Nothing) (const terminated))
       stopped `shouldBe` Left UserInterrupt

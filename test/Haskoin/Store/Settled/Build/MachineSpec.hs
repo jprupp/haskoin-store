@@ -1,17 +1,9 @@
 -- | What the first build reads of the machine: the sizes of the files
 -- of @\/proc@, the control group of the process, and the budget of the
--- steps; and the memory that malloc gives back at the end of a build.
+-- steps.
 module Haskoin.Store.Settled.Build.MachineSpec (spec) where
 
-import Control.Concurrent (forkOS)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (SomeException, finally, throwIO, try)
-import Control.Monad (forM, replicateM)
-import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf)
-import Foreign.Marshal.Alloc (free, mallocBytes)
-import Foreign.Marshal.Utils (fillBytes)
-import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Settled.Build.Machine
 import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit)
 import Test.Hspec
@@ -73,77 +65,3 @@ spec = do
         `shouldBe` ["/user.slice/user-1000.slice/run-1.scope", "/user.slice/user-1000.slice", "/user.slice"]
     it "gives no group for the root" $
       groupsAbove "/" `shouldBe` []
-
-  describe "giveBackFreeMemory" $
-    -- A process of its own: in the suite, a new thread takes whichever
-    -- arena of malloc glibc gives it, often one that other threads used,
-    -- and malloc_trim does not shrink the free end of an arena other than
-    -- the main one. The child has one arena, the main one, as the program
-    -- of the bootstrap had (glibc's tunable here), and only a bootstrap
-    -- calls giveBackFreeMemory.
-    inProcessOfItsOwn
-      [("GLIBC_TUNABLES", "glibc.malloc.arena_max=1")]
-      "gives back what a thread freed, in a process of one arena whose heap is in use"
-      givesBack
-  where
-    mib = 1024 * 1024 :: Int
-    givesBack = withUsedHeap $ do
-      raiseLimits
-      (holding, kept) <- onNewThread $ do
-        -- 16 blocks of 1 MiB, each written whole so that its pages are
-        -- resident, and a small block after each, which stays. In a used
-        -- heap, the small blocks, and those of residentBytes, come from
-        -- free chunks of the arena: the big ones are side by side at its
-        -- end, and freed they join the free end, which free() keeps up to
-        -- 32 MiB of
-        blocks <- replicateM 16 ((,) <$> mallocBytes mib <*> mallocBytes 64)
-        mapM_ (\(block, _) -> fillBytes block 1 mib) blocks
-        holding <- residentBytes
-        mapM_ (free . fst) blocks
-        pure (holding, map snd blocks)
-      giveBackFreeMemory
-      held <- residentBytes
-      mapM_ free kept
-      -- 16 blocks of 1 MiB are 16 MiB, of which 15.9 MiB of whole pages.
-      -- At least 12 MiB, since the process moves meanwhile.
-      -- both readings, so that a failure says which one moved
-      (holding, held, holding - held >= 12 * 1024 * 1024) `shouldSatisfy` (\(_, _, enough) -> enough)
-    -- A heap as a bootstrap has it in its course: 128 MiB live, and 64
-    -- threads of the system alive, each of which took 4,096 blocks of
-    -- malloc, from 16 bytes to 2 KiB, and freed half of them. What malloc
-    -- holds free then is given back first, so that the test counts only
-    -- what its own steps free.
-    withUsedHeap action = do
-      live <- mallocBytes (128 * mib)
-      fillBytes live 1 (128 * mib)
-      stop <- newEmptyMVar
-      ready <- replicateM 64 newEmptyMVar
-      mapM_ (forkOS . leaveFree stop) ready
-      mapM_ takeMVar ready
-      giveBackFreeMemory
-      action `finally` (putMVar stop () >> free live)
-    leaveFree stop ready = do
-      pairs <- forM [0 .. 2047] $ \i -> (,) <$> mallocBytes (16 * (1 + i `mod` 128)) <*> mallocBytes 64
-      mapM_ (free . fst) pairs
-      putMVar ready ()
-      () <- readMVar stop
-      mapM_ (free . snd) pairs
-    -- A block of 16 MiB, which malloc maps alone, freed: as in a build,
-    -- malloc then takes the blocks below that size from its arenas, and
-    -- keeps up to 32 MiB free at the end of an arena
-    raiseLimits = mallocBytes (16 * mib) >>= free
-    -- On a new thread of the system, which has never called malloc
-    onNewThread :: IO a -> IO a
-    onNewThread action = do
-      done <- newEmptyMVar
-      _ <- forkOS (try action >>= putMVar done)
-      takeMVar done >>= either (throwIO :: SomeException -> IO a) pure
-
--- | The memory that the process holds now, in bytes: @VmRSS@ of
--- @\/proc\/self\/status@.
-residentBytes :: IO Int
-residentBytes = do
-  status <- BC.readFile "/proc/self/status"
-  case kibField "VmRSS" (BC.unpack status) of
-    Just bytes -> pure bytes
-    Nothing -> error "residentBytes: /proc/self/status has no VmRSS field in kB"

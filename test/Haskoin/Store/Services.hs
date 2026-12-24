@@ -43,7 +43,6 @@ module Haskoin.Store.Services
     nodeOfRunning,
     Secret (..),
     withSecret,
-    requireHeapStats,
     inProcessOfItsOwn,
   )
 where
@@ -54,7 +53,6 @@ import Data.List (intercalate, isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text qualified as T
-import GHC.Stats (getRTSStatsEnabled)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeGroup, nodeOf)
@@ -86,27 +84,17 @@ import Testbed.Process
     withProcess,
   )
 
--- | Fails the test unless the program keeps statistics of the heap, which a
--- test reads: the suite runs with @+RTS -T@ (@package.yaml@).
-requireHeapStats :: IO ()
-requireHeapStats = do
-  enabled <- getRTSStatsEnabled
-  unless enabled $ expectationFailure "The tests must run with +RTS -T to measure the heap"
-
 -- | An example that runs in a process of its own. A test that measures or
--- changes the whole process (its live heap, its capabilities, its
--- signals) cannot share it with the other tests of the suite, which run
+-- changes the whole process (its capabilities, its signals) cannot share it with the other tests of the suite, which run
 -- side by side in one process.
 --
 -- The example is this program again, started with @--match@ on its own
 -- path, which runs only that item; it passes when that process passes, and
 -- shows its output when it fails. The child gets no @+RTS@ options of its
--- own, so those of the program's @-with-rtsopts@ apply. The variables are
--- added to the child's environment: @GLIBC_TUNABLES@ is joined to the
--- one the parent has, the others replace it. In the child the item runs
--- the action itself.
-inProcessOfItsOwn :: [(String, String)] -> String -> IO () -> Spec
-inProcessOfItsOwn extra name action = do
+-- own, so those of the program's @-with-rtsopts@ apply. In the child
+-- the item runs the action itself.
+inProcessOfItsOwn :: String -> IO () -> Spec
+inProcessOfItsOwn name action = do
   path <- getSpecDescriptionPath
   child <- runIO (isJust <$> lookupEnv childVariable)
   if child
@@ -114,16 +102,12 @@ inProcessOfItsOwn extra name action = do
     else it name $ do
       self <- getExecutablePath
       outer <- getEnvironment
-      let joined (key, value)
-            | key == "GLIBC_TUNABLES" = (key, maybe value (<> (":" <> value)) (lookup key outer))
-            | otherwise = (key, value)
-          kept = filter ((`notElem` (childVariable : map fst extra)) . fst) outer
-          vars = (childVariable, "1") : map joined extra
+      let vars = (childVariable, "1") : filter ((/= childVariable) . fst) outer
           match = "/" <> intercalate "/" (path <> [name]) <> "/"
       -- --fail-on=empty: a path that names no item fails, rather than pass
       (code, out, err) <-
         readCreateProcessWithExitCode
-          (proc self ["--fail-on=empty", "--match", match]) {P.env = Just (vars <> kept)}
+          (proc self ["--fail-on=empty", "--match", match]) {P.env = Just vars}
           ""
       unless (code == ExitSuccess) $
         expectationFailure (unlines ["the child process ended " <> show code, out, err])
