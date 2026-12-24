@@ -23,7 +23,7 @@ module BenchStore
   )
 where
 
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.Int (Int64)
@@ -37,7 +37,8 @@ import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Database.Logic (importBlockAt, initBest)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Fleet.Member (noteBest, noteSynced)
+import Haskoin.Store.Fleet (Held (..))
+import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), noteBest, noteSynced)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -50,9 +51,8 @@ import NQE (publish, withPublisher)
 import System.FilePath ((</>))
 
 -- | A link to a node that is not there, for the member of the fleet
--- ('storeMember'), which asks a node for the work of a block: the
--- benchmark has none, so each call fails at once and the member hears
--- nothing from it.
+-- ('storeMember'): the benchmark has none, and its member hears from
+-- 'standIn' what a node would say.
 noNode :: StoreConfig n -> FilePath -> LinkConfig n
 noNode cfg folder =
   LinkConfig
@@ -67,6 +67,19 @@ noNode cfg folder =
       rpcServerTimeout = 1000000,
       logger = cfg.logger
     }
+
+-- | A member of the fleet that hears of its own store what a store hears
+-- of its node: the work of each block that it has, and its best block. The
+-- keeper moves the tip of the fleet only to blocks that its node says, so
+-- without this the tip would never move.
+standIn :: DatabaseReader n -> STM ChainHeader -> Member n -> Member n
+standIn db heard m = m {config = m.config {nodeWork = held, nodeBest = best}}
+  where
+    held h = fmap (\b -> Held {height = b.height, work = b.work}) <$> Q.getBlock db h
+    best = do
+      ChainHeader header _ <- atomically heard
+      let h = headerHash header
+      fmap (h,) <$> held h
 
 -- | The store of the benchmark, with a way to import a block of the chain
 -- after its best block: the parts that 'withStore' starts, but the node
@@ -98,14 +111,14 @@ benchStoreWith folder cfg write action = do
   connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
     withPublisher $ \pub -> do
       lk <- newNodeLink (noNode cfg folder)
-      -- no node, so no best block heard from it: the member does not vote
-      member <- storeMember cfg lk (pure Nothing) redis db
+      linkless <- storeMember cfg lk (pure Nothing) redis db
       initBest db >>= either (fail . show) return
       own <-
         Q.getBestBlock db
           >>= maybe (fail "The database has no best block") (Q.getBlock db)
           >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
       heard <- newTVarIO (own, fromIntegral own.header.timestamp)
+      let member = standIn db (fst <$> readTVar heard) <$> linkless
       let add b = do
             best <-
               Q.getBestBlock db
