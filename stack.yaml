@@ -36,7 +36,7 @@ extra-deps:
   - git: https://github.com/jprupp/haskoin-core
     commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
   - git: https://github.com/jprupp/haskoin-client
-    commit: e1de89fd3e31399acbbba5dbbf96f28522e072fc
+    commit: 7f20a4dfb88d6914e86ab0db2337173319f23e10
   - git: https://github.com/jprupp/bytewise
     commit: fe45fa16a74f89222ec010f3986bed4ff486966f
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
@@ -46,7 +46,7 @@ extra-deps:
   - git: https://github.com/jprupp/warpy
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
   - git: https://github.com/jprupp/warpy-server
-    commit: 60e84487a7195bacef6faa1742594209a17af3b4
+    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
   - git: https://github.com/jprupp/nqe
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
   - git: https://github.com/jprupp/statsd-rupp

@@ -16,15 +16,15 @@ packages:
     commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
     git: https://github.com/jprupp/haskoin-core
 - completed:
-    commit: e1de89fd3e31399acbbba5dbbf96f28522e072fc
+    commit: 7f20a4dfb88d6914e86ab0db2337173319f23e10
     git: https://github.com/jprupp/haskoin-client
     name: haskoin-client
     pantry-tree:
-      sha256: 3d3558abdb1b5743001b48752ebe777ca0dfe1fe10eba8bd81f0c8c85a2fe5d9
+      sha256: 89eb883bf6708f15c55218719a4261a7bcfa51decb6c6b83ba96e2f69277e492
       size: 4425
     version: 1.0.0
   original:
-    commit: e1de89fd3e31399acbbba5dbbf96f28522e072fc
+    commit: 7f20a4dfb88d6914e86ab0db2337173319f23e10
     git: https://github.com/jprupp/haskoin-client
 - completed:
     commit: fe45fa16a74f89222ec010f3986bed4ff486966f
@@ -60,15 +60,15 @@ packages:
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
     git: https://github.com/jprupp/warpy
 - completed:
-    commit: 60e84487a7195bacef6faa1742594209a17af3b4
+    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
     git: https://github.com/jprupp/warpy-server
     name: warpy-server
     pantry-tree:
-      sha256: 3cb264ef7c04fb5f7e1bec23e3ef0f388097443149645f8208c61cea848950f1
-      size: 2668
+      sha256: 7a06afcaa336163ac0ab1d8a9dd278e05bd530bdaeaacf4d624175cc0a360e0c
+      size: 2670
     version: 0.2.0
   original:
-    commit: 60e84487a7195bacef6faa1742594209a17af3b4
+    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
     git: https://github.com/jprupp/warpy-server
 - completed:
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce

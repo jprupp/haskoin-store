@@ -15,7 +15,7 @@
 -- @\/blockchain\/@. Responses are JSON. The routes are made of those
 -- endpoint values (@webRoutes@), the same values that the Haskell client
 -- renders its requests from, and the reference of the API that the server
--- serves at @\/@, @\/swagger.yaml@ and @\/openapi.json@ is generated from
+-- serves at @\/@ and @\/openapi.json@ is generated from
 -- them: no path, parameter or parser is written here, and the server, the
 -- client and the reference cannot disagree.
 --
@@ -713,7 +713,6 @@ withWebApplication config serve = do
                     W.DocsPaths
                       { W.page = [],
                         W.json = ["openapi.json"],
-                        W.alsoJson = [["swagger.yaml"]],
                         W.assets = []
                       }
               }

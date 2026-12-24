@@ -18,7 +18,7 @@ takes its network from what the node says it runs. It needs a node and a
 Redis that run, and starts neither ([Quick start](#quick-start)).
 
 - API reference: served by every server at `/`, with the file behind it at
-  `/swagger.yaml` and `/openapi.json` ([API](#api))
+  `/openapi.json` ([API](#api))
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
   and [client documentation](https://github.com/jprupp/haskoin-client)
   (`Haskoin.Store.Data` and `Haskoin.Store.Api.Client` of haskoin-client)

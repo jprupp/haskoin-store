@@ -46,7 +46,7 @@ change touches:
   against the new code, and version numbers in examples must name the current
   release.
 - `CHANGELOG.md`: describe the change under the next version.
-- The API reference (`/swagger.yaml`, `/openapi.json`) is generated from the
+- The API reference (`/openapi.json`) is generated from the
   endpoint definitions of haskoin-client (`Haskoin.Store.Api`). Update them
   there whenever an endpoint, a parameter, a response field or an error
   changes.
