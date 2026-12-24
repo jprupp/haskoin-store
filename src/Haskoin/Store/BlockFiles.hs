@@ -111,6 +111,7 @@ module Haskoin.Store.BlockFiles
     OpenError (..),
     openNodeReader,
     closeBlockReader,
+    tellingReads,
     Kind (..),
     fileName,
     fileNumbers,
@@ -219,7 +220,9 @@ data BlockReader (n :: Net) = BlockReader
     -- | the 8 bytes of the key, for the C code that unmasks
     keyBytes :: !ByteString,
     -- | descriptors open for reading, shared by every reader of a record
-    descriptors :: !(IORef (Map (Kind, Int) Fd))
+    descriptors :: !(IORef (Map (Kind, Int) Fd)),
+    -- | told of each read before it is made ('tellingReads')
+    asked :: !(Kind -> Place -> IO ())
   }
 
 -- | Why the folder cannot be opened.
@@ -278,12 +281,19 @@ openNodeReader net dir = case diskMagic net of
       -- the key masks nothing if it turns zeros into zeros
       let keyBytes = NodeFiles.unmask key 0 (B.replicate 8 0)
           masked = B.any (/= 0) keyBytes
-      pure BlockReader {path = dir, network = net, magic, key, masked, keyBytes, descriptors}
+      pure BlockReader {path = dir, network = net, magic, key, masked, keyBytes, descriptors, asked = \_ _ -> pure ()}
 
 -- | Close every descriptor that the reads of records kept. The reader
 -- must not be used after.
 closeBlockReader :: BlockReader n -> IO ()
 closeBlockReader r = readIORef r.descriptors >>= mapM_ closeFd . Map.elems
+
+-- | The same reader, which tells an action of the file and the bytes of
+-- each read that is asked of it, before the read: it exists for the tests
+-- only, which count what the store asks for. How many calls of the system
+-- a read takes is not told.
+tellingReads :: (Kind -> Place -> IO ()) -> BlockReader n -> BlockReader n
+tellingReads asked r = r {asked}
 
 -- | The numbers of the files of a kind in the folder, rising. An undo
 -- file has the number of its block file.
@@ -345,6 +355,7 @@ readRecord r kind more place =
       if place.offset < 0 || place.size < 0 || place.offset + wanted > size
         then pure Nothing
         else do
+          r.asked kind Place {file = place.file, offset = place.offset, size = wanted}
           bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
           pure (if B.length bytes == wanted then Just bytes else Nothing)
   where
@@ -401,20 +412,22 @@ openIfThere r kind n =
 -- a 'System.IO.Handle': a walk reads about 100 bytes at each of a million
 -- places, and a handle makes a new buffer of 2 kB or more at each place.
 withNodeFile :: BlockReader n -> Kind -> Int -> (File IO -> IO a) -> IO a
-withNodeFile r kind number action = bracket (openNodeFile r kind number) closeFd (action . openFile)
+withNodeFile r kind number action = bracket (openNodeFile r kind number) closeFd (action . openFile r kind number)
 
 -- | 'withNodeFile' for a file of a listing ('fileNumbers'): 'Nothing' if
 -- the node removed it since.
 withListedFile :: BlockReader n -> Kind -> Int -> (File IO -> IO a) -> IO (Maybe a)
 withListedFile r kind number action =
-  bracket (openIfThere r kind number) (mapM_ closeFd) (traverse (action . openFile))
+  bracket (openIfThere r kind number) (mapM_ closeFd) (traverse (action . openFile r kind number))
 
 -- | The reads of an open file.
-openFile :: Fd -> File IO
-openFile fd =
+openFile :: BlockReader n -> Kind -> Int -> Fd -> File IO
+openFile r kind number fd =
   File
     { size = fromIntegral . fileSize <$> getFdStatus fd,
-      range = \offset count -> preadBytes fd offset count (\_ _ -> pure ())
+      range = \offset count -> do
+        r.asked kind Place {file = number, offset, size = count}
+        preadBytes fd offset count (\_ _ -> pure ())
     }
 
 -------------------------------------------------------------------------------

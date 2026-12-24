@@ -47,7 +47,7 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
-import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader, readBlockBytes, tellingReads)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), Folder (..), buildFolder)
 import Haskoin.Store.Database.BlockIndex
@@ -510,6 +510,35 @@ spec = describe "The node's files shared by a store" $ do
           withOnly (blockFile shared "blk" val.block.file) (val.block.offset - 8) (val.block.size + 8)
             . maybe id (\u -> withOnly (blockFile shared "rev" u.file) (u.offset - 8) (u.size + 8 + 32)) val.undo
             $ checkRecorded shared since h (Just val) `shouldReturn` Holds
+  describe "the first check after a bootstrap on files of thousands of blocks" $
+    it "asks for as many reads for each block, whatever the records of its undo file" $
+      withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db made blocks -> do
+        low <- leftForGoodNow made
+        vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
+        -- the blocks that the follower checks (@checkChain@): from a window
+        -- of 1,024 below the first in a file that is not left for good
+        let from = length (takeWhile ((< low) . (.block.file)) vals) - 1024
+            checked = drop from (zip blocks vals)
+        -- what the test is about: blocks of a file left for good, whose
+        -- undo file holds the records of thousands of blocks below them,
+        -- each a coinbase alone, all of one count of entries
+        (low, from > 3500, any ((< low) . (.block.file) . snd) checked) `shouldBe` (1, True, True)
+        asked <- newIORef (0 :: Int)
+        let telling = tellingReads (\_ _ -> modifyIORef' asked (+ 1))
+            Shared {folder = given, reader, spends, watch, checked = seen} = made
+            WatchFolder {blocks = inFolder, index, genesisHeader} = given
+            counted = WatchFolder {blocks = telling inFolder, index, genesisHeader}
+            shared = Shared {folder = counted, reader = telling reader, spends, watch, checked = seen}
+        since <- startsSeen shared
+        works <- forM checked $ \(h, val) -> do
+          writeIORef asked 0
+          checkRecorded shared since h (Just val) `shouldReturn` Holds
+          (val.block.file < low,) <$> readIORef asked
+        -- the first block that is looked at reads what the later ones hold
+        map snd (take 1 works) `shouldSatisfy` all (<= 19)
+        [n | (True, n) <- drop 1 works] `shouldSatisfy` all (<= 3)
+        -- in the newest file
+        [n | (False, n) <- works] `shouldSatisfy` all (<= 4)
   describe "the first check after a bootstrap on blocks of many inputs" $
     it "finds each undo record by the one recorded, and asks the database for no coin" $
       withBootstrappedOf 1200 (512 * 1024) (heavyBlocks 200) $ \db shared0 blocks -> do

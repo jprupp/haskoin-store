@@ -85,8 +85,8 @@ import Testbed.Process
   )
 
 -- | An example that runs in a process of its own. A test that measures or
--- changes the whole process (its capabilities, its signals) cannot share it with the other tests of the suite, which run
--- side by side in one process.
+-- changes the whole process (its capabilities, its signals) cannot share it
+-- with the other tests of the suite, which run side by side in one process.
 --
 -- The example is this program again, started with @--match@ on its own
 -- path, which runs only that item; it passes when that process passes, and
