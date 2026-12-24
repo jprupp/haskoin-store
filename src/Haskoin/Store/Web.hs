@@ -1365,16 +1365,11 @@ heldAddresses :: Int
 heldAddresses = 100
 
 -- | The most transactions that a request may name and be answered on the
--- thread of its connection ('asksLittle'): those of a list too short to be
--- shared with other cores ('fewestShared'). Staying on that thread is there
--- to save the wake of another core, which is little beside the work of a
--- longer list, and which sharing does anyway.
---
--- It is far below 'heldAddresses' because a transaction can be large, and
--- a list of them is read, encoded and compressed whole, as one piece: 100
--- of 100 kB each are 20 MB of hexadecimal.
+-- thread of its connection ('asksLittle'): those that are read at once
+-- ('namedTxs'). Staying on that thread is there to save the wake of another
+-- core, which the pieces of a longer list need anyway.
 heldTxs :: Int
-heldTxs = fewestShared - 1
+heldTxs = namedTxs
 
 -- | Whether a request with this content type brings a form, whose fields are
 -- parameters like those of its query.
@@ -1527,7 +1522,7 @@ webRoutes ::
   forall n. (KnownNetwork n) => WebConfig n -> Feeds n -> HealthKept -> WebState n -> Int -> [W.Route (Ctx n) Meta]
 webRoutes config feeds healthKept st n =
   [ short (answeredAsMade (Api.getBlockBest @n)) handleBlockBest,
-    shortList Api.getBlockHeight handleBlockHeight,
+    streamed Short (.block) Api.getBlockHeight handleBlockHeight,
     short Api.getBlockTime handleBlockTime,
     short Api.getBlockMTP handleBlockMTP,
     short Api.getBlock handleBlock,
@@ -1537,19 +1532,19 @@ webRoutes config feeds healthKept st n =
     asking [] $ inTurns (.addressTx) (Api.getAddrTxs lims) handleAddrTxs,
     short Api.getAddrBalance handleAddrBalance,
     asking [] $ inTurns (.addressUnspent) (Api.getAddrUnspent lims) handleAddrUnspent,
-    longList Api.getAddrTokens handleAddrTokens,
+    streamed Long (.addressBalance) Api.getAddrTokens handleAddrTokens,
     longList Api.getTokenHolders handleTokenHolders,
-    longList (Api.getTokenUnspent lims) handleTokenUnspent,
-    longList (Api.getTokenTxs lims) handleTokenTxs,
+    streamed Long (.addressUnspent) (Api.getTokenUnspent lims) handleTokenUnspent,
+    streamed Long (.addressTx) (Api.getTokenTxs lims) handleTokenTxs,
     light healthEndpoint (handleHealth config feeds healthKept),
     streamed Long (.mempool) Api.getMempool handleMempool,
     longList Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,
-    longList Api.getBlocks handleBlocks,
+    streamed Long (.block) Api.getBlocks handleBlocks,
     streamed Long (.blockRaw) (Api.getBlockRaw net) handleBlockRaw,
     streamed Long (.blockRaw) (Api.getBlockBestRaw net) handleBlockBestRaw,
-    longList Api.getBlockLatest handleBlockLatest,
-    longList Api.getBlockHeights handleBlockHeights,
+    streamed Long (.block) Api.getBlockLatest handleBlockLatest,
+    streamed Long (.block) Api.getBlockHeights handleBlockHeights,
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
@@ -1561,16 +1556,16 @@ webRoutes config feeds healthKept st n =
     asking [("addresses", heldAddresses)] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
-    asking [("addresses", heldAddresses)] $ longList Api.getAddrsBalance handleAddrsBalance,
+    asking [("addresses", heldAddresses)] $ streamed Long (.addressBalance) Api.getAddrsBalance handleAddrsBalance,
     asking [("addresses", heldAddresses)] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light dbStatsEndpoint (dbStats config.store.db),
     long (Api.getXPub net) handleXPub,
-    longList (Api.getXPubTxs net lims) handleXPubTxs,
+    streamed Long (.xpubTx) (Api.getXPubTxs net lims) handleXPubTxs,
     listed (.xpubTxFull) (Api.getXPubTxsFull lims) handleXPubTxsFull,
     longList Api.getXPubBalances handleXPubBalances,
-    longList (Api.getXPubUnspent lims) handleXPubUnspent
+    streamed Long (.xpubUnspent) (Api.getXPubUnspent lims) handleXPubUnspent
   ]
     <> maybe [] binfoRoutes st.pricing
   where
@@ -1589,8 +1584,8 @@ webRoutes config feeds healthKept st n =
         short Api.getBinfoLatest binfoLatest,
         long Api.getBinfoMempool binfoMempoolTxs,
         binfoBlocksRoute,
-        longList (Api.getBinfoBlocksDay net) binfoBlocksDay,
-        longList Api.getBinfoHistory (binfoHistory pricing),
+        streamed Long (.binfoBlock) (Api.getBinfoBlocksDay net) binfoBlocksDay,
+        streamed Long (.binfoExportHistory) Api.getBinfoHistory (binfoHistory pricing),
         computed Api.getAddressHash binfoAddressHash,
         computed Api.getHashAddress binfoHashAddress,
         computed Api.getPubKeyAddress binfoPubKeyAddress,
@@ -1665,10 +1660,8 @@ webRoutes config feeds healthKept st n =
     listed df e h = streamed Long df e (\s p i -> stream . map snd <$> h s p i)
     -- routes of a list from the pinned state, bounded by the limits of the
     -- server: its items read whole, in hand
-    shortList,
-      longList ::
-        Warpy.Endpoint i (Stream o) -> (WebState n -> Pinned n -> i -> IO [o]) -> W.Route (Ctx n) Meta
-    shortList e h = short e (\s p i -> streamOf <$> h s p i)
+    longList ::
+      Warpy.Endpoint i (Stream o) -> (WebState n -> Pinned n -> i -> IO [o]) -> W.Route (Ctx n) Meta
     longList e h = long e (\s p i -> streamOf <$> h s p i)
     -- a block of Blockchain.info: in JSON, in parts (the block, then its
     -- transactions), or in hexadecimal, as the request chooses; warpy sets

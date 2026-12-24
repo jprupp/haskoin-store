@@ -56,7 +56,7 @@ module Haskoin.Store.Database.Query
     -- * Addresses
     getBalance,
     getTokBal,
-    getAddressTokens,
+    addressTokensC,
     withCategoryHolders,
     getBalances,
     getUnspent,
@@ -76,6 +76,7 @@ module Haskoin.Store.Database.Query
     getEntriesFrom,
     getSpanEntries,
     joinConduits,
+    joinedC,
     usedAddresses,
   )
 where
@@ -330,8 +331,8 @@ getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (
 getTokBal r a cat = withChain r (\c -> C.getTokBal c a cat)
 
 -- | The categories of tokens that an address holds, with its balances.
-getAddressTokens :: (KnownNetwork n) => DatabaseReader n -> Address n -> IO [(TxHash, TokBalVal)]
-getAddressTokens r a = withChain r (`C.getAddressTokens` a)
+addressTokensC :: (KnownNetwork n) => DatabaseReader n -> Address n -> ConduitT i (TxHash, TokBalVal) IO ()
+addressTokensC r = C.addressTokensC (fixedChain "addressTokensC" r)
 
 -- | Run an action with the stream of the holders of a category, on one
 -- view for as long as the action runs.
@@ -383,8 +384,12 @@ outputPlaces r p = withChain r (\c -> C.outputPlaces c p)
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset
 -- and limit.
 joinConduits :: (Ord k) => (o -> k) -> [ConduitT () o IO ()] -> Limits -> IO [o]
-joinConduits key cs l =
-  runConduit $ mergeDescGroups key key Nothing cs .| distinct Nothing .| applyLimitsC l .| sinkList
+joinConduits key cs l = runConduit $ joinedC key cs l .| sinkList
+
+-- | The stream of 'joinConduits'.
+joinedC :: (Ord k) => (o -> k) -> [ConduitT () o IO ()] -> Limits -> ConduitT () o IO ()
+joinedC key cs l =
+  mergeDescGroups key key Nothing cs .| distinct Nothing .| applyLimitsC l
   where
     distinct seen =
       await >>= \case

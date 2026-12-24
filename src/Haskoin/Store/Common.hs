@@ -39,6 +39,8 @@ module Haskoin.Store.Common
     RefPages (..),
     onePage,
     allPages,
+    pageItems,
+    pageSpans,
     orderedPages,
     conduitPages,
     pagesInHand,
@@ -144,7 +146,6 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.RefPage (RefPage)
-import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | The address of one kind of an extended public key: of its own public
 -- key, which is the key of a child when the child is derived first
@@ -218,6 +219,13 @@ allPages (Pages xs more) = (xs <>) <$> go more
     go [] = return []
     go (page : pages) = page >>= maybe (return []) (\ys -> (ys <>) <$> go pages)
 
+-- | The pages of a list of so many items, of a size each but the last:
+-- the position of the first item of each page, and how many it has.
+pageSpans :: Int -> Int -> [(Int, Int)]
+pageSpans size n = [(start, min step (n - start)) | start <- [0, step .. n - 1]]
+  where
+    step = max 1 size
+
 -- | The actions of the pages of a list that is read from a state, each
 -- page from where the one before it ended, whatever threads run them and
 -- in whatever order they start: the action of a page waits for the one
@@ -256,6 +264,12 @@ conduitPages size source make = do
       return $ case xs of
         [] -> Nothing
         _ -> Just (make xs, if length xs < size then Nothing else Just sealed')
+
+-- | How many items a page of a long list of small items holds: a list of
+-- fewer is read whole, and a longer one is held a few pages at a time while
+-- it is sent.
+pageItems :: Int
+pageItems = 2048
 
 -- | The pages that 'conduitPages' gives of so many items, for items that are
 -- in hand: each page of so many is made by an action from the place of its
@@ -314,13 +328,6 @@ data StoreRead (n :: Net) = StoreRead
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
-    -- | what a function makes of those of some transactions that
-    -- 'getTransactions' would give, in the order of their hashes. The
-    -- thread that read a transaction makes it: a long list is shared with
-    -- the cores that are free ("Haskoin.Store.Cores"), and so is the
-    -- encoding of its answer when the function does that. The transactions
-    -- themselves are not kept: each may be collected once its bytes are made
-    getTransactionsWith :: (Transaction n -> ByteString) -> [TxHash] -> IO [ByteString],
     -- | a block as the bytes of the network, as the block files of the
     -- store hold it, if they do ("Haskoin.Store.BlockFiles"), in slices
     -- of 256 KiB in their order, for raw answers: the first read when
@@ -385,13 +392,16 @@ data StoreRead (n :: Net) = StoreRead
     -- its balances give them
     xPubTotals :: XPubSpec -> IO (XPubSummary, Word64),
     -- | unspent outputs of an extended public key, newest first, given its
-    -- balances from 'xPubBals'
-    xPubUnspents :: XPubSpec -> [XPubBal n] -> Limits -> IO [XPubUnspent n],
+    -- balances from 'xPubBals', in pages
+    xPubUnspents :: XPubSpec -> [XPubBal n] -> Limits -> IO (Pages (XPubUnspent n)),
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubTxs :: XPubSpec -> [XPubBal n] -> Limits -> IO [TxRef],
-    -- | the token balances of an address, one per category (CashTokens)
-    getAddressTokens :: Address n -> IO [TokenBalance n],
+    -- | 'xPubTxs' in pages
+    xPubTxPages :: XPubSpec -> [XPubBal n] -> Limits -> IO RefPages,
+    -- | the token balances of an address, one per category (CashTokens),
+    -- in pages
+    getAddressTokens :: Address n -> IO (Pages (TokenBalance n)),
     -- | the holders of a category now, one token balance per address, in
     -- the order of the addresses' bytes: those that hold fungible tokens
     -- or a non-fungible token of it, in the chain or in the mempool. The
@@ -399,10 +409,12 @@ data StoreRead (n :: Net) = StoreRead
     -- of the chain, which keeps one for every address that ever held the
     -- category: 'Nothing' if the page needs more
     getTokenHolders :: TxHash -> Word32 -> Limits -> IO (Maybe [TokenBalance n]),
-    -- | transactions that moved tokens of a category, newest first
-    getTokenTxs :: TxHash -> Limits -> IO [TxRef],
-    -- | unspent outputs that hold tokens of a category, newest first
-    getTokenUnspents :: TxHash -> Limits -> IO [Unspent n],
+    -- | transactions that moved tokens of a category, newest first, in
+    -- pages
+    getTokenTxs :: TxHash -> Limits -> IO (Pages TxRef),
+    -- | unspent outputs that hold tokens of a category, newest first, in
+    -- pages
+    getTokenUnspents :: TxHash -> Limits -> IO (Pages (Unspent n)),
     -- | the join of a wallet, its keys and its loose addresses, given to an
     -- action: from a start, down to the first transaction of a block if
     -- one is given, read for about so many transactions at first. The
@@ -724,8 +736,8 @@ getTransaction r h = fmap (toTransactionWithId h) <$> r.getTxData h
 getTransactions :: (KnownNetwork n) => StoreRead n -> [TxHash] -> IO [Maybe (Transaction n)]
 getTransactions r hs = zipWith (fmap . toTransactionWithId) hs <$> r.getManyTxData hs
 
--- | The fewest transactions whose reading 'getTransactionsWith' shares with
--- other cores, eight: a shorter list is not worth a thread.
+-- | The fewest transactions whose reading by key is shared with other
+-- cores, eight: a shorter list is not worth a thread.
 fewestShared :: Int
 fewestShared = 8
 

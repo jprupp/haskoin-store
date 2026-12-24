@@ -148,7 +148,7 @@ import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (partition, sortOn)
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -197,6 +197,7 @@ import Haskoin.Store.Common
     StoreRead (..),
     WalletJoin (..),
     onePage,
+    pageItems,
     unspentKey,
     xPubTooLarge,
   )
@@ -1612,7 +1613,8 @@ fleetQuery member pin reader pool = do
         xPubBals = balancesOfKey q,
         xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOfKey q,
         xPubTxs = \x _ -> txsOf q [x] [],
-        xPubUnspents = \x _ l -> map keyedCoin <$> coinsOf q [x] [] l,
+        xPubTxPages = \x _ -> keyTxPages q x,
+        xPubUnspents = \x _ -> coinPagesFrom q (curry keyedCoin) [x] [],
         walletJoin = joinOf q,
         walletCoins = \xs as action -> do
           w <- walletOf q T.Funded xs as
@@ -1652,11 +1654,22 @@ joinMembers q want xs as = case (xs, as) of
 
 -- | The transactions of keys and addresses.
 txsOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO [TxRef]
-txsOf q xs as limits = case (xs, as, limits.start) of
-  ([x], [], Nothing)
-    | limits.offset > 0 && q.member.config.xpubCache ->
-        walletOf q (T.Newest 0 Nothing) [x] [] >>= keyPastPool q x limits >>= maybe (joinedTxs q xs as limits) return
+txsOf q xs as limits = case (xs, as) of
+  ([x], []) -> keyPast q x limits >>= maybe (joinedTxs q xs as limits) return
   _ -> joinedTxs q xs as limits
+
+-- | The transactions of a key in pages ('txPagesOf'), or in hand when the
+-- ranges of the key give them ('keyPast').
+keyTxPages :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> IO RefPages
+keyTxPages q x limits = keyPast q x limits >>= maybe (txPagesOf q [x] [] limits) (return . RefLists . onePage)
+
+-- | The transactions of a key after an offset, by its ranges, if they can
+-- give them ('keyPastPool').
+keyPast :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> IO (Maybe [TxRef])
+keyPast q x limits
+  | isNothing limits.start && limits.offset > 0 && q.member.config.xpubCache =
+      walletOf q (T.Newest 0 Nothing) [x] [] >>= keyPastPool q x limits
+  | otherwise = return Nothing
 
 -- | The transactions of a key after an offset that passes its pool and
 -- goes into the chain, by its ranges: 'Nothing' if the key has members past
@@ -2794,9 +2807,3 @@ isHead :: History -> Bool
 isHead = \case
   Head _ _ -> True
   _ -> False
-
--- | How many items a page of a long list holds (t'Haskoin.Store.Common.Pages'): a list of fewer
--- is read whole, as one of any length was before, and a longer one is
--- held a few pages at a time while it is sent.
-pageItems :: Int
-pageItems = 2048

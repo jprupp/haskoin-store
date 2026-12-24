@@ -337,14 +337,17 @@ quietAndBusy bed = do
   payKey bed (xpub 4) [1] False
   (,) <$> externalAddress bed (xpub 4) 0 <*> externalAddress bed (xpub 4) 1
 
+-- | The transactions of all the pages of a list.
+refsOf :: RefPages -> IO [TxRef]
+refsOf = \case
+  RefLists pages -> allPages pages
+  RefArrays (Pages first more) -> (refPageList first <>) . concat <$> mapM (fmap (maybe [] refPageList)) more
+
 -- | The transactions of some addresses, in the pages that the server
 -- sends, and their unspent outputs.
 listsOf :: StoreRead n -> [Address n] -> IO ([TxRef], [Unspent n])
 listsOf q as = do
-  refs <-
-    q.addressesTxPages as defaultLimits >>= \case
-      RefLists (Pages first more) -> concat . (first :) <$> mapM (fmap (fromMaybe [])) more
-      RefArrays (Pages first more) -> (refPageList first <>) . concat <$> mapM (fmap (maybe [] refPageList)) more
+  refs <- q.addressesTxPages as defaultLimits >>= refsOf
   (refs,) <$> q.getAddressesUnspents as defaultLimits
 
 -- | With a view of the pool, the transactions, the unspent outputs and the
@@ -798,7 +801,7 @@ modelTest bed steps =
         outs <-
           atTip bed $ \q -> do
             bals <- q.xPubBals x
-            q.xPubUnspents x bals defaultLimits
+            (allPages =<< q.xPubUnspents x bals defaultLimits)
         let usable = [u.unspent | u <- outs, not inBlock || confirmed u.unspent.block]
         case usable of
           [] -> return ()
@@ -858,7 +861,7 @@ tokenTest bed = do
         ]
       byAddress = sortOn (encode . (.address))
   -- an address: what the block gave it, with what the pool did
-  forM_ unsettled $ \b -> atTip bed (\q -> q.getAddressTokens b.address) `shouldReturn` [b]
+  forM_ unsettled $ \b -> atTip bed (\q -> allPages =<< q.getAddressTokens b.address) `shouldReturn` [b]
   -- the holders, in the order of their addresses, by the page: not
   -- alice, whose every token the pool moves away
   let holders = byAddress (drop 1 unsettled)
@@ -866,15 +869,15 @@ tokenTest bed = do
   atTip bed (\q -> q.getTokenHolders cat 100 defaultLimits {offset = 1, limit = 1})
     `shouldReturn` Just (take 1 (drop 1 holders))
   -- the transactions: the two of the pool, then the block's
-  txs <- atTip bed (\q -> q.getTokenTxs cat defaultLimits)
+  txs <- atTip bed (\q -> allPages =<< q.getTokenTxs cat defaultLimits)
   map (.txid) (take 2 txs) `shouldMatchList` map txHash [moved, onward]
   map (.txid) (drop 2 txs) `shouldBe` [txHash minted]
   -- from one of the pool: the page starts there
-  later <- atTip bed (\q -> q.getTokenTxs cat defaultLimits {start = Just (AtTx (txs !! 1).txid)})
+  later <- atTip bed (\q -> allPages =<< q.getTokenTxs cat defaultLimits {start = Just (AtTx (txs !! 1).txid)})
   map (.txid) later `shouldBe` map (.txid) (drop 1 txs)
   -- the unspent outputs: those that the pool makes and keeps, then the
   -- block's that the pool does not spend
-  outs <- atTip bed (\q -> q.getTokenUnspents cat defaultLimits)
+  outs <- atTip bed (\q -> allPages =<< q.getTokenUnspents cat defaultLimits)
   map (.outpoint) (take 2 outs) `shouldMatchList` [OutPoint (txHash moved) 0, OutPoint (txHash onward) 0]
   map (.outpoint) (drop 2 outs) `shouldBe` [OutPoint (txHash minted) 1]
   map (.address) outs `shouldMatchList` map (Just . addr) [bob, carol, bob]
@@ -885,9 +888,9 @@ tokenTest bed = do
   poolTxs bed `shouldReturn` []
   let whole b = b {confirmedTokens = b.confirmedTokens <> b.unconfirmedTokens, unconfirmedTokens = TokenAmount 0}
       settled = map whole unsettled
-  forM_ settled $ \b -> atTip bed (\q -> q.getAddressTokens b.address) `shouldReturn` [b]
+  forM_ settled $ \b -> atTip bed (\q -> allPages =<< q.getAddressTokens b.address) `shouldReturn` [b]
   atTip bed (\q -> q.getTokenHolders cat 100 defaultLimits) `shouldReturn` Just (byAddress (drop 1 settled))
-  outs' <- atTip bed (\q -> q.getTokenUnspents cat defaultLimits)
+  outs' <- atTip bed (\q -> allPages =<< q.getTokenUnspents cat defaultLimits)
   map (.outpoint) outs' `shouldMatchList` map (.outpoint) outs
 
 -- | The holders that the pool makes come in the order of the bytes that the
@@ -1579,7 +1582,7 @@ seenBy bed m x = go (50 :: Int)
             bals <- q.xPubBals x
             Seen bals
               <$> q.xPubTxs x [] defaultLimits
-              <*> q.xPubUnspents x [] defaultLimits
+              <*> (allPages =<< q.xPubUnspents x [] defaultLimits)
               <*> pure (xPubTxCount bals)
         )
         >>= maybe (go (n - 1)) return
@@ -1588,7 +1591,7 @@ seenBy bed m x = go (50 :: Int)
 expected :: (KnownNetwork n) => Bed n -> XPubSpec -> IO (Seen n)
 expected bed x = atTip bed $ \q -> do
   bals <- q.xPubBals x
-  Seen bals <$> q.xPubTxs x bals defaultLimits <*> q.xPubUnspents x bals defaultLimits <*> pure (xPubTxCount bals)
+  Seen bals <$> q.xPubTxs x bals defaultLimits <*> (allPages =<< q.xPubUnspents x bals defaultLimits) <*> pure (xPubTxCount bals)
 
 -- | A member answers for a key, through its cache, what the chain at the
 -- fleet tip and the pool give: the scan of the database and the pool.
@@ -2107,7 +2110,7 @@ joinWallet bed = do
     c : _ -> mineBlock bed [spend [c] [(d, 100000) | d <- loose : shared]] >> settle bed
   payKey bed k1 [1] False
   payKey bed k2 [5] False
-  outs <- atTip bed $ \q -> q.xPubBals k1 >>= \bals -> q.xPubUnspents k1 bals defaultLimits
+  outs <- atTip bed $ \q -> q.xPubBals k1 >>= \bals -> (allPages =<< q.xPubUnspents k1 bals defaultLimits)
   case [u.unspent | u <- outs, confirmed u.unspent.block] of
     [] -> fail "No coin of the key"
     u : _ -> offer bed (spend [u] [(script, 1000)]) >> settle bed
@@ -2272,9 +2275,10 @@ joinQueryTest bed = do
           same (q.getAddressesTxs addrs l) (plain.getAddressesTxs addrs l)
           same (q.getAddressTxs a l) (plain.getAddressTxs a l)
           same (q.xPubTxs k bals l) (plain.xPubTxs k bals l)
+          same (refsOf =<< q.xPubTxPages k bals l) (plain.xPubTxs k bals l)
           same (q.getAddressesUnspents addrs l) (plain.getAddressesUnspents addrs l)
           same (q.getAddressUnspents a l) (plain.getAddressUnspents a l)
-          same (q.xPubUnspents k bals l) (plain.xPubUnspents k bals l)
+          same (allPages =<< q.xPubUnspents k bals l) (allPages =<< plain.xPubUnspents k bals l)
     )
     >>= maybe (fail "No view of the fleet tip") return
 
@@ -2303,6 +2307,7 @@ joinRangesTest bed = do
                     let limits = defaultLimits {limit = l, offset = o}
                     want <- plain.xPubTxs k bals limits
                     q.xPubTxs k bals limits `shouldReturn` want
+                    (refsOf =<< q.xPubTxPages k bals limits) `shouldReturn` want
               pass
               -- with the ranges built, the same offsets again: no join of
               -- the whole history

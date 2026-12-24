@@ -32,7 +32,7 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (byteString, toLazyByteString)
+import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (Serial (put), putBE, runPut)
 import Data.Bytewise.Json qualified as A
@@ -41,7 +41,7 @@ import Data.Int (Int64)
 import Data.List (sort, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -73,10 +73,9 @@ import Haskoin
     xPubExport,
   )
 import Haskoin.Store (HealthReads (..), Store (..), WebConfig, runWebSocket, serveWeb)
-import Haskoin.Store.Api.Transactions (getTxs)
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader)
-import Haskoin.Store.Common (fewestShared, sortTxs)
+import Haskoin.Store.Common (sortTxs)
 import Haskoin.Store.Cores (newFan)
 import Haskoin.Store.Data
   ( BlockData (..),
@@ -97,7 +96,8 @@ import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTes
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.TestBlocks (script)
 import Haskoin.Store.Web (WebConfig (..), heldAddresses)
-import Haskoin.Store.Web.State (WebLimits (..), encodedList, sizedBytes)
+import Haskoin.Store.Web.State (WebLimits (..))
+import Haskoin.Store.Web.Transactions (namedTxs)
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types (renderSimpleQuery, simpleQueryToQuery)
@@ -115,8 +115,6 @@ import System.Environment (lookupEnv)
 import System.Mem (getAllocationCounter, setAllocationCounter)
 import Test.Hspec
 import Text.Read (readMaybe)
-import Warpy.Endpoint (Endpoint (..))
-import Warpy.Response (Outgoing (..), Payload (..), Pieces (..), Response (..))
 
 -- | Where the stored answers are, from the folder of the package.
 answersDir :: FilePath
@@ -134,8 +132,6 @@ spec =
     it "take little more memory compressed than plain, for one transaction" (`withBed` compressionTest)
     it "are made on the thread of the connection, unless they can take long" (`withBed` threadsTest)
     it "are whole for transactions larger than the room made for them" (`withBed` largeTest)
-    it "write the JSON kept of each transaction of a list, and never read it" $ \_ -> keptTest
-    it "write the JSON of a transaction in one buffer when its size was guessed" $ \_ -> sizedTest
     it "write the hex of a list of raw transactions once" $ \r -> do
       -- all of an answer is made in the thread that asks for it, which counts
       one <- newFan 1
@@ -988,7 +984,8 @@ headRequests =
     (method, coding) <- [("GET", ""), ("GET", "gzip"), ("GET", "zstd"), ("HEAD", ""), ("HEAD", "gzip")]
   ]
   where
-    -- many ids and an answer too short to be compressed
+    -- many ids and an answer of none: a stream, whose length is not known
+    -- when it begins, so it is compressed however short
     noneOfMany = "/transactions?txids=" <> T.intercalate "," [T.replicate 32 ("a" <> tshow i) | i <- [0 .. 7 :: Int]]
 
 -- | The head of an answer in a line, after the request: its status and its
@@ -1200,27 +1197,10 @@ threadsTest bed = do
           ]
         ofAddress = [(["address", address, "transactions"], []), (["address", address, "unspent"], [])]
         single = [(["dbstats"], []), (["transaction", txid], []), (["address", address, "balance"], [])]
-    forM_ (single <> ofAddress <> lists 1 1 <> lists (fewestShared - 1) heldAddresses) $ \r ->
+    forM_ (single <> ofAddress <> lists 1 1 <> lists namedTxs heldAddresses) $ \r ->
       (r,) <$> here r `shouldReturn` (r, True)
-    forM_ ((["mempool"], []) : lists fewestShared (heldAddresses + 1)) $ \(path, query) ->
+    forM_ ((["mempool"], []) : lists (namedTxs + 1) (heldAddresses + 1)) $ \(path, query) ->
       (path,) <$> here (path, query) `shouldReturn` (path, False)
-
--- | A list whose items are only their JSON goes out as that JSON, short
--- enough to be one body or not: nothing asks an item for its value.
-keptTest :: IO ()
-keptTest =
-  forM_ [1, 2, 1000] $ \n -> do
-    let items = replicate n "{\"txid\":\"00\"}"
-        list = encodedList (\_ -> error "an item was read") items
-        written = \case
-          Bytes bytes -> return bytes
-          InPieces p -> do
-            pieces <- catMaybes <$> sequence p.actions
-            let between = toLazyByteString p.between
-            return (toLazyByteString p.before <> BL.intercalate between pieces <> toLazyByteString p.after)
-          Prepared body -> body >>= written
-    out <- written ((getTxs @'BtcRegTest).response.send list).body
-    (out == "[" <> BL.fromStrict (B.intercalate "," items) <> "]") `shouldBe` True
 
 -- | The bytes allocated for the answer with a hundred raw transactions of a
 -- block, whose hex is written once, where the answer is sent. It takes 3.4
@@ -1236,17 +1216,6 @@ rawTest bed = do
     -- the first answers fill what the store keeps
     _ <- allocated
     allocated >>= (`shouldSatisfy` (< 3700000))
-
--- | Ten thousand bytes made with that size given take one buffer of it, and
--- no copy of it to bring them into one piece.
-sizedTest :: IO ()
-sizedTest = do
-  half <- evaluate (B.replicate 5000 0x61)
-  start <- getAllocationCounter
-  whole <- evaluate (sizedBytes 10000 (byteString half <> byteString half))
-  end <- getAllocationCounter
-  B.length whole `shouldBe` 10000
-  start - end `shouldSatisfy` (< 15000)
 
 -- | A list with a transaction whose JSON is far longer than its size tells,
 -- since it spends an output with a long script, and one whose bytes are
@@ -1274,8 +1243,18 @@ largeTest bed = do
     each <- mapM (bodyOf . ("/transaction/" <>)) ids
     full <- listed "/transactions"
     same full (listOf each)
+    -- those that the store does not have are left out, wherever they are
+    -- named, and each is listed once
+    let unknown = [T.replicate 63 "0" <> T.pack (show i) | i <- [1 .. 9 :: Int]]
+        among = take 5 unknown <> concat [[i, u] | (i, u) <- zip ids (cycle unknown)] <> take 3 ids <> unknown
+    mixed <- bodyOf ("/transactions?txids=" <> T.intercalate "," among)
+    same mixed full
+    none <- bodyOf ("/transactions?txids=" <> T.intercalate "," unknown)
+    none `shouldBe` "[]"
     raw <- listed "/transactions/raw"
     same raw (listOf ["\"" <> BL.fromStrict (T.encodeUtf8 (encodeHex (runPut (put tx)))) <> "\"" | tx <- txs])
+    mixedRaw <- bodyOf ("/transactions/raw?txids=" <> T.intercalate "," among)
+    same mixedRaw raw
 
 -- | Where two bodies differ, and what they have there.
 describeDiff :: BL.ByteString -> BL.ByteString -> Text

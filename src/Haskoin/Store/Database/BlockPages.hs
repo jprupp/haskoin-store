@@ -85,7 +85,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes)
 import Haskoin.Store.BlockHead (BlockHead (..))
-import Haskoin.Store.Common (sharesCoinbaseId)
+import Haskoin.Store.Common (pageSpans, sharesCoinbaseId)
 import Haskoin.Store.Data (BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, holdsBlock, noteMoved)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -93,7 +93,6 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), undoCoins)
 import Haskoin.Store.NodeFiles.Compress (Step (..), parseCompactSize, runParse)
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (Truncated), sizeOfTx)
-import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | The bytes of a record read at once: 256 KiB, half a megabyte of
 -- hexadecimal in a raw answer.

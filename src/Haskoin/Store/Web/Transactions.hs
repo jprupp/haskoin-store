@@ -7,7 +7,8 @@
 -- Portability : POSIX
 --
 -- The handlers of the endpoints of transactions
--- ("Haskoin.Store.Api.Transactions"), and the publication of a transaction
+-- ("Haskoin.Store.Api.Transactions"), whose lists are read as they are
+-- sent ("Haskoin.Store.Web.Pieces"), and the publication of a transaction
 -- through the node ("Haskoin.Store.Web.Publish"), which they ask through
 -- 'Haskoin.Store.Web.State.toNode' ("Haskoin.Store.Web.ToNode").
 module Haskoin.Store.Web.Transactions
@@ -15,6 +16,7 @@ module Haskoin.Store.Web.Transactions
     handleTxs,
     handleTxRaw,
     handleTxsRaw,
+    namedTxs,
     getTxsBlock,
     handleTxsBlock,
     handleTxsBlockRaw,
@@ -24,8 +26,6 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
-import Data.ByteString.Lazy qualified as L
-import Data.Bytewise.Json (fromEncoding)
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -34,7 +34,6 @@ import Data.Text qualified as T
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Address (Address)
 import Haskoin.Block qualified as H
-import Haskoin.Store.Api.Json (transactionJson)
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Common hiding
@@ -50,12 +49,12 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Log (logAt, withSource)
 import Haskoin.Store.Web.Exposure (exposureText, parentIds, toRead, verdict)
+import Haskoin.Store.Web.Pieces (named, namedEncoded)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
-import Warpy (Stream, streamEncoded, streamOf)
-import Warpy.Json (Json (encode), decodeJson)
+import Warpy (Stream, streamEncoded)
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
 handleTx :: (KnownNetwork n) => WebState n -> Pinned n -> GetTx -> IO (Transaction n)
@@ -63,15 +62,9 @@ handleTx st p (GetTx txid) =
   withMetrics st (.tx) $
     C.getTransaction p.query txid >>= maybe (throwIO ThingNotFound) return
 
--- | Handler for @GET \/transactions?txids=…@: several transactions. The
--- client names them, so they are all read before the answer begins. Each of
--- a list that is shared between cores is encoded where it is read, and only
--- its JSON is kept ('getTransactionsWith').
---
--- A list too short to be shared goes out as one body. Encoded as it is
--- read it would go out as a stream ('encodedList'), and the compressor
--- makes room for a stream of any length, 132 kB with zstd, for an answer
--- of one or two ("Warpy.Compression").
+-- | Handler for @GET \/transactions?txids=…@: several transactions, each
+-- once, read a few at a time as they are sent ('named'). One that is not
+-- found is left out.
 handleTxs ::
   (KnownNetwork n) =>
   WebState n ->
@@ -80,23 +73,14 @@ handleTxs ::
   IO (Stream (Transaction n))
 handleTxs st p (GetTxs txids) = do
   checkNamed st "txids" (length txids)
-  if length ids < fewestShared
-    then streamOf . catMaybes <$> C.getTransactions p.query ids
-    else encodedList valueOf <$> p.query.getTransactionsWith jsonOf ids
-  where
-    ids = nubOrd txids
-    jsonOf t = sizedBytes (jsonRoom t) (fromEncoding (transactionJson.encode t))
-    valueOf json =
-      either (error . ("The JSON of a transaction does not decode: " <>) . T.unpack) id $
-        decodeJson transactionJson (L.fromStrict json)
+  named namedTxs (fmap catMaybes . C.getTransactions p.query) (nubOrd txids)
 
--- | About the most bytes that the JSON of a transaction takes: its own
--- bytes in hexadecimal, and the names, numbers, ids and addresses of the
--- transaction, of each input and of each output. All 12,575 transactions of
--- the blocks that this was fitted to take less; a long script that an input
--- spends, or the data of a token, can take more ('sizedBytes').
-jsonRoom :: Transaction n -> Int
-jsonRoom t = 2 * fromIntegral t.size + 300 + 330 * length t.inputs + 200 * length t.outputs
+-- | How many of the transactions that a client names are read at once.
+-- A transaction can be large: of the lists asked for on mainnet, some have a
+-- hundred whose JSON takes 300 kB each. A larger piece would hold more of
+-- them in memory; the pieces that are read ahead use the other cores.
+namedTxs :: Int
+namedTxs = 4
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
@@ -110,9 +94,9 @@ handleTxRaw _ p (GetTxRaw txid) =
     [Just bytes] -> RawResult <$> decodedOf "transaction" bytes
     _ -> throwIO ThingNotFound
 
--- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
--- them, so they are all read before the answer begins, as 'handleTxs' does.
--- Their bytes go out as they are read, as in 'handleTxsBlockRaw'.
+-- | Handler for @GET \/transactions\/raw?txids=…@: several transactions,
+-- serialized, in pieces as 'handleTxs' has them. Their bytes go out as they
+-- are read, as in 'handleTxsBlockRaw'.
 handleTxsRaw ::
   (KnownChain n) =>
   WebState n ->
@@ -121,8 +105,7 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  found <- p.query.getManyTxBytes (nubOrd txids)
-  return (streamEncoded [return (map (serialEncoded "transaction") (catMaybes found))])
+  namedEncoded namedTxs (fmap (map (serialEncoded "transaction") . catMaybes) . p.query.getManyTxBytes) (nubOrd txids)
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.

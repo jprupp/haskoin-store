@@ -176,7 +176,7 @@ with no limit, and most have a few. So a list begins in a slot like any other, a
    from the start. The first three pages of a huge list are read twice.
 
 This holds for the lists of transactions and of unspent outputs of an address or of several, which are read and sent
-in pages. The other lists are read whole, in a slot, however long they are.
+in pages. The other lists are sent as they are read too, in a slot, however long they are.
 
 **There is a turn for each core**, and never more than the ceiling of the slots. The line is served first come first.
 It has no CoDel, and the controller does not change the number of turns.
@@ -232,7 +232,7 @@ changes there:
 | `minRequestsPerCore` | 2 a core | Minimum of the limit, where it starts; never above the ceiling |
 | `targetDelay` | 25 ms | Delay of the scheduler that counts as congestion |
 | `heldAddresses` | 100 | Most addresses that a long request may name and be answered on the thread of its connection |
-| `heldTxs` | 7 | Most transactions that a long request may name and be answered there |
+| `heldTxs` | 4 | Most transactions that a long request may name and be answered there |
 | `requestQueue` | 64 | Most requests that may wait |
 | `requestWait` | 1 s | Longest wait while the line moves |
 | `hugeItems` | 5,000 | Entries of the longest list that is answered in a slot |

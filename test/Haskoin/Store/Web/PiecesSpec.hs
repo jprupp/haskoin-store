@@ -2,13 +2,14 @@ module Haskoin.Store.Web.PiecesSpec (spec) where
 
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pieces (named, pieced)
 import Test.Hspec
+import Warpy.Stream (Stream (..))
 
 -- | The pages of what the database names. warpy-server's tests hold those
 -- of how pages are read and written.
 spec :: Spec
-spec = describe "the pages of keys" $
+spec = describe "the pages of keys" $ do
   it "cuts keys into pages of the size, and the last of what is left" $ do
     read' <- newIORef []
     let fetch ks = atomicModifyIORef' read' (\r -> (ks : r, ())) >> return ks
@@ -17,3 +18,19 @@ spec = describe "the pages of keys" $
     mapM snd pages `shouldReturn` [[1, 2, 3], [4, 5, 6], [7, 8]]
     sort <$> readIORef read' `shouldReturn` [[1, 2, 3], [4, 5, 6], [7, 8]]
     map fst (pieced 3 fetch []) `shouldBe` []
+  it "reads what a client names a page at a time, and leaves out what is not there" $ do
+    asked <- newIORef []
+    -- the odd keys are not there
+    let fetch ks = atomicModifyIORef' asked (\r -> (r <> [ks], ())) >> return (filter even ks)
+    named 3 fetch [1 .. 8 :: Int] >>= \case
+      Paged _ pages -> do
+        readIORef asked `shouldReturn` []
+        sequence (take 1 pages) `shouldReturn` [Just [2]]
+        readIORef asked `shouldReturn` [[1, 2, 3]]
+        sequence (drop 1 pages) `shouldReturn` [Just [4, 6], Just [8]]
+        readIORef asked `shouldReturn` [[1, 2, 3], [4, 5, 6], [7, 8]]
+      _ -> expectationFailure "a list of three pages is not sent in pages"
+  it "has a list of one page in hand" $
+    named 3 (return . filter even) [1 .. 3 :: Int] >>= \case
+      InHand xs -> xs `shouldBe` [2]
+      _ -> expectationFailure "a list of one page is not in hand"

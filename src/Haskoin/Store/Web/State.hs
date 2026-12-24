@@ -38,8 +38,6 @@ module Haskoin.Store.Web.State
     rawHex,
     decodedOf,
     serialEncoded,
-    encodedList,
-    sizedBytes,
     transactionPieces,
     priceOutcome,
     priceAges,
@@ -73,8 +71,6 @@ import Data.Bits (toIntegralSized)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
-import Data.ByteString.Builder.Extra (smallChunkSize, toLazyByteStringWith, untrimmedStrategy)
-import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (Serial (..), runPut)
 import Data.Functor ((<&>))
@@ -126,8 +122,7 @@ import Network.HTTP.Types
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
-import Warpy (Encoded (..), Stream, streamEncoded, streamOfEncoded)
-import Warpy.Compression (smallestCompressed)
+import Warpy (Encoded (..))
 import Warpy.Endpoint (Endpoint (..))
 import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
@@ -651,14 +646,6 @@ rawBlock q b =
 rawHex :: ByteString -> Builder
 rawHex = hexBuilder . L.fromStrict
 
--- | The bytes of a builder in one piece, for what is made in another
--- thread than the one that sends it, given about the most that it writes. A
--- guess that holds makes one buffer of that size, whose unused end stays
--- with the bytes; what goes past it is written to more buffers, and all of
--- it copied into one piece.
-sizedBytes :: Int -> Builder -> ByteString
-sizedBytes size = L.toStrict . toLazyByteStringWith (untrimmedStrategy size smallChunkSize) L.empty
-
 -- | A value of its bytes as stored, such as a transaction that the
 -- database holds: bytes that do not decode are a fault, raised with what
 -- they were meant to be.
@@ -677,19 +664,6 @@ serialEncoded what bytes =
     { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
       value = either (error . (("A stored " <> what <> " does not decodeSmall: ") <>)) id (decodeSmall bytes)
     }
-
--- | The list of an answer, all of it in hand as the JSON of each value,
--- which goes out as it is, with what reads a value from its JSON: only what
--- asks an item for its value runs that, and the server never does. An
--- answer too short to be compressed is sent as one body, like every other
--- short answer: warpy-server cannot tell that a stream is short, and would
--- compress it.
-encodedList :: (ByteString -> a) -> [ByteString] -> Stream a
-encodedList valueOf found
-  | length found + 1 + sum (map C.length found) < smallestCompressed = streamOfEncoded items
-  | otherwise = streamEncoded [return items]
-  where
-    items = [Encoded {bytes = Builder.byteString json, value = valueOf json} | json <- found]
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
 -- read with one multi-get. The hashes are those that the request's view

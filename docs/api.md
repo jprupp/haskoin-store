@@ -106,24 +106,33 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   Long answers are compressed as they are sent, piece by piece. Left as
   they are: the stream of events,
   which stays open for hours and would hold a compressor for each client;
-  answers under 860 bytes; and answers to a client that accepts
-  neither coding. Every answer of JSON has `Vary: Accept-Encoding`.
-- **Long answers are sent while they are read.** The endpoints that answer
-  with all the transactions that the database lists somewhere read them a
-  hundred at a time and send each hundred while they read the next: the
-  full transactions of addresses and of an xpub (`.../transactions/full`),
-  the transactions of a block (`/transactions/block/:block` and its `/raw`),
-  the raw blocks (`/block/.../raw`), and the blocks of the Blockchain.info
-  API. The lists of the transactions and of the unspent outputs of one or
-  several addresses are sent whole up to 2,048 items; longer ones are read
-  and sent 2,048 at a time. The first byte leaves sooner and the server holds a few pages, not
-  the whole answer; a raw block is read in slices of 256 KiB. Two answers
-  still hold whole items: the raw blocks at a height
-  (`/block/height/:height/raw`) and lists that the client names, such as
-  `/transactions?txids=`, which are read whole first because what is asked
-  for may not be there. These answers have no `Content-Length`. What can
-  refuse a request is checked before the first byte; a failure after it
-  ends the answer before it is complete.
+  answers of one body under 860 bytes; and answers to a client that
+  accepts neither coding. Every answer of JSON has `Vary: Accept-Encoding`.
+- **Lists are sent while they are read.** The store reads a few pages of a
+  list, sends the first as soon as it has it, and reads the next while it
+  sends: the first byte leaves soon, and the server never holds the whole
+  list. A page is:
+
+  | Lists | Items in a page |
+  |---|---|
+  | Full transactions of addresses, of an xpub and of a block; `/blockchain/export-history` | 100 |
+  | Transactions that the client names: `/transactions`, `/transactions/raw` | 4 |
+  | Ids of transactions, unspent outputs and token balances: of addresses, of an xpub, of a token, of the mempool | 2,048 |
+  | Balances of addresses that the client names | 100 |
+  | Blocks: `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1, or 64 with `notx=true` |
+  | Blocks of a day, as Blockchain.info | 64 |
+  | A raw block | a slice of 256 KiB |
+
+  A list of one page is sent as one body. A longer one has no
+  `Content-Length`. What can refuse a request is checked before the first
+  byte; a failure after it ends the answer before it is complete.
+- **A list leaves out what is not there.** A transaction or a block that the
+  client names and the store does not have is not in the list, and is no
+  error. One named twice is listed once.
+- **Some lists are still read whole**, all of them bounded: the holders of a
+  token, the balances of an xpub, the double spend proofs of a transaction,
+  each of the raw blocks at a height, and the answers of the Blockchain.info
+  API that are one object with lists inside.
 - **Long lists go in a body.** The endpoints that take a list of
   addresses, blocks, heights or transactions also take it under `POST`,
   as a form (`application/x-www-form-urlencoded`), so that it does not
