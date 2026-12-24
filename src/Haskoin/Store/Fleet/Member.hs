@@ -2650,9 +2650,9 @@ redisPool net conn keys pin checked =
         [] -> return []
         _ -> transactions <$> ask "bodies" [B.concat (map encodeSmall hs)],
       spenders = spenders,
-      page = \offset limit -> do
-        rows <- ask "page" [num offset, num limit]
-        return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decodeSmall member]],
+      page = \after n ->
+        map (either error id . decodeSmall) . concatMap (pieces 32)
+          <$> ask "page" [maybe "" encodeSmall after, num n],
       startingWith = \start ->
         rights . map decodeSmall <$> ask "ids" [runPut (putBE (fst start) >> putBE (snd start))],
       addressTokens = \a -> do
@@ -2721,6 +2721,9 @@ redisPool net conn keys pin checked =
     number b = case C.readInteger b of
       Just (x, "") -> fromInteger x
       _ -> error ("Not a number in an answer of a read of the pool: " <> show b)
+    pieces n bytes
+      | B.null bytes = []
+      | otherwise = B.take n bytes : pieces n (B.drop n bytes)
     groups n rows
       | null rows = []
       | otherwise = take n rows : groups n (drop n rows)
@@ -2762,7 +2765,7 @@ viewedPool v pool =
       spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),
       bodies = \hs -> some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty) hs,
       spenders = \ps -> some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing ps,
-      page = \offset limit -> pool.page offset limit,
+      page = \after n -> pool.page after n,
       startingWith = \start -> pool.startingWith start,
       addressTokens = \a -> if address a then pool.addressTokens a else return [],
       categoryHolders = \c -> pool.categoryHolders c,

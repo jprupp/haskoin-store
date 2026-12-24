@@ -298,9 +298,12 @@ nodeProgram kind secret extra path =
       portTaken = isInfixOf "Unable to bind any endpoint for RPC server"
     }
   where
+    -- also the name of its folder, which must be short: the path of the
+    -- ZeroMQ socket in it has 107 bytes at most, and Bitcoin Cash Node
+    -- aborts at a longer one
     name = case kind of
       BitcoinCore -> "bitcoin-core"
-      BitcoinCashNode -> "bitcoin-cash-node"
+      BitcoinCashNode -> "bchn"
 
 -- | The variable that names the program of a node.
 nodeVariable :: NodeKind -> String

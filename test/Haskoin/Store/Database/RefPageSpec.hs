@@ -1,12 +1,16 @@
 module Haskoin.Store.Database.RefPageSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder qualified as BB
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Store.Api.Json (txRefJson)
+import Haskoin.Store.Common (Limits (..), allPages)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, mempoolPage, mempoolPages)
 import Haskoin.Store.Database.Records (encodeTxId)
 import Haskoin.Store.Database.RefPage
 import Test.Hspec
@@ -30,6 +34,17 @@ spec = describe "a page of a history in arrays" $ do
         refs = refPageList (pageOf places)
     map (.block) refs `shouldBe` [BlockRef {height, position} | (height, position) <- places]
     B.concat (map (encodeTxId . (.txid)) refs) `shouldBe` (pageOf places).ids
+  it "gives the list of the pool whole, or from an offset and at most so many, whatever the pages" $ do
+    let count = 2 * mempoolPage + 5
+        listed = map (.txid) (refPageList (pageOf [(n, 0) | n <- [1 .. fromIntegral count]]))
+        numbered n h = either error id (decode (runPut (putBE n) <> B.drop 4 (encode h)))
+        rows = zipWith numbered [0 :: Word32 ..] listed
+        rest h = drop 1 (dropWhile (/= h) rows)
+        pool = emptyPool {page = \from n -> return (take n (maybe rows rest from))}
+        ends = [0, 1, mempoolPage - 1, mempoolPage, mempoolPage + 1, 2 * mempoolPage, count - 1, count, count + 1]
+    forM_ [(o, l) | o <- ends, l <- ends] $ \(o, l) -> do
+      ids <- mempoolPages pool (Limits (fromIntegral l) (fromIntegral o) Nothing) >>= allPages
+      ids == (if l == 0 then id else take l) (drop o rows) `shouldBe` True
   where
     written page = BB.toLazyByteString . refJson page
     number = oneof [elements edges, chooseBoundedIntegral (0, maxBound)]

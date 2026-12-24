@@ -114,6 +114,7 @@ import Haskoin.Store.Common
     RefPages (..),
     Start (..),
     StoreRead (..),
+    allPages,
     defaultLimits,
     sortTxs,
     xPubSummary,
@@ -541,7 +542,7 @@ bodiesTest bed = do
   tip <- fleetTipOf bed
   outcome <- answeringAt bed.a tip $ \r pool _ -> do
     let q = pooledRead r pool
-    ids <- map snd <$> q.getMempool
+    ids <- allPages =<< q.getMempoolPages (Limits 0 0 Nothing)
     t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
     void (memberWithdraw bed.a t (take 1 ids))
     bodies <- q.getManyTxData ids
@@ -1216,7 +1217,7 @@ blockReadsTest bed = do
           Just b | b == target -> do
             byId <- forM [confirmedTx, child, loser, loserChild, staying] $ \tx ->
               fmap (\td -> confirmed td.block) <$> q.getTxData (txHash tx)
-            pool <- map snd <$> q.getMempool
+            pool <- allPages =<< q.getMempoolPages (Limits 0 0 Nothing)
             lost <-
               (,,)
                 <$> q.getBalance (address lostTo)
@@ -1520,7 +1521,7 @@ freshTipTest bed = do
   mineBlock bed []
   h <- best bed
   -- a request that reads the pool: its read finds the tip in Redis
-  void (answeringAt bed.a (encode old) (\_ pool _ -> pool.page 0 1))
+  void (answeringAt bed.a (encode old) (\_ pool _ -> pool.page Nothing 1))
   -- the fleet moves on
   void (Redis.runRedis bed.conn (Redis.set (bed.prefix <> "fleet:tip") (encode h)))
   -- a request that begins now, at the tip that a's last turn read
@@ -1554,7 +1555,7 @@ inPool bed tx = atTip bed $ \q -> do
 -- | The transactions of the pool.
 poolTxs :: (KnownNetwork n) => Bed n -> IO [Tx n]
 poolTxs bed = atTip bed $ \q -> do
-  hs <- map snd <$> q.getMempool
+  hs <- allPages =<< q.getMempoolPages (Limits 0 0 Nothing)
   map (.tx) . catMaybes <$> q.getManyTxData hs
 
 -- | What a request reads of a key: balances, transactions, unspent outputs
@@ -1988,7 +1989,7 @@ afterTip net s tipData =
 bedSamples :: forall n. (KnownNetwork n) => Bed n -> XPubSpec -> BlockData n -> IO (Samples n)
 bedSamples bed x tipData = do
   first <- Q.getBlocksAtHeight bed.db 1 >>= maybe (fail "No block at height 1") return . listToMaybe
-  pool <- atTip bed (\q -> map snd <$> q.getMempool)
+  pool <- atTip bed (\q -> allPages =<< q.getMempoolPages (Limits 0 0 Nothing))
   keyAddress <- addressScript bed x 0 >>= either fail return . scriptToAddressBS
   now <- round <$> getPOSIXTime
   let drawn g = unGen g (mkQCGen 2026) 30
