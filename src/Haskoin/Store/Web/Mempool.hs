@@ -31,10 +31,11 @@ import Haskoin.Store.Common hiding
     getTransactions,
   )
 import Haskoin.Store.Data
+import Haskoin.Store.Web.Pieces (pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
-import Warpy.Stream (Stream, streamOf, streamUntil)
+import Warpy.Stream (Stream)
 
 -- | Handler for @GET \/mempool@: hashes of mempool transactions, newest
 -- first. A page has the limits of every list of ids: @limit=0@, or one
@@ -51,9 +52,8 @@ handleMempool ::
   IO (Stream TxHash)
 handleMempool st p (GetMempool limitM (OffsetParam o)) = do
   offset <- checkOffset st o
-  p.query.getMempoolPages (Limits (validateLimit st.limits False limitM) offset Nothing) <&> \case
-    Pages hs [] -> streamOf hs
-    Pages hs more -> streamUntil (return (Just hs) : more)
+  let limits = Limits (validateLimit st.limits False limitM) offset Nothing
+  p.query.getMempoolPages limits <&> pagesStream
 
 -- | The ids of the double-spend proofs of the pool.
 dsProofs :: WebState n -> Pinned n -> Api.DsProofs -> IO [Text]

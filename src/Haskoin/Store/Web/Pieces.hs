@@ -24,22 +24,26 @@
 -- holds a few pages of memory, not the whole list. The whole response takes
 -- as long as without pages: most of that time goes into encoding JSON, which
 -- reading in pages does not change, but encoding them on several cores
--- does (see below). A short answer gains nothing, and is answered with its
--- items in hand.
+-- does (see below). A list that fits in one page is answered with its items
+-- in hand.
 --
 -- = Why it is safe
 --
 -- The order of things makes it so. All that can refuse the request, and the
 -- first page, come before the status line, so an error there is answered
 -- as an error. A read that fails later can only cut the response short,
--- which a client sees as a response that does not end. So the pages are
--- for what the database itself names, such as the transactions listed in a
--- block or under an address: those are there, and their reads are not
--- expected to fail. One that fails all the same fails loudly, and never
--- leaves an item out of what it answers, as a raw block without one of
--- its transactions ('Haskoin.Store.Web.State.rawBlock'). What the client
--- names, such as a list of transaction hashes, may not be there, and is
--- read whole before anything is answered.
+-- which a client sees as a response that does not end.
+--
+-- What the database itself names, such as the transactions listed in a
+-- block or under an address, is there, and its reads are not expected to
+-- fail. One that fails all the same fails loudly, and never leaves an item
+-- out of what it answers, as a raw block without one of its transactions
+-- ('Haskoin.Store.Web.State.rawBlock').
+--
+-- What the client names, such as a list of transaction hashes, may not be
+-- there. An item that is not found is left out of the list, and is no
+-- error, so such a list needs no look at its end before it begins
+-- ('named').
 --
 -- While a page is written the next ones are read, so that neither the
 -- database nor the client waits for the other, and a slow client costs a
@@ -66,7 +70,9 @@
 -- answers out of the same cores.
 module Haskoin.Store.Web.Pieces
   ( pieced,
-    pageSpans,
+    named,
+    namedEncoded,
+    pagesStream,
     rendered,
   )
 where
@@ -74,6 +80,8 @@ where
 import Control.Exception (evaluate)
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
+import Haskoin.Store.Common (Pages, PagesOf (..))
+import Warpy.Stream (Encoded, Stream, stream, streamEncoded, streamOf, streamOfEncoded, streamUntil)
 
 -- | The bytes of a builder, all of them made, so that the work of making
 -- them is done where this is run: in the thread that reads a page.
@@ -92,9 +100,31 @@ pieced size fetch = map (\ks -> (length ks, fetch ks)) . cut
     cut [] = []
     cut ks = let (part, more) = splitAt (max 1 size) ks in part : cut more
 
--- | The pages of a list of so many items, of a size each but the last:
--- the position of the first item of each page, and how many it has.
-pageSpans :: Int -> Int -> [(Int, Int)]
-pageSpans size n = [(start, min step (n - start)) | start <- [0, step .. n - 1]]
-  where
-    step = max 1 size
+-- | The answer with what a client names by a list of keys, read so many at
+-- a time as it is sent. The action leaves out what is not there. A list of
+-- one piece at most is answered in hand, as one body: a server cannot tell
+-- that a stream is short, and would make room to compress one of any length.
+named :: Int -> ([k] -> IO [a]) -> [k] -> IO (Stream a)
+named = namedBy streamOf stream
+
+-- | 'named' for items whose JSON is at hand.
+namedEncoded :: Int -> ([k] -> IO [Encoded a]) -> [k] -> IO (Stream a)
+namedEncoded = namedBy streamOfEncoded streamEncoded
+
+namedBy ::
+  ([b] -> Stream a) ->
+  ([IO [b]] -> Stream a) ->
+  Int ->
+  ([k] -> IO [b]) ->
+  [k] ->
+  IO (Stream a)
+namedBy inHand inPages size fetch ks = case pieced size fetch ks of
+  [] -> return (inHand [])
+  [(_, piece)] -> inHand <$> piece
+  pieces -> return (inPages (map snd pieces))
+
+-- | The stream of a list read in pages, in hand if the first holds it all.
+pagesStream :: Pages a -> Stream a
+pagesStream = \case
+  Pages xs [] -> streamOf xs
+  Pages xs more -> streamUntil (return (Just xs) : more)

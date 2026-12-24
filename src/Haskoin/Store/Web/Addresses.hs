@@ -8,7 +8,7 @@
 --
 -- The handlers of the endpoints of addresses and tokens
 -- ("Haskoin.Store.Api.Addresses"): balances, transactions and unspent outputs,
--- the transactions in pieces read as they are sent. A request that names
+-- the lists in pieces read as they are sent. A request that names
 -- more addresses than 'maxFullItemCount' is refused before anything is
 -- read ('checkNamed').
 module Haskoin.Store.Web.Addresses
@@ -48,6 +48,7 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Database.RefPage (refAt, refCount, refJson)
+import Haskoin.Store.Web.Pieces (named, pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy.Stream (Encoded (..), Stream (..), defaultReadAhead, streamOf, streamOfEncoded, streamUntil)
@@ -148,14 +149,16 @@ handleAddrBalance :: WebState n -> Pinned n -> GetAddrBalance n -> IO (Balance n
 handleAddrBalance st p (GetAddrBalance addr) =
   withMetrics st (.addressBalance) $ C.getDefaultBalance p.query addr
 
--- | Handler for @GET \/address\/balances?addresses=…@: balances of several addresses.
+-- | Handler for @GET \/address\/balances?addresses=…@: balances of
+-- several addresses, in pieces read as they are sent.
 handleAddrsBalance ::
   WebState n ->
   Pinned n ->
   GetAddrsBalance n ->
-  IO [Balance n]
-handleAddrsBalance st p (GetAddrsBalance addrs) =
-  withMetrics st (.addressBalance) $ checkNamed st "addresses" (length addrs) >> p.query.getBalances addrs
+  IO (Stream (Balance n))
+handleAddrsBalance st p (GetAddrsBalance addrs) = do
+  checkNamed st "addresses" (length addrs)
+  named pieceSize p.query.getBalances addrs
 
 -- | Handler for @GET \/address\/:address\/unspent@: unspent outputs of an address.
 handleAddrUnspent ::
@@ -181,9 +184,8 @@ handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) = do
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an
 -- address, one per category (CashTokens). Empty on Bitcoin.
-handleAddrTokens :: WebState n -> Pinned n -> GetAddrTokens n -> IO [TokenBalance n]
-handleAddrTokens st p (GetAddrTokens addr) =
-  withMetrics st (.addressBalance) $ p.query.getAddressTokens addr
+handleAddrTokens :: WebState n -> Pinned n -> GetAddrTokens n -> IO (Stream (TokenBalance n))
+handleAddrTokens _ p (GetAddrTokens addr) = pagesStream <$> p.query.getAddressTokens addr
 
 -- | Handler for @GET \/token\/:category\/holders@: the token balances of
 -- the addresses that hold something of a category now, in the order of
@@ -193,7 +195,9 @@ handleAddrTokens st p (GetAddrTokens addr) =
 -- the largest offset and the largest page together (250,000): a category
 -- without past holders never reaches it. A page that needs more is
 -- refused with a 400 that says so, rather than cut short, which a client
--- would take for the end of the list.
+-- would take for the end of the list. That is known only once the page is
+-- read, so the page is read whole before the answer begins: it is the one
+-- list of tokens that is not sent as it is read.
 handleTokenHolders :: WebState n -> Pinned n -> GetTokenHolders -> IO [TokenBalance n]
 handleTokenHolders st p (GetTokenHolders category limit offset) =
   withMetrics st (.addressBalance) $ do
@@ -211,14 +215,12 @@ handleTokenHolders st p (GetTokenHolders category limit offset) =
 
 -- | Handler for @GET \/token\/:category\/unspent@: unspent outputs that
 -- hold tokens of a category, newest first.
-handleTokenUnspent :: WebState n -> Pinned n -> GetTokenUnspent -> IO [Unspent n]
+handleTokenUnspent :: WebState n -> Pinned n -> GetTokenUnspent -> IO (Stream (Unspent n))
 handleTokenUnspent st p (GetTokenUnspent category pLimits) =
-  withMetrics st (.addressUnspent) $
-    p.query.getTokenUnspents category =<< paramToLimits st p False pLimits
+  pagesStream <$> (p.query.getTokenUnspents category =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/token\/:category\/transactions@: transactions that
 -- moved tokens of a category, newest first.
-handleTokenTxs :: WebState n -> Pinned n -> GetTokenTxs -> IO [TxRef]
+handleTokenTxs :: WebState n -> Pinned n -> GetTokenTxs -> IO (Stream TxRef)
 handleTokenTxs st p (GetTokenTxs category pLimits) =
-  withMetrics st (.addressTx) $
-    p.query.getTokenTxs category =<< paramToLimits st p False pLimits
+  pagesStream <$> (p.query.getTokenTxs category =<< paramToLimits st p False pLimits)

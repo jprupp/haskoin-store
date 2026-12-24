@@ -90,7 +90,7 @@ module Haskoin.Store.Database.Chain
 
     -- * Tokens of Bitcoin Cash
     getTokBal,
-    getAddressTokens,
+    addressTokensC,
     withCategoryHolders,
     chainCatTxsC,
     chainCatUnspentsC,
@@ -1382,9 +1382,9 @@ getTokBal c a cat =
 
 -- | The token balances of an address in the chain, one per category, in
 -- the order of the categories' bytes.
-getAddressTokens :: (KnownNetwork n) => Chain n -> Address n -> IO [(TxHash, TokBalVal)]
-getAddressTokens c a =
-  runConduit $ prefixC c.view tokensName prefix (padded tokensKeySize prefix) .| mapMC balance .| sinkList
+addressTokensC :: (KnownNetwork n) => Chain n -> Address n -> ConduitT i (TxHash, TokBalVal) IO ()
+addressTokensC c a =
+  prefixC c.view tokensName prefix (padded tokensKeySize prefix) .| mapMC balance
   where
     prefix = tokBalPrefix (keyOf c a)
     balance (k, v) =

@@ -36,7 +36,7 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Cores (newFan)
-import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender (..), Transaction (..), TxData (..), zeroBalance)
+import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender (..), TxData (..), zeroBalance)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxDataPages)
 import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytes, chainTxData, chainTxsWith)
@@ -224,7 +224,6 @@ spec = describe "The reads of the chain" $ do
         datas <- q.getManyTxData hs
         map (fmap (\td -> (td.block, td.tx, td.spenders))) datas `shouldBe` expected
         q.getManyTxBytes hs `shouldReturn` map (fmap (\(_, tx, _) -> encode tx)) expected
-        q.getTransactionsWith (\t -> encode t.txid) hs `shouldReturn` [encode h | (h, Just _) <- zip hs expected]
 
 -- | Ask a reader of one view a list, where the first thread that reads the
 -- database goes on only once another has read it too: one thread alone would

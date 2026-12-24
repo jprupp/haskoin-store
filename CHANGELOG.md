@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Lists are sent while they are read from disk**, and are never held whole
+  in memory: `/transactions` and `/transactions/raw`, `/blocks`,
+  `/block/latest`, `/block/heights`, `/block/height/:height`,
+  `/address/balances`, the tokens of an address, the transactions and
+  unspent outputs of a token and of an xpub, and the export of history and
+  the blocks of a day of the Blockchain.info API. Other long lists already
+  were. Such an answer has no `Content-Length` when it is longer than a page.
 - **A start after the node started again checks its blocks on several
   cores.** The store then reads the two thousand newest blocks or so in the
   node's files, before it follows the node. Up to eight cores now read

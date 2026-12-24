@@ -11,7 +11,6 @@
 -- check that a key can derive its addresses.
 module Haskoin.Store.Web.XPubs
   ( handleXPub,
-    getXPubTxs,
     handleXPubTxs,
     handleXPubTxsFull,
     handleXPubBalances,
@@ -20,7 +19,6 @@ module Haskoin.Store.Web.XPubs
 where
 
 import Haskoin (KnownChain, KnownNetwork)
-import Haskoin.Crypto.Keys
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -31,8 +29,11 @@ import Haskoin.Store.Common hiding
     getTransactions,
   )
 import Haskoin.Store.Data
+import Haskoin.Store.Web.Addresses (refStream)
+import Haskoin.Store.Web.Pieces (pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
+import Warpy (Stream)
 
 -- | Handler for @GET \/xpub\/:xpub@: summary of an extended public key.
 handleXPub ::
@@ -68,36 +69,28 @@ xPubRead st p xs act = do
   _ <- xPubChecked st p xs
   return a
 
--- | Transactions of an extended public key.
-getXPubTxs ::
-  (KnownChain n) =>
-  WebState n ->
-  Pinned n ->
-  XPubKey ->
-  DeriveType ->
-  LimitsParam ->
-  IO [TxRef]
-getXPubTxs st p xpub deriv plimits = do
-  limits <- paramToLimits st p False plimits
-  let xs = XPubSpec xpub deriv
-  xPubRead st p xs (p.query.xPubTxs xs [] limits)
-
--- | Handler for @GET \/xpub\/:xpub\/transactions@: transactions of an extended public key.
+-- | Handler for @GET \/xpub\/:xpub\/transactions@: transactions of an
+-- extended public key, a long list in pages read as they are sent
+-- ('refStream').
 handleXPubTxs ::
   (KnownChain n) =>
   WebState n ->
   Pinned n ->
   GetXPubTxs ->
-  IO [TxRef]
-handleXPubTxs st p (GetXPubTxs xpub deriv plimits) =
-  withMetrics st (.xpubTx) $
-    getXPubTxs st p xpub deriv plimits
+  IO (Stream TxRef)
+handleXPubTxs st p (GetXPubTxs xpub deriv plimits) = do
+  limits <- paramToLimits st p False plimits
+  let xs = XPubSpec xpub deriv
+  refStream <$> xPubRead st p xs (p.query.xPubTxPages xs [] limits)
 
--- | Handler for @GET \/xpub\/:xpub\/transactions\/full@: full transactions of an extended public key, in pieces.
+-- | Handler for @GET \/xpub\/:xpub\/transactions\/full@: full transactions
+-- of an extended public key, in pieces. Which transactions they are is read
+-- at once; their bodies are read piece by piece.
 handleXPubTxsFull :: (KnownNetwork n) => WebState n -> Pinned n -> GetXPubTxsFull -> IO [(Int, IO [Transaction n])]
-handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits) =
-  transactionPieces p.query . map (.txid)
-    <$> getXPubTxs st p xpub deriv plimits
+handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits) = do
+  limits <- paramToLimits st p False plimits
+  let xs = XPubSpec xpub deriv
+  transactionPieces p.query . map (.txid) <$> xPubRead st p xs (p.query.xPubTxs xs [] limits)
 
 -- | Handler for @GET \/xpub\/:xpub\/balances@: balances of the addresses of an extended public
 -- key that the scan reaches ('scanXPubBals'), the unused ones of the gaps too.
@@ -112,15 +105,15 @@ handleXPubBalances st p (GetXPubBalances xpub deriv) =
     let xs = XPubSpec xpub deriv
      in xPubRead st p xs (p.query.xPubBals xs)
 
--- | Handler for @GET \/xpub\/:xpub\/unspent@: unspent outputs of an extended public key.
+-- | Handler for @GET \/xpub\/:xpub\/unspent@: unspent outputs of an
+-- extended public key, a long list in pages read as they are sent.
 handleXPubUnspent ::
   (KnownChain n) =>
   WebState n ->
   Pinned n ->
   GetXPubUnspent ->
-  IO [XPubUnspent n]
-handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits) =
-  withMetrics st (.xpubUnspent) $ do
-    limits <- paramToLimits st p False pLimits
-    let xspec = XPubSpec xpub deriv
-    xPubRead st p xspec (p.query.xPubUnspents xspec [] limits)
+  IO (Stream (XPubUnspent n))
+handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits) = do
+  limits <- paramToLimits st p False pLimits
+  let xs = XPubSpec xpub deriv
+  pagesStream <$> xPubRead st p xs (p.query.xPubUnspents xs [] limits)

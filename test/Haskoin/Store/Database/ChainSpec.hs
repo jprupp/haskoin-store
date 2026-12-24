@@ -882,7 +882,7 @@ compareReads net plain chain = do
            | from <- froms
            ]
         <> [ same "token balances" (inOrder [(c, v) | ((a', c), v) <- Map.toList held, a' == a])
-               <$> C.getAddressTokens chain a,
+               <$> runConduit (C.addressTokensC chain a .| sinkList),
              same "token balance of each category" [Map.lookup (a, c) held | c <- unknownHash : categories plain]
                <$> mapM (C.getTokBal chain a) (unknownHash : categories plain)
            ]

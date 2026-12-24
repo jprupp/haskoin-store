@@ -87,19 +87,18 @@ import Conduit
     yieldMany,
     (.|),
   )
-import Control.Exception (evaluate, throwIO)
+import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Bytewise (Serial, encode)
+import Data.Bytewise (encode)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, sortOn, zip4)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
@@ -133,6 +132,7 @@ import Haskoin.Store.Common
     Start (..),
     StoreRead (..),
     Touch (..),
+    allPages,
     applyLimitsC,
     blockBytePieces,
     blockTxPieces,
@@ -142,6 +142,8 @@ import Haskoin.Store.Common
     mergeDescGroups,
     onePage,
     orderedPages,
+    pageItems,
+    pageSpans,
     pagesInHand,
     scanXPubBals,
     txRefKey,
@@ -186,7 +188,6 @@ import Haskoin.Store.Database.Types
     defaultTokBalVal,
   )
 import Haskoin.Store.Fleet.Pool.Layout (Posting)
-import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | What a mempool has, as much as the queries need of it. Each function
 -- answers about the pool as it is when asked: one that goes with a block
@@ -260,7 +261,6 @@ pooledRead r pool =
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
-      getTransactionsWith = getTransactionsWith r pool,
       getBlockSlices = blockSlices r,
       getBlockTransactions = tipBlockTransactions r pool (keyedRead r pool),
       getBlockTxBytes = tipBlockTxBytes r (keyedRead r pool),
@@ -283,8 +283,10 @@ pooledRead r pool =
         scanXPubBals (getBalances r pool) r.initGap r.maxGap r.maxAddrs ext chg
           >>= maybe (throwIO (xPubTooLarge r.maxAddrs)) return,
       xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (keyedRead r pool).xPubBals xpub,
-      xPubUnspents = \_ -> xPubUnspents r pool,
+      xPubUnspents = \_ xbals l -> onePage <$> xPubUnspents r pool xbals l,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
+      xPubTxPages = \_ xbals l ->
+        RefLists . onePage <$> getAddressesTxs r pool (Q.usedAddresses xbals) l,
       getAddressTokens = getAddressTokens r pool,
       getTokenHolders = getTokenHolders r pool,
       getTokenTxs = getTokenTxs r pool,
@@ -385,7 +387,6 @@ chainRead r =
       getTxData = \h -> one (\q -> q.getTxData h),
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
-      getTransactionsWith = \make hs -> one (\q -> q.getTransactionsWith make hs),
       -- the slices are read in the node's files, not in the database
       getBlockSlices = \h -> one (\q -> q.getBlockSlices h),
       -- each piece on a view of its own, as the other queries, by key
@@ -409,16 +410,20 @@ chainRead r =
       xPubTotals = \x -> one (\q -> q.xPubTotals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
-      getAddressTokens = \a -> one (\q -> q.getAddressTokens a),
+      xPubTxPages = \x bs l -> RefLists . onePage <$> one (\q -> q.xPubTxs x bs l),
+      -- read whole, for the view ends with the query
+      getAddressTokens = \a -> whole (\q -> q.getAddressTokens a),
       getTokenHolders = \c n l -> one (\q -> q.getTokenHolders c n l),
-      getTokenTxs = \c l -> one (\q -> q.getTokenTxs c l),
-      getTokenUnspents = \c l -> one (\q -> q.getTokenUnspents c l),
+      getTokenTxs = \c l -> whole (\q -> q.getTokenTxs c l),
+      getTokenUnspents = \c l -> whole (\q -> q.getTokenUnspents c l),
       walletJoin = \xs as s b n f -> one (\q -> q.walletJoin xs as s b n f),
       walletCoins = \xs as f -> one (\q -> q.walletCoins xs as f)
     }
   where
     one :: (StoreRead n -> IO a) -> IO a
     one f = withSnapshotReader r (\s -> f (pooledRead s emptyPool))
+    whole :: (StoreRead n -> IO (Pages a)) -> IO (Pages a)
+    whole f = onePage <$> one (\q -> f q >>= allPages)
 
 -------------------------------------------------------------------------------
 -- Transactions
@@ -437,19 +442,6 @@ withSpenders unconfirmed td
 -- blocks and the pool give to its outputs. Deleted ones are not known.
 getManyTxData :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> [TxHash] -> IO [Maybe (TxData n)]
 getManyTxData r pool = known r pool (\_ td -> return td)
-
--- | What a function makes of transactions, in the order of the hashes, each
--- in the thread that read the transaction, which is not kept.
-getTransactionsWith ::
-  (KnownNetwork n) =>
-  DatabaseReader n ->
-  PoolReads n ->
-  (Transaction n -> BS.ByteString) ->
-  [TxHash] ->
-  IO [BS.ByteString]
-getTransactionsWith r pool make hs = catMaybes <$> known r pool made hs
-  where
-    made h td = evaluate (make (toTransactionWithId h td))
 
 -- | The transactions of a block, in pieces of at most the size given, as
 -- 'getBlockTransactions' gives them: from the block files when they hold
@@ -791,6 +783,19 @@ pageStart r pool (Just (AtTx h)) =
 -- | Answer a query from where its page starts.
 paged :: DatabaseReader n -> PoolReads n -> Limits -> (From -> IO [a]) -> IO [a]
 paged r pool limits answer = pageStart r pool limits.start >>= maybe (return []) answer
+
+-- | 'paged' for a stream of small items, read in pages as they are sent. The
+-- view of the reader must be held while they are.
+inPages ::
+  DatabaseReader n ->
+  PoolReads n ->
+  Limits ->
+  (From -> IO (ConduitT () a IO ())) ->
+  IO (Pages a)
+inPages r pool limits source =
+  pageStart r pool limits.start >>= \case
+    Nothing -> return (onePage [])
+    Just from -> source from >>= \items -> conduitPages pageItems items return
 
 -- | A stream of what a function gives by the page: it is asked for a first
 -- page of a size from a start, and then for more from the last item that
@@ -1518,11 +1523,18 @@ coinSource r from skip parts = case parts of
 -- the categories' bytes as the chain keeps them, with the pool applied:
 -- the categories of the chain, and those that only the pool moves at the
 -- address.
-getAddressTokens :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> Address n -> IO [TokenBalance n]
+getAddressTokens ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  Address n ->
+  IO (Pages (TokenBalance n))
 getAddressTokens r pool a = do
-  chain <- Q.getAddressTokens r a
   pooled <- pool.addressTokens a
-  return [tokenBalance a c v t | (c, v, t) <- overlay chain pooled]
+  conduitPages
+    pageItems
+    (Q.addressTokensC r a .| overlayC pooled .| mapC (\(c, v, t) -> tokenBalance a c v t))
+    return
 
 -- | The holders of a category now, one token balance per address, in the
 -- order of the addresses' bytes as the chain keeps them, with the pool
@@ -1608,15 +1620,25 @@ holdersPage c most pooled limits = walk Unread 0 (sortOn (encodeSmall . fst) poo
 holdsTokens :: TokenBalance n -> Bool
 holdsTokens b = b.confirmedTokens.get > 0 || b.unconfirmedTokens.get > 0 || b.nfts > 0
 
--- | Token balances of the chain and what the pool does to tokens, by the
--- same key, a category or an address: one for each key that either has,
--- in the order of the keys' bytes, which is that of the chain's index.
-overlay :: (Serial k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVal, Maybe PoolTokens)]
-overlay chain pooled = Map.elems (Map.unionWith joined ofChain ofPool)
+-- | The token balances that an address has in the chain, in the order of
+-- the categories' bytes, with what the pool does to its tokens, in no order:
+-- one for each category that either has, in the same order.
+overlayC ::
+  (Monad m) =>
+  [(TxHash, PoolTokens)] ->
+  ConduitT (TxHash, TokBalVal) (TxHash, TokBalVal, Maybe PoolTokens) m ()
+overlayC = go . sortOn (encodeSmall . fst)
   where
-    ofChain = Map.fromList [(encodeSmall k, (k, v, Nothing)) | (k, v) <- chain]
-    ofPool = Map.fromList [(encodeSmall k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
-    joined (k, v, _) (_, _, t) = (k, v, t)
+    go ps =
+      await >>= \case
+        Nothing -> yieldMany (map alone ps)
+        Just (c, v) -> do
+          let (before, rest) = span ((< encodeSmall c) . encodeSmall . fst) ps
+          yieldMany (map alone before)
+          case rest of
+            (c', t) : after | c' == c -> yield (c, v, Just t) >> go after
+            _ -> yield (c, v, Nothing) >> go rest
+    alone (c, t) = (c, defaultTokBalVal, Just t)
 
 -- | A token balance as the API answers it, from what the chain has, with
 -- what the pool does applied, as 'applySummary' does for a balance.
@@ -1655,9 +1677,9 @@ tokenBalance address category v = \case
 
 -- | Transactions that moved tokens of a category, newest first: those of
 -- the pool, then those of the chain, paged as those of an address.
-getTokenTxs :: DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO [TxRef]
-getTokenTxs r pool c limits = paged r pool limits $ \from ->
-  Q.joinConduits txRefKey [inPool from >> Q.chainCatTxsC r (inChain from) c] limits
+getTokenTxs :: DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO (Pages TxRef)
+getTokenTxs r pool c limits = inPages r pool limits $ \from ->
+  return (Q.joinedC txRefKey [inPool from >> Q.chainCatTxsC r (inChain from) c] limits)
   where
     inPool from = case from of
       InChain _ -> return ()
@@ -1669,8 +1691,14 @@ getTokenTxs r pool c limits = paged r pool limits $ \from ->
 -- | Unspent outputs that hold tokens of a category, newest first: those
 -- that the pool makes and does not use up, then those of the chain that
 -- the pool does not use up, as for an address ('unspentStream').
-getTokenUnspents :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO [Unspent n]
-getTokenUnspents r pool c limits = paged r pool limits $ \from -> do
+getTokenUnspents ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  TxHash ->
+  Limits ->
+  IO (Pages (Unspent n))
+getTokenUnspents r pool c limits = inPages r pool limits $ \from -> do
   summary <- pool.categorySummary c
   let stream =
         unspentStream
@@ -1681,4 +1709,4 @@ getTokenUnspents r pool c limits = paged r pool limits $ \from -> do
           (fmap (map isJust) . pool.spenders)
           (maybe 0 (.spent) summary)
           (Q.chainCatUnspentsC r (inChain from) c)
-  Q.joinConduits unspentKey [stream] limits
+  return (Q.joinedC unspentKey [stream] limits)

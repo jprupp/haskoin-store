@@ -26,6 +26,7 @@ module Haskoin.Store.Web.Blocks
   )
 where
 
+import Conduit (ConduitT, liftIO, yield)
 import Control.Exception (throwIO)
 import Control.Monad ((<=<))
 import Data.ByteString (ByteString)
@@ -35,6 +36,7 @@ import Data.Maybe (catMaybes)
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -47,6 +49,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
+import Haskoin.Store.Web.Pieces (named, pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy (Stream, stream, streamEncoded)
@@ -61,25 +64,25 @@ handleBlock ::
 handleBlock st p (GetBlock h (NoTx noTx)) = withMetrics st (.block) $ do
   (coinbaseOnly noTx p.query).getBlock h >>= maybe (throwIO ThingNotFound) return
 
--- | Blocks by hash, without duplicates, leaving out unknown ones.
-getBlocks ::
-  Pinned n ->
-  [H.BlockHash] ->
-  Bool ->
-  IO [BlockData n]
-getBlocks p hs notx =
-  catMaybes <$> mapM (coinbaseOnly notx p.query).getBlock (nubOrd hs)
+-- | Blocks by hash, in their order, leaving out unknown ones.
+knownBlocks :: Pinned n -> Bool -> [H.BlockHash] -> IO [BlockData n]
+knownBlocks p notx = fmap catMaybes . mapM (coinbaseOnly notx p.query).getBlock
 
--- | Handler for @GET \/blocks?blocks=…@: several blocks by hash.
+-- | How many blocks of a list are read at once: one with the ids of its
+-- transactions, which can be thousands, and many without them.
+blocksAtOnce :: Bool -> Int
+blocksAtOnce notx = if notx then 64 else 1
+
+-- | Handler for @GET \/blocks?blocks=…@: several blocks by hash, each once,
+-- read as they are sent.
 handleBlocks ::
   WebState n ->
   Pinned n ->
   GetBlocks ->
-  IO [BlockData n]
-handleBlocks st p (GetBlocks hs (NoTx notx)) =
-  withMetrics st (.block) $ do
-    checkNamed st "blocks" (length hs)
-    getBlocks p hs notx
+  IO (Stream (BlockData n))
+handleBlocks st p (GetBlocks hs (NoTx notx)) = do
+  checkNamed st "blocks" (length hs)
+  named (blocksAtOnce notx) (knownBlocks p notx) (nubOrd hs)
 
 -- | Handler for @GET \/block\/:block\/raw@: a block by hash, serialized in the node's wire format.
 handleBlockRaw :: WebState n -> Pinned n -> GetBlockRaw -> IO (Stream ByteString)
@@ -109,45 +112,48 @@ handleBlockBestRaw _ p _ =
     Nothing -> throwIO ThingNotFound
     Just h -> stream <$> getRawBlock p h
 
--- | Handler for @GET \/block\/latest@: the best block and its ancestors, up to 100 blocks.
+-- | Handler for @GET \/block\/latest@: the best block and its ancestors, up
+-- to 100 blocks, read as they are sent.
 handleBlockLatest ::
   WebState n ->
   Pinned n ->
   GetBlockLatest ->
-  IO [BlockData n]
-handleBlockLatest st p (GetBlockLatest (NoTx noTx)) =
-  withMetrics st (.block) $
-    p.query.getBestBlock >>= maybe (throwIO ThingNotFound) (go [] <=< blockOf)
+  IO (Stream (BlockData n))
+handleBlockLatest _ p (GetBlockLatest (NoTx notx)) =
+  p.query.getBestBlock >>= \case
+    Nothing -> throwIO ThingNotFound
+    Just best ->
+      pagesStream <$> conduitPages (blocksAtOnce notx) (hashes 100 best) (knownBlocks p notx)
   where
-    blockOf = (coinbaseOnly noTx p.query).getBlock
-    go acc Nothing = return $ reverse acc
-    go acc (Just b)
-      | b.height <= 0 = return $ reverse acc
-      | length acc == 99 = return . reverse $ b : acc
-      | otherwise = go (b : acc) =<< blockOf b.header.prev
+    -- the genesis block is not listed
+    hashes :: Int -> H.BlockHash -> ConduitT () H.BlockHash IO ()
+    hashes 0 _ = return ()
+    hashes left h =
+      liftIO (p.query.getBlockHead h) >>= \case
+        Just b | b.height > 0 -> yield h >> hashes (left - 1) b.header.prev
+        _ -> return ()
 
 -- | Handler for @GET \/block\/height\/:height@: the blocks at a height.
 handleBlockHeight ::
   WebState n ->
   Pinned n ->
   GetBlockHeight ->
-  IO [BlockData n]
-handleBlockHeight st p (GetBlockHeight h (NoTx notx)) =
-  withMetrics st (.block) $
-    blocksAtHeight p.query h.get
-      >>= (\hs -> getBlocks p hs notx)
+  IO (Stream (BlockData n))
+handleBlockHeight _ p (GetBlockHeight h (NoTx notx)) =
+  blocksAtHeight p.query h.get >>= named (blocksAtOnce notx) (knownBlocks p notx) . nubOrd
 
--- | Handler for @GET \/block\/heights?heights=…@: the blocks at several heights.
+-- | Handler for @GET \/block\/heights?heights=…@: the blocks at several
+-- heights, read as they are sent.
 handleBlockHeights ::
   WebState n ->
   Pinned n ->
   GetBlockHeights ->
-  IO [BlockData n]
-handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
-  withMetrics st (.block) $ do
-    checkNamed st "heights" (length heights)
-    mapM (blocksAtHeight p.query) heights
-      >>= (\hs -> getBlocks p hs notx) . concat
+  IO (Stream (BlockData n))
+handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) = do
+  checkNamed st "heights" (length heights)
+  named (blocksAtOnce notx) atHeights (nubOrd heights)
+  where
+    atHeights hs = mapM (blocksAtHeight p.query) hs >>= knownBlocks p notx . concat
 
 -- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized,
 -- one at a time: a page is a block, read whole ('rawBlock'), and sent in

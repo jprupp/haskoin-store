@@ -45,7 +45,14 @@ import Haskoin
 import Haskoin.Store.Api.Blocks (getBlockBest)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead (..), headOf, withTxIds)
-import Haskoin.Store.Common (StoreRead (..), blockAtOrAfter, blockAtOrBefore, coinbaseOnly, getTransactions)
+import Haskoin.Store.Common
+  ( StoreRead (..),
+    blockAtOrAfter,
+    blockAtOrBefore,
+    coinbaseOnly,
+    getTransactions,
+    pageSpans,
+  )
 import Haskoin.Store.Data
   ( BlockData (..),
     Spender (..),
@@ -78,7 +85,7 @@ import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
-import Haskoin.Store.Web.Pieces (pageSpans, pieced)
+import Haskoin.Store.Web.Pieces (pieced)
 import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce, requestHeight)
 import Haskoin.Store.Web.State (bestAnswer, keptBest, newBestBlock, rawBlock)
 import System.FilePath ((</>))

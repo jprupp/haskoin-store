@@ -77,6 +77,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise qualified as P
 import Data.Bytewise.Json (eitherDecode, encode)
+import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
@@ -117,6 +118,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Log (Logger (..), logError, logWarn)
 import Haskoin.Store.Web.Paging (countLimit)
+import Haskoin.Store.Web.Pieces (named, pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Transaction
 import Haskoin.Util
@@ -593,44 +595,63 @@ groupKey g = case g.at of
 -- answer holds every transaction of the range, so a range of more
 -- transactions than 'maxFullItemCount' is refused ('checkNamed'), once
 -- one more than that is known, before the body of any transaction is read.
+-- The prices are asked for once, by the times of the blocks; the bodies are
+-- then read in pieces, as they are sent.
 -- The range is of whole days, @start@ to the end of @end@; one outside the
 -- chain has no transaction.
-binfoHistory :: (KnownNetwork n) => Pricing -> WebState n -> Pinned n -> Api.BinfoHistoryRequest n -> IO [BinfoHistory]
-binfoHistory pricing st p r =
-  withMetrics st (.binfoExportHistory) $ do
-    checkWallet st r.wallet
-    let (xspecs, addrs) = activeSets st r.wallet
-    (startM, endM) <- get_dates
-    (code, price') <- priceOf st r.currency
-    let keys = HashSet.toList xspecs
-    mapM_ derivableOr400 keys
-    let cur = price'.fifteen
-        capped = takeC (fromIntegral st.limits.maxFullItemCount + 1)
-        -- the addresses of the wallet that a transaction touches: those of
-        -- its keys and its loose addresses
-        book g = HashSet.fromList [t.address | t <- g.touches, inWallet t]
-        inWallet t = case t.origin of
-          OfKey {} -> True
-          Loose -> t.address `HashSet.member` addrs
-    txs <- case (startM, endM) of
-      (Just first, Just final) -> do
-        let range = p.query.walletJoin keys (HashSet.toList addrs) (Just (AtBlock final.height)) (Just first.height)
-        withResult (range 16) $ \w -> do
-          gs <- runConduit (w.groups .| capped .| sinkList)
-          checkNamed st "transactions" (length gs)
-          refs <- w.refs gs
-          bodies <- C.getTransactions p.query (map (.txid) refs)
-          return [(book g, t) | (g, Just t) <- zip gs bodies]
-      -- a range that ends before the first block or begins after the
-      -- last has no transaction
-      _ -> return []
-    let times = map (\(_, Transaction {..}) -> timestamp) txs
-    let net = st.net
-    let url = st.priceHistoryURL
-    let logger = st.logger
-    rates <- map (.price) <$> getRates logger net pricing url code times
-    return (zipWith (\(as, t) -> convert cur as t) txs (rates <> repeat 0.0))
+binfoHistory ::
+  (KnownNetwork n) =>
+  Pricing ->
+  WebState n ->
+  Pinned n ->
+  Api.BinfoHistoryRequest n ->
+  IO (Stream BinfoHistory)
+binfoHistory pricing st p r = do
+  checkWallet st r.wallet
+  let (xspecs, addrs) = activeSets st r.wallet
+  (startM, endM) <- get_dates
+  (code, price') <- priceOf st r.currency
+  let keys = HashSet.toList xspecs
+  mapM_ derivableOr400 keys
+  let cur = price'.fifteen
+      capped = takeC (fromIntegral st.limits.maxFullItemCount + 1)
+      -- the addresses of the wallet that a transaction touches: those of
+      -- its keys and its loose addresses
+      book g = HashSet.fromList [t.address | t <- g.touches, inWallet t]
+      inWallet t = case t.origin of
+        OfKey {} -> True
+        Loose -> t.address `HashSet.member` addrs
+  txs <- case (startM, endM) of
+    (Just first, Just final) -> do
+      let loose = HashSet.toList addrs
+          range = p.query.walletJoin keys loose (Just (AtBlock final.height)) (Just first.height)
+      withResult (range 16) $ \w -> do
+        gs <- runConduit (w.groups .| capped .| sinkList)
+        checkNamed st "transactions" (length gs)
+        zip (map book gs) <$> w.refs gs
+    -- a range that ends before the first block or begins after the
+    -- last has no transaction
+    _ -> return []
+  -- the time of a transaction of the chain is that of its block
+  blockTimes <-
+    Map.fromList
+      <$> mapM
+        (\x -> (x,) . fromIntegral <$> p.query.getBlockTime x)
+        (nubOrd [x | (_, TxRef {block = BlockRef x _}) <- txs])
+  let timeOf ref = case ref.block of
+        BlockRef x _ -> blockTimes Map.! x
+        MemRef t -> t
+  let net = st.net
+  let url = st.priceHistoryURL
+  let logger = st.logger
+  rates <- map (.price) <$> getRates logger net pricing url code (map (timeOf . snd) txs)
+  named pieceSize (moves cur) (zip txs (rates <> repeat 0.0))
   where
+    moves cur piece = do
+      found <- C.getTransactions p.query [ref.txid | ((_, ref), _) <- piece]
+      when (any isNothing found) $
+        throwIO (userError "A wallet names a transaction that its view lacks")
+      return [convert cur addrs tx rate | (((addrs, _), rate), Just tx) <- zip piece found]
     convert cur addrs tx rate =
       let ins = tx.inputs
           outs = tx.outputs
@@ -676,24 +697,21 @@ priceOf st asked = do
     Nothing -> return ("USD", fromMaybe defaultBinfoTicker (HashMap.lookup "USD" prices))
     Just t -> maybe (throwIO (invalidParam "currency" t)) return (known (T.toUpper t))
 
--- | The blocks of the day before a time in milliseconds, as Blockchain.info.
-binfoBlocksDay :: WebState n -> Pinned n -> Api.BinfoBlocksDayRequest -> IO [BinfoBlockInfo]
-binfoBlocksDay st p r =
-  withMetrics st (.binfoBlock) $ do
-    let t = min h (r.milliseconds `div` 1000)
-    m <- C.blockAtOrBefore blocks t
-    map toBinfoBlockInfo <$> go (d t) m
+-- | The blocks of the day before a time in milliseconds, as
+-- Blockchain.info, read as they are sent.
+binfoBlocksDay :: WebState n -> Pinned n -> Api.BinfoBlocksDayRequest -> IO (Stream BinfoBlockInfo)
+binfoBlocksDay _ p r = do
+  let t = min h (r.milliseconds `div` 1000)
+  m <- C.blockAtOrBefore blocks t
+  pagesStream <$> conduitPages 64 (from (t - 24 * 3600) m .| mapC toBinfoBlockInfo) return
   where
     blocks = coinbaseOnly True p.query
     h = fromIntegral (maxBound :: H.Timestamp)
-    d = subtract (24 * 3600)
-    go _ Nothing = return []
-    go t (Just b)
-      | b.header.timestamp <= fromIntegral t =
-          return []
-      | otherwise = do
-          b' <- blocks.getBlock b.header.prev
-          (b :) <$> go t b'
+    from t = \case
+      Just b | b.header.timestamp > fromIntegral t -> do
+        yield b
+        lift (blocks.getBlock b.header.prev) >>= from t
+      _ -> return ()
 
 -- | The balances and transactions of a wallet, as Blockchain.info.
 binfoMultiAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMultiAddrRequest n -> IO (BinfoMultiAddr n)
