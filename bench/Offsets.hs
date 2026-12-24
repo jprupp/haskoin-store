@@ -64,7 +64,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors)
 import GHC.RTS.Flags (GCFlags (..), getGCFlags)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.Common (childKey)
+import Haskoin.Store.Common (allPages, childKey)
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
@@ -420,7 +420,7 @@ offsetsBench args = do
         deepBals <- chain.xPubBals (specOf deepW)
         shallowBals <- chain.xPubBals (specOf shallowW)
         let dbTxs w bals = List "" (\l -> length <$> chain.xPubTxs (specOf w) bals l)
-            dbOuts w bals = List "" (\l -> length <$> chain.xPubUnspents (specOf w) bals l)
+            dbOuts w bals = List "" (\l -> length <$> (chain.xPubUnspents (specOf w) bals l >>= allPages))
         run
           "3. Wallets as xpubs, database path"
           [ named "deep wallet transactions" (dbTxs deepW deepBals),
