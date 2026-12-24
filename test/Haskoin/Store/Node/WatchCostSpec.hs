@@ -120,7 +120,8 @@ spec =
               read' <- if early then readAhead folder hash recorded else pure Nothing
               isJust read' `shouldBe` early
               ahead <- work
-              (w', found) <- orFail =<< locateAhead read' folder spends w HeldByNode (Just recorded) hash
+              (w', found) <-
+                orFail =<< locateAhead read' folder spends w HeldByNode (Just recorded) hash
               located <- either (fail . describeNotYet hash) (pure . fst) found
               (located.block, located.undo) `shouldBe` (v.block, v.undo)
               look' <- work

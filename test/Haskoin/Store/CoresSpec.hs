@@ -103,7 +103,9 @@ spec = describe "a list shared among cores" $ do
     it "holds no more items than its window" $ do
       held <- newIORef (0 :: Int)
       most <- newIORef 0
-      let make _ = atomicModifyIORef' held (\n -> (n + 1, n + 1)) >>= \n -> atomicModifyIORef' most (\m -> (max m n, ()))
+      let make _ = do
+            n <- atomicModifyIORef' held (\n -> (n + 1, n + 1))
+            atomicModifyIORef' most (\m -> (max m n, ()))
           use _ _ = atomicModifyIORef' held (\n -> (n - 1, ()))
       ahead 4 3 make use [1 :: Int .. 1000]
       readIORef most >>= (`shouldSatisfy` (<= 3))

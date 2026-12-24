@@ -1133,7 +1133,12 @@ data ReadAhead (n :: Net) = ReadAhead
 -- The bytes are those of a moment before the look. The node writes over a
 -- record only after it started again, which makes a check of the store's
 -- chain due anew, as it does for the blocks that the check had passed.
-readAhead :: (KnownChain n) => WatchFolder n -> BlockHash -> RecordedPlaces -> IO (Maybe (ReadAhead n))
+readAhead ::
+  (KnownChain n) =>
+  WatchFolder n ->
+  BlockHash ->
+  RecordedPlaces ->
+  IO (Maybe (ReadAhead n))
 readAhead folder hash places =
   runAttempt go >>= \case
     -- here, and not in the look, which would do the check of the undo record

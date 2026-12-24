@@ -341,9 +341,10 @@ fetchBlock self since recorded hash =
       -- by the one recorded ('Haskoin.Store.Node.Watch.locate'). The look
       -- read the block whole, with the checks of 'checkBytes': it is not
       -- read again
-      placeRead self Nothing since ((\val -> BlockFileVal {block = val.block, undo = Nothing}) <$> recorded) hash <&> \case
-        Left notYet -> NotInFiles notYet
-        Right (located, block) -> Fetched block located
+      let blockOnly val = BlockFileVal {block = val.block, undo = Nothing}
+       in placeRead self Nothing since (blockOnly <$> recorded) hash <&> \case
+            Left notYet -> NotInFiles notYet
+            Right (located, block) -> Fetched block located
   where
     -- the places recorded, if the node vouches for them and they hold the
     -- block: a block that the store took back and takes again, which the
@@ -479,7 +480,13 @@ readRecorded self hash = readAhead self.folder hash . recordedPlaces
 -- anything. Only the first look takes it: one after an update of the watch
 -- reads the files again.
 checkRecordedAhead ::
-  (KnownChain n) => Shared n -> Maybe (ReadAhead n) -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
+  (KnownChain n) =>
+  Shared n ->
+  Maybe (ReadAhead n) ->
+  Int ->
+  BlockHash ->
+  Maybe BlockFileVal ->
+  IO Recorded
 checkRecordedAhead self early since hash recorded = case recorded of
   Nothing -> look
   Just val -> do

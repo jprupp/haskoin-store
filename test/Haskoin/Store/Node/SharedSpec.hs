@@ -384,7 +384,9 @@ spec = describe "The node's files shared by a store" $ do
         refresh shared `shouldReturn` Reopened
         since <- startsSeen shared
         let changed = vals !! 150
-        changeByte (dir </> printf "blk%05d.dat" changed.block.file) (changed.block.offset + changed.block.size - 1)
+        changeByte
+          (dir </> printf "blk%05d.dat" changed.block.file)
+          (changed.block.offset + changed.block.size - 1)
         -- one is recorded at the place of the next
         let recorded = [if n == 10 then vals !! 11 else val | (n, val) <- zip [0 :: Int ..] vals]
             blocks = zip3 [0 :: Int ..] chain recorded

@@ -36,7 +36,15 @@ where
 
 import Control.Concurrent (getNumCapabilities, yield)
 import Control.Concurrent.Async (link, replicateConcurrently_, wait, withAsync, withAsyncOn)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
+import Control.Concurrent.STM
+  ( atomically,
+    check,
+    modifyTVar',
+    newTVarIO,
+    readTVar,
+    retry,
+    writeTVar,
+  )
 import Control.Exception (SomeException, throwIO)
 import Control.Monad (forM)
 import Data.IORef (IORef, atomicModifyIORef', atomicWriteIORef, newIORef, readIORef, writeIORef)
