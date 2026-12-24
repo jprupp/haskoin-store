@@ -377,6 +377,25 @@ spec = describe "The node's files shared by a store" $ do
         isChecked shared `shouldReturn` False
         since <- startsSeen shared
         forM_ (zip chain vals) $ \(h, val) -> checkRecorded shared since h (Just val) `shouldReturn` Holds
+    it "answers the same with the blocks read ahead, for those that hold, moved or changed" $
+      withShared $ \dir shared -> do
+        vals <- mapM (valIn shared) chain
+        reopen dir
+        refresh shared `shouldReturn` Reopened
+        since <- startsSeen shared
+        let changed = vals !! 150
+        changeByte (dir </> printf "blk%05d.dat" changed.block.file) (changed.block.offset + changed.block.size - 1)
+        -- one is recorded at the place of the next
+        let recorded = [if n == 10 then vals !! 11 else val | (n, val) <- zip [0 :: Int ..] vals]
+            blocks = zip3 [0 :: Int ..] chain recorded
+        early <- mapM (\(_, h, val) -> readRecorded shared h val) blocks
+        [n | ((n, _, _), Nothing) <- zip blocks early] `shouldBe` [10, 150]
+        forM_ (zip blocks early) $ \((n, h, val), read') ->
+          checkRecordedAhead shared read' since h (Just val) >>= \case
+            Holds | n `notElem` [10, 150] -> return ()
+            Moved _ located | n == 10 -> located.block `shouldBe` (vals !! 10).block
+            Lost (BlockNotWhole at _) | n == 150 -> at `shouldBe` changed.block
+            other -> expectationFailure ("block " <> show n <> ": " <> show other)
     it "fails when a durable place changed, once the places were checked since the node started" $
       withShared $ \dir shared -> do
         vals <- mapM (valIn shared) chain

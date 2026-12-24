@@ -8,7 +8,7 @@ import Control.Concurrent.Async (Async, async, cancel, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (ErrorCall (..), evaluate, throwIO, try)
 import Control.Monad (replicateM_, void)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (nub, sort)
 import GHC.Conc (BlockReason (..))
 import Haskoin.Store.Cores
@@ -82,6 +82,43 @@ spec = describe "a list shared among cores" $ do
     takeMVar atTheEnd `shouldReturn` 0
     void (waitCatch (a :: Async [()]))
     length . nub <$> meeting fan `shouldReturn` 2
+
+  describe "read ahead of a walk in order" $ do
+    it "is used in its order, each item with what was made of it" $
+      property $ \(NonNegative n) (Positive workers) (Positive window) -> do
+        let items = take n [0 :: Int ..]
+        used <- newIORef []
+        ahead workers window (evaluate . (* 2)) (\a b -> modifyIORef' used ((a, b) :)) items
+        reverse <$> readIORef used `shouldReturn` [(a, a * 2) | a <- items]
+
+    it "is made on several threads at once" $ do
+      one <- newEmptyMVar
+      two <- newEmptyMVar
+      -- each waits for the other to be at work: one thread would not end it
+      let make = \case
+            1 -> putMVar one () >> readMVar two
+            _ -> putMVar two () >> readMVar one
+      ahead 2 2 make (\_ _ -> return ()) [1 :: Int, 2]
+
+    it "holds no more items than its window" $ do
+      held <- newIORef (0 :: Int)
+      most <- newIORef 0
+      let make _ = atomicModifyIORef' held (\n -> (n + 1, n + 1)) >>= \n -> atomicModifyIORef' most (\m -> (max m n, ()))
+          use _ _ = atomicModifyIORef' held (\n -> (n - 1, ()))
+      ahead 4 3 make use [1 :: Int .. 1000]
+      readIORef most >>= (`shouldSatisfy` (<= 3))
+
+    it "throws the error of an item at its turn, once the ones before it are used" $ do
+      failed <- newEmptyMVar
+      used <- newIORef []
+      let make = \case
+            -- the first is made only after the third has failed
+            1 -> readMVar failed
+            3 -> putMVar failed () >> throwIO (ErrorCall "third")
+            _ -> return ()
+      try (ahead 3 3 make (\a _ -> modifyIORef' used (a :)) [1 :: Int .. 100])
+        `shouldReturn` Left (ErrorCall "third")
+      reverse <$> readIORef used `shouldReturn` [1, 2]
   where
     withThread xs = (,xs :: [Int]) <$> myThreadId
 

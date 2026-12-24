@@ -264,6 +264,9 @@ module Haskoin.Store.Node.Watch
     Coin (..),
     Spends,
     locate,
+    ReadAhead,
+    readAhead,
+    locateAhead,
     sameUndo,
 
     -- * What is durable
@@ -280,7 +283,7 @@ module Haskoin.Store.Node.Watch
 where
 
 import Control.Applicative ((<|>))
-import Control.Exception (IOException, displayException, try)
+import Control.Exception (IOException, displayException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, join, mfilter, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -1043,8 +1046,25 @@ locate ::
   Maybe RecordedPlaces ->
   BlockHash ->
   IO (Either WatchFailure (Watch, Either NotYet (Located, Block n)))
-locate folder spends watch asked recorded hash = do
-  memo <- newMemo
+locate = locateAhead Nothing
+
+-- | 'locate', with what 'readAhead' read of the places recorded for the
+-- block, if anything: the look does not read that again. It answers as a
+-- look that reads them itself: the places are still found, and vouched for,
+-- by the walks of the watch, and one that is not the place that was read is
+-- read by the look.
+locateAhead ::
+  (KnownChain n) =>
+  Maybe (ReadAhead n) ->
+  WatchFolder n ->
+  Spends ->
+  Watch ->
+  Asked ->
+  Maybe RecordedPlaces ->
+  BlockHash ->
+  IO (Either WatchFailure (Watch, Either NotYet (Located, Block n)))
+locateAhead early folder spends watch asked recorded hash = do
+  memo <- newMemo (mfilter (\e -> Just e.places == recorded) early)
   runAttempt $ do
     first <- answerFor folder spends memo watch recorded hash
     case first of
@@ -1083,8 +1103,50 @@ data Memo (n :: Net) = Memo
     fits :: !(IORef (Map Place Bool))
   }
 
-newMemo :: IO (Memo n)
-newMemo = Memo <$> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Map.empty
+-- | What a look has read at its start: nothing, or what was read ahead of
+-- it.
+newMemo :: Maybe (ReadAhead n) -> IO (Memo n)
+newMemo early =
+  Memo
+    <$> newIORef (maybe Map.empty (\e -> Map.singleton e.places.block e.whole) early)
+    <*> newIORef (early >>= (.fitting))
+    <*> newIORef Nothing
+    <*> newIORef Map.empty
+
+-- | A block and its undo record, read at the places that the database
+-- recorded for them, before the look for the block ('locateAhead').
+data ReadAhead (n :: Net) = ReadAhead
+  { places :: !RecordedPlaces,
+    -- | the block, with the checks of a look (@readWhole@)
+    whole :: !(Block n),
+    -- | the bytes of the undo record, if it fits the block
+    fitting :: !(Maybe ByteString)
+  }
+
+-- | Read a block and its undo record at the places recorded for them, with
+-- the checks that a look makes of them, which are nearly all of its work: a
+-- block of a main network takes tens of milliseconds to decode and hash. It
+-- needs nothing of the watch, so several can run at once, where the looks
+-- themselves go one after the other. 'Nothing' if the block is not whole
+-- there or cannot be read: the look then finds out why.
+--
+-- The bytes are those of a moment before the look. The node writes over a
+-- record only after it started again, which makes a check of the store's
+-- chain due anew, as it does for the blocks that the check had passed.
+readAhead :: (KnownChain n) => WatchFolder n -> BlockHash -> RecordedPlaces -> IO (Maybe (ReadAhead n))
+readAhead folder hash places =
+  runAttempt go >>= \case
+    -- here, and not in the look, which would do the check of the undo record
+    -- on its one thread
+    Right (Right early) -> Just <$> evaluate early
+    _ -> pure Nothing
+  where
+    go =
+      readWhole folder hash places.block >>= \case
+        Left why -> pure (Left why)
+        Right whole -> do
+          fitting <- join <$> mapM (undoFitting folder whole) places.undo
+          pure (Right ReadAhead {places, whole, fitting})
 
 -- | An action of the system, in the monad of a look, that cannot fail as
 -- a look does.
@@ -1237,13 +1299,10 @@ copyOfRecorded folder memo watch block number = \case
     fitting recorded =
       inLook (readIORef memo.recorded) >>= \case
         Just bytes -> pure (Just bytes)
-        Nothing ->
-          readFolder (readFramed folder UndoFile recorded (recorded.size + checksumSize)) >>= \case
-            Right bytes
-              | Right undo <- checkUndo block.header.prev bytes,
-                shapeFits folder.blocks.network block undo ->
-                  Just bytes <$ inLook (writeIORef memo.recorded (Just bytes))
-            _ -> pure Nothing
+        Nothing -> do
+          read' <- undoFitting folder block recorded
+          forM_ read' (inLook . writeIORef memo.recorded . Just)
+          pure read'
     firstSame _ _ [] = pure Nothing
     firstSame recorded bytes (r : rest)
       | r.place == recorded = pure (Just recorded)
@@ -1252,6 +1311,17 @@ copyOfRecorded folder memo watch block number = \case
           readFolder (readFramed folder UndoFile r.place (r.place.size + checksumSize)) >>= \case
             Right other | other == bytes -> pure (Just r.place)
             _ -> firstSame recorded bytes rest
+
+-- | The bytes of the undo record at a place, its checksum included, if it
+-- fits the parent of a block and has the block's shape ('shapeFits').
+undoFitting :: WatchFolder n -> Block n -> Place -> Attempt WatchFailure (Maybe ByteString)
+undoFitting folder block place =
+  readFolder (readFramed folder UndoFile place (place.size + checksumSize)) <&> \case
+    Right bytes
+      | Right undo <- checkUndo block.header.prev bytes,
+        shapeFits folder.blocks.network block undo ->
+          Just bytes
+    _ -> Nothing
 
 -- | Whether undo data, its checksum taken off, has the shape of a block's:
 -- as many coins for each transaction but the coinbase as it has inputs,

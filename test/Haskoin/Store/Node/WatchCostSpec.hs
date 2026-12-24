@@ -27,6 +27,7 @@ import Data.Bytewise (putBE, runPut)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
@@ -105,6 +106,31 @@ spec =
               pure (w', made' : works)
         (_, works) <- foldM step (watch0, []) (zip blocks places)
         filter (not . within Work {reads = 4, bytes = 700}) works `shouldBe` []
+    it "reads nothing twice for a block that was read ahead of its look" $
+      withMadeFolder (16 * 1024 * 1024) $ \writer made -> do
+        (folder, work) <- counted made
+        let blocks = take 300 (chainFrom genesis.header 1)
+            spends _ _ = fail "a block of a coinbase only asked for the coins it spends"
+        places <- mapM (\b -> writeRecords writer b (Just [])) blocks
+        watch0 <- orFail =<< startWatch folder 0
+        _ <- work
+        let step early (w, works) (block, v) = do
+              let recorded = RecordedPlaces {block = v.block, undo = v.undo}
+                  hash = headerHash block.header
+              read' <- if early then readAhead folder hash recorded else pure Nothing
+              isJust read' `shouldBe` early
+              ahead <- work
+              (w', found) <- orFail =<< locateAhead read' folder spends w HeldByNode (Just recorded) hash
+              located <- either (fail . describeNotYet hash) (pure . fst) found
+              (located.block, located.undo) `shouldBe` (v.block, v.undo)
+              look' <- work
+              pure (w', (ahead, look') : works)
+            run early = snd <$> foldM (step early) (watch0, []) (zip blocks places)
+        alone <- run False
+        shared <- run True
+        [Work (a.reads + b.reads) (a.bytes + b.bytes) | (a, b) <- shared] `shouldBe` map snd alone
+        -- the block and its undo record are read before the look
+        filter ((< 2) . (.reads) . fst) shared `shouldBe` []
     it "holds only the records of the files from the one it starts from" $
       withMadeFolder (64 * 1024) $ \writer folder -> do
         mapM_ (\b -> writeRecords writer b (Just [])) (take count (chainFrom genesis.header 1))

@@ -13,10 +13,15 @@
 -- answered at the same time, and with a client for each core a thread more
 -- only makes them wait for each other. So a request that reads a list
 -- shares the work with the cores that no other list is using, if there are
--- any ('shared').
+-- any ('shared'). The check of the store's chain at a start takes its blocks
+-- in order, one at a time, and has other cores read them before it gets to
+-- them ('ahead').
 module Haskoin.Store.Cores
   ( -- * For an import
     onAllCores,
+
+    -- * For a walk in order
+    ahead,
 
     -- * For a request
     Fan,
@@ -30,10 +35,12 @@ module Haskoin.Store.Cores
 where
 
 import Control.Concurrent (getNumCapabilities, yield)
-import Control.Concurrent.Async (wait, withAsync, withAsyncOn)
+import Control.Concurrent.Async (link, replicateConcurrently_, wait, withAsync, withAsyncOn)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
 import Control.Exception (SomeException, throwIO)
 import Control.Monad (forM)
 import Data.IORef (IORef, atomicModifyIORef', atomicWriteIORef, newIORef, readIORef, writeIORef)
+import Data.IntMap.Strict qualified as IntMap
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Store.Exception (bracket, tryAny)
 
@@ -61,6 +68,48 @@ onAllCores perCore least work items = do
       withAsyncOn core (work piece) $ \running -> do
         others <- go more
         (: others) <$> wait running
+
+-- | Use the items of a list in order, one at a time on the calling thread,
+-- with what so many other threads made of each of them before its turn. At
+-- most as many items as the window says are begun and not yet used, so a
+-- long list holds no more than that in memory.
+--
+-- When making something of an item fails, its error is thrown at the turn of
+-- the item: the ones before it are used first, as if one thread had done it
+-- all. Every other thread has ended when this returns or throws.
+ahead :: Int -> Int -> (a -> IO b) -> (a -> b -> IO ()) -> [a] -> IO ()
+ahead workers window make use items = do
+  queue <- newTVarIO numbered
+  used <- newTVarIO 0
+  made <- newTVarIO IntMap.empty
+  let begun =
+        atomically $
+          readTVar queue >>= \case
+            [] -> return Nothing
+            next@(k, _) : more -> do
+              done <- readTVar used
+              check (k < done + max 1 window)
+              writeTVar queue more
+              return (Just next)
+      work =
+        begun
+          >>= mapM_
+            ( \(k, a) -> do
+                result <- tryAny (make a)
+                atomically (modifyTVar' made (IntMap.insert k result))
+                work
+            )
+      turn (k, a) = do
+        result <- atomically $ do
+          results <- readTVar made
+          writeTVar made (IntMap.delete k results)
+          maybe retry return (IntMap.lookup k results)
+        either throwIO (use a) result
+        atomically (writeTVar used (k + 1))
+  withAsync (replicateConcurrently_ (max 1 workers) work) $ \working ->
+    link working >> mapM_ turn numbered
+  where
+    numbered = zip [0 :: Int ..] items
 
 -- | How many threads work on lists for requests, of how many that may: one
 -- for each core. All the requests that read one database count in the same
