@@ -52,7 +52,8 @@ handleMempool ::
   IO (Stream TxHash)
 handleMempool st p (GetMempool limitM (OffsetParam o)) = do
   offset <- checkOffset st o
-  p.query.getMempoolPages (Limits (validateLimit st.limits False limitM) offset Nothing) <&> pagesStream
+  let limits = Limits (validateLimit st.limits False limitM) offset Nothing
+  p.query.getMempoolPages limits <&> pagesStream
 
 -- | The ids of the double-spend proofs of the pool.
 dsProofs :: WebState n -> Pinned n -> Api.DsProofs -> IO [Text]

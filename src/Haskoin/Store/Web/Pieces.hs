@@ -111,7 +111,13 @@ named = namedBy streamOf stream
 namedEncoded :: Int -> ([k] -> IO [Encoded a]) -> [k] -> IO (Stream a)
 namedEncoded = namedBy streamOfEncoded streamEncoded
 
-namedBy :: ([b] -> Stream a) -> ([IO [b]] -> Stream a) -> Int -> ([k] -> IO [b]) -> [k] -> IO (Stream a)
+namedBy ::
+  ([b] -> Stream a) ->
+  ([IO [b]] -> Stream a) ->
+  Int ->
+  ([k] -> IO [b]) ->
+  [k] ->
+  IO (Stream a)
 namedBy inHand inPages size fetch ks = case pieced size fetch ks of
   [] -> return (inHand [])
   [(_, piece)] -> inHand <$> piece

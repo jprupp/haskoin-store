@@ -331,7 +331,11 @@ getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (
 getTokBal r a cat = withChain r (\c -> C.getTokBal c a cat)
 
 -- | The categories of tokens that an address holds, with its balances.
-addressTokensC :: (KnownNetwork n) => DatabaseReader n -> Address n -> ConduitT i (TxHash, TokBalVal) IO ()
+addressTokensC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Address n ->
+  ConduitT i (TxHash, TokBalVal) IO ()
 addressTokensC r = C.addressTokensC (fixedChain "addressTokensC" r)
 
 -- | Run an action with the stream of the holders of a category, on one

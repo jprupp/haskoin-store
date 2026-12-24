@@ -1246,7 +1246,8 @@ largeTest bed = do
     -- those that the store does not have are left out, wherever they are
     -- named, and each is listed once
     let unknown = [T.replicate 63 "0" <> T.pack (show i) | i <- [1 .. 9 :: Int]]
-        among = take 5 unknown <> concat [[i, u] | (i, u) <- zip ids (cycle unknown)] <> take 3 ids <> unknown
+        paired = concat [[i, u] | (i, u) <- zip ids (cycle unknown)]
+        among = take 5 unknown <> paired <> take 3 ids <> unknown
     mixed <- bodyOf ("/transactions?txids=" <> T.intercalate "," among)
     same mixed full
     none <- bodyOf ("/transactions?txids=" <> T.intercalate "," unknown)

@@ -117,9 +117,9 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   |---|---|
   | Full transactions of addresses, of an xpub and of a block; `/blockchain/export-history` | 100 |
   | Transactions that the client names: `/transactions`, `/transactions/raw` | 4 |
-  | Ids of transactions, unspent outputs and token balances: of addresses, of an xpub, of a token, of the mempool | 2,048 |
+  | Ids of transactions, unspent outputs, token balances of an address | 2,048 |
   | Balances of addresses that the client names | 100 |
-  | Blocks: `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1, or 64 with `notx=true` |
+  | `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1; 64 with `notx` |
   | Blocks of a day, as Blockchain.info | 64 |
   | A raw block | a slice of 256 KiB |
 

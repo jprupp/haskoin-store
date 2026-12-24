@@ -122,7 +122,8 @@ handleBlockLatest ::
 handleBlockLatest _ p (GetBlockLatest (NoTx notx)) =
   p.query.getBestBlock >>= \case
     Nothing -> throwIO ThingNotFound
-    Just best -> pagesStream <$> conduitPages (blocksAtOnce notx) (hashes 100 best) (knownBlocks p notx)
+    Just best ->
+      pagesStream <$> conduitPages (blocksAtOnce notx) (hashes 100 best) (knownBlocks p notx)
   where
     -- the genesis block is not listed
     hashes :: Int -> H.BlockHash -> ConduitT () H.BlockHash IO ()

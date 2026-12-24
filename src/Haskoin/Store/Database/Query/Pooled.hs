@@ -285,7 +285,8 @@ pooledRead r pool =
       xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (keyedRead r pool).xPubBals xpub,
       xPubUnspents = \_ xbals l -> onePage <$> xPubUnspents r pool xbals l,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
-      xPubTxPages = \_ xbals l -> RefLists . onePage <$> getAddressesTxs r pool (Q.usedAddresses xbals) l,
+      xPubTxPages = \_ xbals l ->
+        RefLists . onePage <$> getAddressesTxs r pool (Q.usedAddresses xbals) l,
       getAddressTokens = getAddressTokens r pool,
       getTokenHolders = getTokenHolders r pool,
       getTokenTxs = getTokenTxs r pool,
@@ -785,7 +786,12 @@ paged r pool limits answer = pageStart r pool limits.start >>= maybe (return [])
 
 -- | 'paged' for a stream of small items, read in pages as they are sent. The
 -- view of the reader must be held while they are.
-inPages :: DatabaseReader n -> PoolReads n -> Limits -> (From -> IO (ConduitT () a IO ())) -> IO (Pages a)
+inPages ::
+  DatabaseReader n ->
+  PoolReads n ->
+  Limits ->
+  (From -> IO (ConduitT () a IO ())) ->
+  IO (Pages a)
 inPages r pool limits source =
   pageStart r pool limits.start >>= \case
     Nothing -> return (onePage [])
@@ -1517,7 +1523,12 @@ coinSource r from skip parts = case parts of
 -- the categories' bytes as the chain keeps them, with the pool applied:
 -- the categories of the chain, and those that only the pool moves at the
 -- address.
-getAddressTokens :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> Address n -> IO (Pages (TokenBalance n))
+getAddressTokens ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  Address n ->
+  IO (Pages (TokenBalance n))
 getAddressTokens r pool a = do
   pooled <- pool.addressTokens a
   conduitPages
@@ -1612,7 +1623,10 @@ holdsTokens b = b.confirmedTokens.get > 0 || b.unconfirmedTokens.get > 0 || b.nf
 -- | The token balances that an address has in the chain, in the order of
 -- the categories' bytes, with what the pool does to its tokens, in no order:
 -- one for each category that either has, in the same order.
-overlayC :: (Monad m) => [(TxHash, PoolTokens)] -> ConduitT (TxHash, TokBalVal) (TxHash, TokBalVal, Maybe PoolTokens) m ()
+overlayC ::
+  (Monad m) =>
+  [(TxHash, PoolTokens)] ->
+  ConduitT (TxHash, TokBalVal) (TxHash, TokBalVal, Maybe PoolTokens) m ()
 overlayC = go . sortOn (encodeSmall . fst)
   where
     go ps =
@@ -1677,7 +1691,13 @@ getTokenTxs r pool c limits = inPages r pool limits $ \from ->
 -- | Unspent outputs that hold tokens of a category, newest first: those
 -- that the pool makes and does not use up, then those of the chain that
 -- the pool does not use up, as for an address ('unspentStream').
-getTokenUnspents :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO (Pages (Unspent n))
+getTokenUnspents ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  PoolReads n ->
+  TxHash ->
+  Limits ->
+  IO (Pages (Unspent n))
 getTokenUnspents r pool c limits = inPages r pool limits $ \from -> do
   summary <- pool.categorySummary c
   let stream =

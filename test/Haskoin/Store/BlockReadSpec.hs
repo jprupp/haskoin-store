@@ -45,7 +45,14 @@ import Haskoin
 import Haskoin.Store.Api.Blocks (getBlockBest)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead (..), headOf, withTxIds)
-import Haskoin.Store.Common (StoreRead (..), blockAtOrAfter, blockAtOrBefore, coinbaseOnly, getTransactions, pageSpans)
+import Haskoin.Store.Common
+  ( StoreRead (..),
+    blockAtOrAfter,
+    blockAtOrBefore,
+    coinbaseOnly,
+    getTransactions,
+    pageSpans,
+  )
 import Haskoin.Store.Data
   ( BlockData (..),
     Spender (..),

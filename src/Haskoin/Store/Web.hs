@@ -1556,7 +1556,8 @@ webRoutes config feeds healthKept st n =
     asking [("addresses", heldAddresses)] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
-    asking [("addresses", heldAddresses)] $ streamed Long (.addressBalance) Api.getAddrsBalance handleAddrsBalance,
+    asking [("addresses", heldAddresses)] $
+      streamed Long (.addressBalance) Api.getAddrsBalance handleAddrsBalance,
     asking [("addresses", heldAddresses)] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,

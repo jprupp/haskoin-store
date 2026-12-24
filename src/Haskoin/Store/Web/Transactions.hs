@@ -105,7 +105,9 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  namedEncoded namedTxs (fmap (map (serialEncoded "transaction") . catMaybes) . p.query.getManyTxBytes) (nubOrd txids)
+  namedEncoded namedTxs known (nubOrd txids)
+  where
+    known = fmap (map (serialEncoded "transaction") . catMaybes) . p.query.getManyTxBytes
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.

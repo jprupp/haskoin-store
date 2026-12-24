@@ -599,7 +599,13 @@ groupKey g = case g.at of
 -- then read in pieces, as they are sent.
 -- The range is of whole days, @start@ to the end of @end@; one outside the
 -- chain has no transaction.
-binfoHistory :: (KnownNetwork n) => Pricing -> WebState n -> Pinned n -> Api.BinfoHistoryRequest n -> IO (Stream BinfoHistory)
+binfoHistory ::
+  (KnownNetwork n) =>
+  Pricing ->
+  WebState n ->
+  Pinned n ->
+  Api.BinfoHistoryRequest n ->
+  IO (Stream BinfoHistory)
 binfoHistory pricing st p r = do
   checkWallet st r.wallet
   let (xspecs, addrs) = activeSets st r.wallet
@@ -617,7 +623,8 @@ binfoHistory pricing st p r = do
         Loose -> t.address `HashSet.member` addrs
   txs <- case (startM, endM) of
     (Just first, Just final) -> do
-      let range = p.query.walletJoin keys (HashSet.toList addrs) (Just (AtBlock final.height)) (Just first.height)
+      let loose = HashSet.toList addrs
+          range = p.query.walletJoin keys loose (Just (AtBlock final.height)) (Just first.height)
       withResult (range 16) $ \w -> do
         gs <- runConduit (w.groups .| capped .| sinkList)
         checkNamed st "transactions" (length gs)
@@ -628,7 +635,9 @@ binfoHistory pricing st p r = do
   -- the time of a transaction of the chain is that of its block
   blockTimes <-
     Map.fromList
-      <$> mapM (\x -> (x,) . fromIntegral <$> p.query.getBlockTime x) (nubOrd [x | (_, TxRef {block = BlockRef x _}) <- txs])
+      <$> mapM
+        (\x -> (x,) . fromIntegral <$> p.query.getBlockTime x)
+        (nubOrd [x | (_, TxRef {block = BlockRef x _}) <- txs])
   let timeOf ref = case ref.block of
         BlockRef x _ -> blockTimes Map.! x
         MemRef t -> t
@@ -640,7 +649,8 @@ binfoHistory pricing st p r = do
   where
     moves cur piece = do
       found <- C.getTransactions p.query [ref.txid | ((_, ref), _) <- piece]
-      when (any isNothing found) $ throwIO (userError "A wallet names a transaction that its view lacks")
+      when (any isNothing found) $
+        throwIO (userError "A wallet names a transaction that its view lacks")
       return [convert cur addrs tx rate | (((addrs, _), rate), Just tx) <- zip piece found]
     convert cur addrs tx rate =
       let ins = tx.inputs

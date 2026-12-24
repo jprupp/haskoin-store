@@ -1661,7 +1661,8 @@ txsOf q xs as limits = case (xs, as) of
 -- | The transactions of a key in pages ('txPagesOf'), or in hand when the
 -- ranges of the key give them ('keyPast').
 keyTxPages :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> IO RefPages
-keyTxPages q x limits = keyPast q x limits >>= maybe (txPagesOf q [x] [] limits) (return . RefLists . onePage)
+keyTxPages q x limits =
+  keyPast q x limits >>= maybe (txPagesOf q [x] [] limits) (return . RefLists . onePage)
 
 -- | The transactions of a key after an offset, by its ranges, if they can
 -- give them ('keyPastPool').

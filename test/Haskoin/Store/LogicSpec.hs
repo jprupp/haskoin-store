@@ -219,7 +219,9 @@ spec = describe "the rules of the chain" $ do
             pooled = tokenTotals (Just . (.category)) [Posting (encode a) 0 "tx" [PoolMakes made]]
             pool = emptyPool {addressTokens = \_ -> return [(category, t) | (_, t) <- pooled]}
         map (.received) (map snd pooled) `shouldBe` [supply]
-        (map (.receivedTokens) <$> withSnapshotReader db (\s -> allPages =<< (pooledRead s pool).getAddressTokens a)) `shouldReturn` [TokenAmount maxBound]
+        let tokens = withSnapshotReader db $ \s ->
+              allPages =<< (pooledRead s pool).getAddressTokens a
+        (map (.receivedTokens) <$> tokens) `shouldReturn` [TokenAmount maxBound]
         -- three receipts of the supply in the pool alone: at the ceiling
         let thrice = [Posting (encode a) 0 o [PoolMakes made {output = o}] | o <- ["1", "2", "3"]]
         map ((.received) . snd) (tokenTotals (Just . (.category)) thrice) `shouldBe` [maxBound]
