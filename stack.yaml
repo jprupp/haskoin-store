@@ -1,4 +1,9 @@
 resolver: nightly-2026-12-18
+# The example program of wai-websockets, on by default, is what brings
+# wai-app-static, wai-extra and aeson into the build. Nothing here uses them.
+flags:
+  wai-websockets:
+    example: false
 ghc-options:
   "$everything": -O2
   # Specialise the polymorphic message loops to their concrete monads. The
