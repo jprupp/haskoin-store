@@ -12,12 +12,10 @@
 -- store following real nodes is in "Haskoin.Store.SharedNodeSpec".
 module Haskoin.Store.Node.SharedSpec (spec) where
 
-import Control.Concurrent (runInBoundThread)
 import Control.Concurrent.MVar (readMVar)
-import Control.Exception (Exception (..), evaluate, finally, try)
+import Control.Exception (Exception (..), finally, try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString qualified as B
-import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -49,7 +47,7 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
-import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader, readBlockBytes, tellingReads)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), Folder (..), buildFolder)
 import Haskoin.Store.Database.BlockIndex
@@ -499,10 +497,23 @@ spec = describe "The node's files shared by a store" $ do
             checkRecorded again seen h (Just wrong) >>= \case
               Lost _ -> return ()
               other -> expectationFailure ("not lost at the recorded place: " <> show other)
-  describe "the first check after a bootstrap on files of thousands of blocks" $
-    it "reads files a number of times linear in the blocks checked, not in the records of their undo files" $
-      withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db shared blocks -> do
+  describe "the first check after a bootstrap of a block in a file left for good" $
+    it "needs no record of its files but its own" $
+      withBootstrapped $ \db shared blocks -> do
         low <- leftForGoodNow shared
+        vals <- forM blocks $ \h -> maybe (fail "a block with no places") (return . (h,)) =<< getBlockFileVal db h
+        let left = takeWhile ((< low) . (.block.file) . snd) vals
+        length left `shouldSatisfy` (> 20)
+        since <- startsSeen shared
+        forM_ left $ \(h, val) ->
+          -- a walk of either file stops at the zeros at its start
+          withOnly (blockFile shared "blk" val.block.file) (val.block.offset - 8) (val.block.size + 8)
+            . maybe id (\u -> withOnly (blockFile shared "rev" u.file) (u.offset - 8) (u.size + 8 + 32)) val.undo
+            $ checkRecorded shared since h (Just val) `shouldReturn` Holds
+  describe "the first check after a bootstrap on files of thousands of blocks" $
+    it "asks for as many reads for each block, whatever the records of its undo file" $
+      withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db made blocks -> do
+        low <- leftForGoodNow made
         vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
         -- the blocks that the follower checks (@checkChain@): from a window
         -- of 1,024 below the first in a file that is not left for good
@@ -512,18 +523,22 @@ spec = describe "The node's files shared by a store" $ do
         -- undo file holds the records of thousands of blocks below them,
         -- each a coinbase alone, all of one count of entries
         (low, from > 3500, any ((< low) . (.block.file) . snd) checked) `shouldBe` (1, True, True)
+        asked <- newIORef (0 :: Int)
+        let telling = tellingReads (\_ _ -> modifyIORef' asked (+ 1))
+            Shared {folder = given, reader, spends, watch, checked = seen} = made
+            WatchFolder {blocks = inFolder, index, genesisHeader} = given
+            counted = WatchFolder {blocks = telling inFolder, index, genesisHeader}
+            shared = Shared {folder = counted, reader = telling reader, spends, watch, checked = seen}
         since <- startsSeen shared
-        -- the reads of files that the check makes, counted by Linux for the
-        -- thread that runs it: the work itself, which a loaded machine does
-        -- not change as it changes the time
-        (found, made) <- runInBoundThread $ do
-          r0 <- readsSoFar
-          found <- forM checked $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
-          _ <- evaluate (length [() | (_, Holds) <- found])
-          r1 <- readsSoFar
-          return (found, r1 - r0)
-        [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
-        made `shouldSatisfy` (<= readsPerBlock * length checked)
+        works <- forM checked $ \(h, val) -> do
+          writeIORef asked 0
+          checkRecorded shared since h (Just val) `shouldReturn` Holds
+          (val.block.file < low,) <$> readIORef asked
+        -- the first block that is looked at reads what the later ones hold
+        map snd (take 1 works) `shouldSatisfy` all (<= 19)
+        [n | (True, n) <- drop 1 works] `shouldSatisfy` all (<= 3)
+        -- in the newest file
+        [n | (False, n) <- works] `shouldSatisfy` all (<= 4)
   describe "the first check after a bootstrap on blocks of many inputs" $
     it "finds each undo record by the one recorded, and asks the database for no coin" $
       withBootstrappedOf 1200 (512 * 1024) (heavyBlocks 200) $ \db shared0 blocks -> do
@@ -724,23 +739,17 @@ wipe path offset size = do
   bytes <- B.readFile path
   B.writeFile path (B.take offset bytes <> B.replicate size 0 <> B.drop (offset + size) bytes)
 
--- | The reads of files that the check of a block of a coinbase alone may
--- make, with a margin: about five, for its block, its recorded undo record
--- and what finding them takes. A look that tried the records of the undo
--- file in turn would make thousands for each block of a file left for good.
-readsPerBlock :: Int
-readsPerBlock = 16
+-- | An action while a file has zeros for all its bytes but some.
+withOnly :: FilePath -> Int -> Int -> IO a -> IO a
+withOnly path offset size action = do
+  bytes <- B.readFile path
+  let kept = B.take size (B.drop offset bytes)
+      left = B.length bytes - offset - B.length kept
+  B.writeFile path (B.replicate offset 0 <> kept <> B.replicate left 0)
+  action `finally` B.writeFile path bytes
 
--- | The reads of files that this thread has made so far, as Linux counts
--- them (@syscr@ of @\/proc\/thread-self\/io@), the reads of that file
--- included. A Haskell thread counts only its own reads if it is bound
--- ('runInBoundThread'): its safe calls run on its own thread of the system.
-readsSoFar :: IO Int
-readsSoFar = do
-  io <- B.readFile "/proc/thread-self/io"
-  case [n | l <- B8.lines io, Just v <- [B8.stripPrefix "syscr: " l], Just (n, _) <- [B8.readInt v]] of
-    [n] -> return n
-    _ -> fail ("no count of reads in /proc/thread-self/io: " <> show io)
+blockFile :: Shared n -> String -> Int -> FilePath
+blockFile shared kind n = shared.folder.blocks.path </> printf "%s%05d.dat" kind n
 
 -- | A database bootstrapped from block files as a node writes them in its
 -- first download, with the watch of a store that starts on it, and the

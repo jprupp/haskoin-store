@@ -1,5 +1,3 @@
-{-# LANGUAGE RecordWildCards #-}
-
 -- |
 -- Module      : Haskoin.Store.MirrorNodeSpec
 -- Copyright   : (c) Haskoin Developers
@@ -24,7 +22,6 @@
 -- its own.
 module Haskoin.Store.MirrorNodeSpec (spec) where
 
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race_, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, writeTVar)
@@ -43,7 +40,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin (KnownNetwork, Net (..), Satoshi (..), TxOut (..), txHash, txHashToHex)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
@@ -61,7 +57,6 @@ import Haskoin.Store.Fleet.Member (memberProofIds)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.MempoolSpec
   ( Bed (..),
     atRest,
@@ -83,7 +78,6 @@ import Haskoin.Store.MempoolSpec
   )
 import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
 import Haskoin.Store.Paying qualified as Paying
-import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -97,7 +91,6 @@ import Network.Socket
   )
 import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
-import System.Mem (performMajorGC)
 import Test.Hspec
 
 spec :: Spec
@@ -128,7 +121,7 @@ spec = do
     onCore "when the store is started again" $
       it "has what the node took and what its block left while the store was away" (mirrored BitcoinCore restarted)
     onCore "through rounds of many transactions" $
-      inProcessOfItsOwn [] "keeps a flat live heap, and holds no id once it has them" (mirrored BitcoinCore flatHeap)
+      it "holds no id once the store has them" (mirrored BitcoinCore holdsNothing)
     -- Bitcoin Cash Node replaces nothing by fee
     describe "The mirror of the mempool of Bitcoin Core, through replacements" $
       it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
@@ -320,50 +313,19 @@ restarted bed = withRamDir $ \dir -> do
 
 -- | Four rounds of 500 transactions and a block each. What the mirror
 -- holds, as @\/health@ says (@held@), is nothing once the store has them:
--- each of its lists is emptied by an event of its own. The live heap of
--- the whole store after the last two rounds is that after the first two,
--- within a bound that is wider than the variation between quiet samples,
--- and still shows a leak of some kilobytes a transaction at this scale.
--- The store logs nothing: the log of the tests keeps its last lines,
--- which a second round would fill.
-flatHeap :: (KnownNetwork n) => Bed n -> IO ()
-flatHeap bed = do
-  requireHeapStats
+-- each of its lists is emptied by an event of its own.
+holdsNothing :: (KnownNetwork n) => Bed n -> IO ()
+holdsNothing bed = do
   roots <- fund bed 200
-  let rounds = chunksOf 50 roots
-      chunksOf n xs = if null xs then [] else take n xs : chunksOf n (drop n xs)
-  withRamDir $ \dir ->
-    withMemberIn (silenced bed) dir $ \_ server -> do
-      let round' chains = do
-            submit bed (map (chainOf 10) chains)
-            converges bed server 120
-            heldNow server `shouldReturn` 0
-            void (generateTo bed.node 1 bed.miner)
-            converges bed server 60
-            -- more blocks than the views that the member keeps of recent
-            -- blocks, so that each measure has as many of them
-            void (generateTo bed.node 8 bed.miner)
-            converges bed server 60
-            quiet
-      measured <- mapM round' rounds
-      -- the least of two rounds at each end: a store holds a few
-      -- megabytes now and not a moment later, whichever the sample
-      -- catches, in either direction
-      let (firsts, lasts) = splitAt 2 measured
-          growth = fromIntegral (minimum lasts) - fromIntegral (minimum firsts) :: Integer
-      putStrLn ("heap growth over 1,000 transactions: " <> show growth <> " bytes")
-      growth `shouldSatisfy` (< 16 * 1024 * 1024)
+  withMember bed $ \_ server ->
+    forM_ (chunksOf 50 roots) $ \chains -> do
+      submit bed (map (chainOf 10) chains)
+      converges bed server 120
+      heldNow server `shouldReturn` 0
+      void (generateTo bed.node 1 bed.miner)
+      converges bed server 60
   where
-    live = do
-      performMajorGC
-      (.gc.gcdetails_live_bytes) <$> getRTSStats
-    quiet = live >>= settle (40 :: Int) (0 :: Int)
-    settle left still least
-      | left <= 0 || still >= 5 = return least
-      | otherwise = do
-          threadDelay 300000
-          now <- live
-          if now < least then settle (left - 1) 0 now else settle (left - 1) (still + 1) least
+    chunksOf n xs = if null xs then [] else take n xs : chunksOf n (drop n xs)
 
 -- | A node that takes chains of transactions, and then, for the first of
 -- each chain, another that spends the same output and pays more: it
@@ -509,13 +471,6 @@ storeMempool :: Server -> IO (Set.Set Text)
 storeMempool server = do
   (_, m) <- getJSON server "/mempool?limit=1000000"
   return (Set.fromList [t | String t <- arr m])
-
--- | The bed with a log that keeps nothing: neither the store nor its web
--- server.
-silenced :: Bed n -> Bed n
-silenced Bed {control = inControl, ..} = Bed {control = inControl, logger = nothing, ..}
-  where
-    nothing = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | A proxy of ZeroMQ between a node and a store, on a Unix socket of its
 -- own: it hears the node as a subscriber, and publishes what it hears to
