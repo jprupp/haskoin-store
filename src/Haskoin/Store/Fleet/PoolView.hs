@@ -113,9 +113,14 @@ noView =
 
 -- | A view with an entry of the news applied, given its ID, or 'Nothing'
 -- if the entry does not follow the last: a gap, or another word.
+--
+-- A counter of versions that never counted has no word: the first write
+-- of the pool gives it one. So the first word after none, at version zero,
+-- is not another word: the pool was empty, and the entry says all that it
+-- has now.
 applyNews :: PoolView -> ByteString -> News -> Maybe PoolView
 applyNews v at (News number word told)
-  | word /= v.word || number /= v.number + 1 = Nothing
+  | not (word == v.word || neverCounted) || number /= v.number + 1 = Nothing
   | otherwise = Just $ case told of
       Wrote (Batch version publishes addresses txids spentTxs) ->
         next
@@ -129,7 +134,8 @@ applyNews v at (News number word told)
         | emptied -> next {version, tip, addrs = IntSet.empty, txs = IntSet.empty, spent = IntSet.empty}
         | otherwise -> next {version, tip}
   where
-    next = v {number, from = at}
+    neverCounted = B.null v.word && v.version == 0
+    next = v {word, number, from = at}
     adding xs s = foldr (IntSet.insert . hash) s xs
 
 -- | Whether the pool may have postings of an address, by its bytes.
