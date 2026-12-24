@@ -2371,7 +2371,7 @@ httpTest env = do
   page <- fetch env.plain "/"
   (statusOf page, headerOf "Content-Type" page) `shouldBe` (200, "text/html; charset=utf-8")
   BL.toStrict (HTTP.responseBody page) `shouldSatisfy` C8.isInfixOf "swagger-ui"
-  reference <- fetch env.plain "/swagger.yaml"
+  reference <- fetch env.plain "/openapi.json"
   statusOf reference `shouldBe` 200
   -- one server, the one that served it, wherever it is mounted
   let described = BL.toStrict (HTTP.responseBody reference)

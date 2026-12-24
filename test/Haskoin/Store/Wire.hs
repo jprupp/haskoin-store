@@ -158,7 +158,7 @@ recorded w app req respond =
     False -> app req respond
     True
       | isWebSocketsReq req -> app req respond
-      | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> app req respond
+      | rawPathInfo req `elem` ["/", "/openapi.json"] -> app req respond
       | otherwise -> do
           bytes <- strictRequestBody req
           let events = C.filter (/= '/') (rawPathInfo req) == "events"
