@@ -37,7 +37,6 @@ import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Database.Logic (importBlockAt, initBest)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet (Held (..))
 import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), noteBest, noteSynced)
 import Haskoin.Store.Follow (defaultKeep)
