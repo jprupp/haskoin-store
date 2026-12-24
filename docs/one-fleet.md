@@ -188,9 +188,9 @@ cheap: the new keeper repairs the pool from its node's mempool.
 
 A store takes no turn at all, so no report, no vote and no keeping, until its follower has first been in sync with its
 node since the store started. A store that starts again takes in the blocks above what it kept (those that its node
-added since an orderly stop; after a crash also the ones that were in memory only, up to 116 at the tip and up to 232
-in a catch-up), and does not speak for the fleet meanwhile. It answers 503 to the requests that need the tip until
-then. A reorganisation of more than a hundred blocks stops the store (exit status 75): it builds its database again
+added since it ended; after a power loss also the newest ones, whose files are not synced, up to 116 at the tip and
+up to 232 in a catch-up), and does not speak for the fleet meanwhile. It answers 503 to the requests that need the
+tip until then. A reorganisation of more than a hundred blocks stops the store (exit status 75): it builds its database again
 at its next start, which to the fleet is a store that left and another that joins.
 
 Nor does a store take the keeping while it is below what the fleet had reached: its newest block must have at least

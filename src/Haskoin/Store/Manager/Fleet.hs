@@ -39,8 +39,7 @@ import Haskoin (BlockHash, ChainFamily (BitcoinCash), KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Database.BlockIndex (ModeChanged, readerFolder, settleBlockMode)
-import Haskoin.Store.Database.Folder (FolderOptions (..), storeOptions)
-import Haskoin.Store.Database.Layer (keepingLayer)
+import Haskoin.Store.Database.Folder (FolderOptions (..), putLayerBack, storeOptions)
 import Haskoin.Store.Database.Metrics (createDataMetrics)
 import Haskoin.Store.Database.Query (checkSlots)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
@@ -234,7 +233,7 @@ connectDB cfg files f = do
               joinAbove = storeOptions.joinAbove
             }
           stats
-          $ \db -> keepingLayer (withSource "Database" cfg.logger) database (readerFolder db) (run db)
+          $ \db -> putLayerBack (withSource "Database" cfg.logger) (readerFolder db) >> run db
   creatingDatabase cfg.folder opened $ \db0 -> do
     let db = db0 {maxAddrs = cfg.maxAddresses}
     checkSlots db >>= either refuse return

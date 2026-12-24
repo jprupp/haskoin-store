@@ -7,7 +7,7 @@
 module Haskoin.Store.LogicSpec (spec) where
 
 import Conduit (lengthC, runConduit, runConduitPure, sinkList, yieldMany, (.|))
-import Control.Monad (foldM, forM, forM_, replicateM_)
+import Control.Monad (filterM, foldM, forM, forM_, replicateM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, encode, putBE, runPut)
@@ -65,7 +65,7 @@ import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Prepared (PreparedBlock (..), PreparedTx (..), prepareBlock)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
-import System.Directory (copyFile, listDirectory)
+import System.Directory (copyFile, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck
@@ -431,7 +431,8 @@ revertedProperty net plans k extra =
   withSystemTempDirectory "haskoin-store-revert-" $ \dir ->
     withSystemTempDirectory "haskoin-store-revert-" $ \dir' -> do
       openWith small net dir (\_ -> return ())
-      listDirectory dir >>= mapM_ (\f -> copyFile (dir </> f) (dir' </> f))
+      -- the tables, without the files of the newest blocks
+      listDirectory dir >>= filterM (doesFileExist . (dir </>)) >>= mapM_ (\f -> copyFile (dir </> f) (dir' </> f))
       openWith small net dir $ \db0 -> do
         let db = db0 {spanBits = 3}
         startChain db

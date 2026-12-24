@@ -224,10 +224,12 @@ the layer has a bound, 232 blocks, twice those that make a fold due: the import 
 some. A **view** is the files of one manifest and the layer at one step. It never changes, and a request reads one
 view.
 
-An orderly stop (`SIGTERM` or `SIGINT`) writes the steps of the recent layer to the file `layer` of the folder, and
-the next start puts them back instead of importing their blocks again (`Haskoin.Store.Database.Layer`). The file
-serves one start: its name is removed before anything in it is used. After a crash there is none, and the store
-imports the blocks again from the node's files.
+Each step of the recent layer is also in a file of its own, in the subfolder `newest`, written when its block is
+imported and removed once the tables hold it or the block is taken back (`Haskoin.Store.Database.Layer`). Only a
+start reads these files: it puts the steps back instead of importing their blocks again, after an orderly stop,
+after a crash, and in a copy of the folder made while the store ran. The manifest stays the only commit: a step
+goes only on its own parent. The files are not synced to the drive. After a power loss, the store imports the
+blocks from the first file that is missing or cut short.
 
 | Table | What it is | Its key or index |
 | --- | --- | --- |
@@ -539,7 +541,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
 | Redis on every install | One more server, even for one store on a laptop | One design for one store or many, so one design to test |
 | A store that loses Redis stops | A restart, by systemd or whatever runs it | No code that keeps a store half alive; the node refills the pool |
 | No copy of any block, and a layer of 100 blocks | A reorganisation deeper than 100 blocks makes the store build its database again | A block is taken back with no file read, and an import writes no log and no undo |
-| The newest blocks only in memory | After a crash the store replays the blocks of the layer, 116 at most at the tip and 232 in a catch-up, from the node's files before it takes part in the fleet | One commit for each fold, not for each block; nothing to repair on disk |
+| The files of the newest blocks are not synced | After a power loss the store may replay blocks of the layer, 116 at most at the tip and 232 in a catch-up, from the node's files before it takes part in the fleet | One commit for each fold, not for each block; nothing to repair on disk |
 | No resumption of a bootstrap | A bootstrap killed at 90 % starts again | No progress records, no recovery paths to test |
 
 ## Where the code is
