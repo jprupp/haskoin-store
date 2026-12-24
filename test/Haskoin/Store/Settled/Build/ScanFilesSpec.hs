@@ -3,11 +3,13 @@
 module Haskoin.Store.Settled.Build.ScanFilesSpec (spec) where
 
 import Data.ByteString qualified as BS
+import Data.Either (isLeft)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Vector.Storable qualified as VS
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.RegtestData (withFolderOf)
-import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), TxPlace (..))
+import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), TxFee (..), TxPlace (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -21,6 +23,34 @@ spec = do
     it "names the file of the spends of a range by its rank in 5 digits, in the folder spends" $
       map (spendsFile folders) [0, 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/spends/12345.dat"]
+
+  describe "the files of the fees" $ do
+    let most = 2 ^ (32 :: Int) - 1
+        given = [0, 1, 0x01020304, most - 1, most, most + 1, 2_100_000_000_000_000, maxBound]
+        (short, large) = shortFees 100 (VS.fromList (map TxFee given))
+    it "are in the folder scan of the build folder" $
+      map ($ folders) [feesFile, largeFeesFile] `shouldBe` ["/build/scan/fees.dat", "/build/scan/fees-large.dat"]
+    it "hold a fee in 4 bytes, least significant byte first, and ffffffff for one of 2^32 - 1 or more" $
+      BS.pack (VS.toList (VS.unsafeCast short))
+        `shouldBe` hex "00000000" <> hex "01000000" <> hex "04030201" <> hex "feffffff" <> BS.replicate 16 0xff
+    it "list the fees of 2^32 - 1 or more by the numbers of their transactions" $
+      large `shouldBe` IntMap.fromList (zip [104 ..] (drop 4 given))
+    it "give back every fee, and none for a large one that is not listed" $ do
+      zipWith (feeFrom large) [100 ..] (VS.toList short) `shouldBe` map Just given
+      zipWith (feeFrom mempty) [100 ..] (VS.toList short) `shouldBe` map Just (take 4 given) <> replicate 4 Nothing
+    it "hold the list as the name and the version of the file, then 12 bytes for each fee: the number and the fee" $
+      encodeLargeFees (IntMap.fromList [(70000, most), (210, most + 1)])
+        `shouldBe` "haskoin-store large fees 1\n"
+          <> (hex "d2000000" <> hex "0000000001000000")
+          <> (hex "70110100" <> hex "ffffffff00000000")
+    it "are read back as they were written, and refused when cut or of another version" $ do
+      let bytes = encodeLargeFees large
+      decodeLargeFees bytes `shouldBe` Right large
+      decodeLargeFees (BS.dropEnd 1 bytes) `shouldBe` Left "the file of the large fees is cut"
+      decodeLargeFees ("haskoin-store large fees 2\n") `shouldBe` Left "not a file of large fees of this version"
+    it "are refused when the list is not there" $
+      withFolderOf [] $ \out ->
+        readLargeFees (ScanFolders out out) >>= (`shouldSatisfy` isLeft)
 
   describe "the file of the settled undo records" $ do
     it "is settled.dat, in the folder scan of the build folder" $

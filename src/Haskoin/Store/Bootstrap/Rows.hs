@@ -41,7 +41,7 @@ where
 
 import Control.Concurrent.MVar (MVar, withMVar)
 import Control.Exception (bracket, throwIO)
-import Control.Monad (foldM, forM_, unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Bits (Bits, complement, shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -69,6 +69,7 @@ import Haskoin.Store.Database.Records
     spanOf,
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
+import Haskoin.Store.Settled.Build.ScanFiles (LargeFees, feeFrom)
 import Haskoin.Store.Settled.Build.Tasks (inThreads, newRoom, withRoom)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
@@ -166,9 +167,14 @@ addressRecordsOf ::
   Int ->
   -- | the keyed hash of the folder's seed
   (ByteString -> ByteString) ->
-  -- | the file of the fees of the transactions, 8 bytes each by number,
-  -- least significant byte first
+  -- | the file of the fees of the transactions, 4 bytes each by number
+  -- ('Haskoin.Store.Settled.Build.ScanFiles.shortFees')
   FilePath ->
+  -- | whether the page cache can hold that file, beside the memory of the
+  -- build: it decides how the system is asked to read it
+  Bool ->
+  -- | the fees that the file does not hold
+  LargeFees ->
   -- | the number of the first transaction of each height, then the count
   -- of the chain
   VS.Vector Word64 ->
@@ -177,13 +183,13 @@ addressRecordsOf ::
   KeyBuckets ->
   [FilePath] ->
   IO ()
-addressRecordsOf threads memory keyed feesPath firsts bits out buckets = do
+addressRecordsOf threads memory keyed feesPath fits large firsts bits out buckets = do
   feesSize <- getFileSize feesPath
-  when (fromIntegral feesSize < 8 * VS.last firsts) $
+  when (fromIntegral feesSize < 4 * VS.last firsts) $
     throwIO (FileError feesPath "a transaction has no fee in the file of the fees")
   let shared = max 1 memory
   room <- newRoom shared
-  withFees feesPath (fromIntegral feesSize) $ \feeOf ->
+  withFees feesPath (fromIntegral feesSize) fits large $ \feeOf ->
     inThreads threads buckets (const (pure ())) ($ feeOf) $ \fee bucket -> do
       there <- doesFileExist bucket
       size <- if there then fromIntegral <$> getFileSize bucket else pure 0
@@ -195,27 +201,26 @@ addressRecordsOf threads memory keyed feesPath firsts bits out buckets = do
 -- map of the file of the fees (@size@ bytes). Every thread reads the same
 -- map. The pages belong to the page cache: the system can reclaim them
 -- and takes them from the file again when they are needed. A number
--- outside the file is an error. The map is undone on every exit.
-withFees :: FilePath -> Int -> ((Word32 -> IO Word64) -> IO a) -> IO a
-withFees path size use
+-- outside the file is an error, and so is a large fee that is not in the
+-- list of them. The map is undone on every exit.
+withFees :: FilePath -> Int -> Bool -> LargeFees -> ((Word32 -> IO Word64) -> IO a) -> IO a
+withFees path size fits large use
   | size <= 0 = use (outside path size)
   | otherwise = bracket open (`c_unmap_file` fromIntegral size) $ \bytes -> use $ \number ->
-      if 8 * (fromIntegral number + 1) > size
+      if 4 * (fromIntegral number + 1) > size
         then outside path size number
-        else
-          foldM
-            ( \n i ->
-                (\byte -> n `shiftL` 8 .|. fromIntegral (byte :: Word8))
-                  <$> peekByteOff bytes (8 * fromIntegral number + i)
-            )
-            (0 :: Word64)
-            [7, 6 .. 0 :: Int]
+        else do
+          record <- peekByteOff bytes (4 * fromIntegral number)
+          maybe (unlisted number) pure (feeFrom large (fromIntegral number) record)
   where
     open = withCString path $ \cpath -> do
-      bytes <- c_map_file cpath (fromIntegral size)
+      bytes <- c_map_file cpath (fromIntegral size) (if fits then 1 else 0)
       when (bytes == nullPtr) . throwIO $
         FileError path "the file of the fees cannot be mapped, or is not of the size that it was given"
       pure bytes
+    unlisted number =
+      throwIO . FileError path $
+        "the fee of transaction " <> show number <> " is not in the file of the large fees"
 
 outside :: FilePath -> Int -> Word32 -> IO a
 outside path size number =
@@ -223,7 +228,7 @@ outside path size number =
     "the fee of transaction " <> show number <> " is outside the file of the fees, of " <> show size <> " bytes"
 
 foreign import ccall unsafe "haskoin_store_map.h haskoin_store_map_file"
-  c_map_file :: CString -> CSize -> IO (Ptr Word8)
+  c_map_file :: CString -> CSize -> CInt -> IO (Ptr Word8)
 
 foreign import ccall unsafe "haskoin_store_map.h haskoin_store_unmap_file"
   c_unmap_file :: Ptr Word8 -> CSize -> IO ()

@@ -9,6 +9,7 @@ import Data.ByteString qualified as B
 import Data.Bytewise (putBE, putLE, runPut)
 import Data.Function (on)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List (groupBy, sort)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
@@ -20,6 +21,7 @@ import Haskoin.Store.Bootstrap.Rows
 import Haskoin.Store.Bootstrap.Spread (addressRecordSize)
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Settled.Build.ScanFiles (LargeFees)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
 import Sediment.Seeded (Seed, keyed128, seedFromBytes)
 import System.FilePath ((</>))
@@ -32,9 +34,23 @@ import Test.QuickCheck
 firsts :: VS.Vector Word64
 firsts = VS.fromList [0, 1, 4, 20, 21, 40]
 
--- | A fee for each transaction, different for each.
-fees :: ByteString
-fees = runPut (mapM_ (\n -> putLE (n * n * 1000 + 1 :: Word64)) [0 .. 39])
+-- | A fee for each transaction, different for each. Those of 7 and of
+-- each third one after it need more than 4 bytes; that of 4 is the
+-- greatest that does not, and that of 7 the least that does.
+fees :: VS.Vector Word64
+fees = VS.generate 40 $ \case
+  4 -> 2 ^ (32 :: Int) - 2
+  7 -> 2 ^ (32 :: Int) - 1
+  n
+    | n > 7 && n `mod` 3 == 1 -> 2 ^ (32 :: Int) + fromIntegral n
+    | otherwise -> fromIntegral (n * n * 1000 + 1)
+
+-- | The bytes of the file of these fees, and the large ones.
+feeFiles :: (ByteString, LargeFees)
+feeFiles = (runPut (VS.mapM_ (putLE . short) fees), large)
+  where
+    short fee = fromIntegral (min (2 ^ (32 :: Int) - 1) fee) :: Word32
+    large = IntMap.fromList [(n, fee) | (n, fee) <- zip [0 ..] (VS.toList fees), fee >= 2 ^ (32 :: Int) - 1]
 
 seed :: Seed
 seed = fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcdef")
@@ -68,14 +84,15 @@ genRecords = listOf $ do
       (,) height . fromIntegral <$> choose (0, count - 1)
 
 -- | What the code gives for the records of some buckets, with this memory.
-rowsOf :: Int -> ByteString -> [[ByteString]] -> IO [(ByteString, ByteString)]
-rowsOf memory feeBytes buckets =
+-- The file of the fees is said to fit in the page cache when it is above 1.
+rowsOf :: Int -> (ByteString, LargeFees) -> [[ByteString]] -> IO [(ByteString, ByteString)]
+rowsOf memory (feeBytes, large) buckets =
   withSystemTempDirectory "haskoin-store-rows" $ \dir -> do
     let paths = [dir </> "spread-" <> show n | n <- [1 .. length buckets]]
     sequence_ (zipWith (\path -> B.writeFile path . B.concat) paths buckets)
     B.writeFile (dir </> "fees") feeBytes
     out <- newKeyBuckets dir "addresses" 16 3
-    addressRecordsOf 2 memory (keyed128 seed) (dir </> "fees") firsts 3 out paths
+    addressRecordsOf 2 memory (keyed128 seed) (dir </> "fees") (memory > 1) large firsts 3 out paths
     given <- newIORef []
     _ <- drainKeyBuckets out (\key value -> modifyIORef' given ((key, value) :))
     reverse <$> readIORef given
@@ -90,22 +107,25 @@ spec = describe "the records of the addresses" $ do
       let (some, others) = (filter ((< 3) . (`B.index` 1)) records, filter ((>= 3) . (`B.index` 1)) records)
       (=== fmap sort (plainRows (keyed128 seed) fees firsts 3 (B.concat (sort records))))
         . Right
-        <$> rowsOf memory fees [some, others]
+        <$> rowsOf memory feeFiles [some, others]
   it "join the outputs and the spends of one transaction, and leave out the fee of one that only pays" $ do
     let a = compact 2
         records = [record a (2, 0) 10 (Just (2, 3)), record a (2, 3) 5 Nothing, record a (2, 3) 1 (Just (4, 0))]
-    rows <- rowsOf 1 fees [records]
+    rows <- rowsOf 1 feeFiles [records]
     Right rows `shouldBe` fmap sort (plainRows (keyed128 seed) fees firsts 3 (B.concat (sort records)))
     -- the numbers 4, 7 and 21, of the spans of 8 numbers 0 and 2; one balance
     length rows `shouldBe` 3
   it "refuse a place outside its block, an address of no script, a short file of the fees and a cut bucket" $ do
     let good = record (compact 2) (2, 0) 10 Nothing
         refusal why (FileError _ given) = given == why
-    rowsOf 1 fees [[record (compact 2) (1, 3) 10 Nothing]] `shouldThrow` refusal "a place outside its block"
-    rowsOf 1 fees [[record (compact 2) (2, 0) 10 (Just (5, 0))]] `shouldThrow` refusal "a place outside the chain"
-    rowsOf 1 fees [["\9" <> B.drop 1 good]] `shouldThrow` refusal "an address record has a tag that no script has"
-    rowsOf 1 (B.drop 1 fees) [[good]] `shouldThrow` refusal "a transaction has no fee in the file of the fees"
-    rowsOf 1 fees [[B.drop 1 good]] `shouldThrow` (const True :: FileError -> Bool)
+    rowsOf 1 feeFiles [[record (compact 2) (1, 3) 10 Nothing]] `shouldThrow` refusal "a place outside its block"
+    rowsOf 1 feeFiles [[record (compact 2) (2, 0) 10 (Just (5, 0))]] `shouldThrow` refusal "a place outside the chain"
+    rowsOf 1 feeFiles [["\9" <> B.drop 1 good]] `shouldThrow` refusal "an address record has a tag that no script has"
+    rowsOf 1 (B.drop 1 (fst feeFiles), snd feeFiles) [[good]]
+      `shouldThrow` refusal "a transaction has no fee in the file of the fees"
+    rowsOf 1 (fst feeFiles, mempty) [[record (compact 2) (2, 0) 10 (Just (2, 3))]]
+      `shouldThrow` refusal "the fee of transaction 7 is not in the file of the large fees"
+    rowsOf 1 feeFiles [[B.drop 1 good]] `shouldThrow` (const True :: FileError -> Bool)
   it "are planned in buckets of a size, within the files that may be open, and in the memory of a bucket" $ do
     let size = addressBucketBytes
     [ addressBucketsFor 100 0,
@@ -122,12 +142,12 @@ spec = describe "the records of the addresses" $ do
 -- them all and a map for each address.
 plainRows ::
   (ByteString -> ByteString) ->
-  ByteString ->
+  VS.Vector Word64 ->
   VS.Vector Word64 ->
   Int ->
   ByteString ->
   Either String [(ByteString, ByteString)]
-plainRows keyed feeBytes starts bits bytes =
+plainRows keyed feesByNumber starts bits bytes =
   concat <$> mapM one (groupBy ((==) `on` B.take compactAddressSize) records)
   where
     records =
@@ -178,9 +198,7 @@ plainRows keyed feeBytes starts bits bytes =
         else
           let number = starts VS.! height + position
            in if number >= starts VS.! (height + 1) then Left "a place outside its block" else Right number
-    feeOf number
-      | B.length feeBytes < 8 * (fromIntegral number + 1) = Left "a transaction has no fee in the file of the fees"
-      | otherwise = Right (le64 feeBytes (8 * fromIntegral number))
+    feeOf number = maybe (Left "a transaction has no fee") Right (feesByNumber VS.!? fromIntegral number)
 
 -- | Numbers of bytes at a place.
 be32 :: ByteString -> Int -> Word32
@@ -188,6 +206,3 @@ be32 b at = B.foldl' (\n x -> n * 256 + fromIntegral x) 0 (B.take 4 (B.drop at b
 
 be64 :: ByteString -> Int -> Word64
 be64 b at = B.foldl' (\n x -> n * 256 + fromIntegral x) 0 (B.take 8 (B.drop at b))
-
-le64 :: ByteString -> Int -> Word64
-le64 b at = B.foldr' (\x n -> n * 256 + fromIntegral x) 0 (B.take 8 (B.drop at b))
