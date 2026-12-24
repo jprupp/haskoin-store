@@ -1750,6 +1750,10 @@ answered from the fleet's cache.
   `MempoolChanges`, `importBlockSequential`, `newMempoolTx`,
   `deleteUnconfirmedTx`, and the metrics `store.mempool` and
   `store.block_read_mempool`.
+- **The records of a block are made in less than half the time.** The
+  outputs that a block makes and spends are sorted once, by numbers, where
+  each went into several maps with long keys: 301 to 124 ms for a block of
+  3,500 transactions. The records are the same.
 - **A block is imported in stages, several times faster.** A full block took
   a store of mainnet 13 to 18 seconds, with its disk and half its cores idle.
   Now the hashes, addresses and sizes are worked out once on all cores; every

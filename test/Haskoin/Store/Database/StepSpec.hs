@@ -278,6 +278,10 @@ withSteps net blocks action =
               (locate m)
       s <- either (fail . show) return (blockStep input pb b.node)
       unless (s.id == StepId {height = b.node.height, hash = encode b.hash}) $ fail "the step of another block"
+      -- each key once, in order, as the library wants them
+      forM_ s.records $ \(name, rs) ->
+        unless (and (zipWith (<) (map fst rs) (drop 1 (map fst rs)))) . fail $
+          "the records of " <> show name <> " are not in the order of their keys"
       return (apply schema m s, (input, pb, b.node) : done)
 
 -- | What a chain says, in the tables of the folder: the keyed hash of the
