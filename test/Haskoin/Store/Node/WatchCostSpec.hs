@@ -12,11 +12,12 @@
 -- since the last flush, so the whole costs work linear in their count: at
 -- each update the watch walks only the records that are new, and reads
 -- each block once. The test counts that work (reads of files, bytes read,
--- bytes allocated), not time, which a loaded machine stretches. In files
--- of 64 KiB, as with @-fastprune@, it counts the reads. It counts the
--- allocation in files of 16 MiB, where the whole chain is in one: each
--- update lists the folder and allocates for each name in it, which many
--- small files would add to the cost of the last blocks.
+-- bytes allocated), not time, which a loaded machine stretches, in files
+-- of 64 KiB, as with @-fastprune@, and in one file for the whole chain.
+--
+-- __Whatever the files of the folder.__ A main network has some thousands
+-- of files, and an update asks by name for those that it needs. The test
+-- follows the same chain in a folder with ten thousand other files.
 --
 -- __At a check of the store's chain.__ Each block of a chain that the watch
 -- walked at its start is looked for once. A look reads the block, its undo
@@ -31,7 +32,7 @@
 module Haskoin.Store.Node.WatchCostSpec (spec) where
 
 import Control.Concurrent (runInBoundThread)
-import Control.Monad (foldM, forM_, when)
+import Control.Monad (foldM, forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (putBE, runPut)
@@ -80,10 +81,17 @@ spec =
         let atMost a b = 4 * a <= 5 * b
         (one.calls, two.calls) `shouldSatisfy` \(a, b) -> max a b <= readsPerBlock * half
         (two.bytes, one.bytes) `shouldSatisfy` uncurry atMost
-        numbers <- fileNumbers folder.blocks BlockFile
-        when (size > 64 * 1024) $ do
-          length numbers `shouldBe` 1
-          (two.allocated, one.allocated) `shouldSatisfy` uncurry atMost
+        (two.allocated, one.allocated) `shouldSatisfy` uncurry atMost
+    it "does the same work in a folder of ten thousand other files" $ do
+      let followed others = withMadeFolder (16 * 1024 * 1024) $ \writer folder -> do
+            -- undo files of blocks that the node does not have: names only
+            mapM_ (\n -> B.writeFile (folder.blocks.path </> fileName UndoFile n) B.empty) [1 .. others]
+            watch0 <- orFail =<< startWatch folder 0
+            fst <$> runInBoundThread (followAll writer folder watch0 (take 200 (chainFrom genesis.header 1)))
+      few <- followed 0
+      many <- followed 10000
+      (many.allocated, few.allocated) `shouldSatisfy` \(a, b) -> 4 * a <= 5 * b
+      (many.bytes, few.bytes) `shouldSatisfy` \(a, b) -> 4 * a <= 5 * b
     it "looks for each block of a chain with work that does not grow with the chain or with the files" $
       withMadeFolder (16 * 1024 * 1024) $ \writer folder -> do
         let blocks = take count (chainFrom genesis.header 1)

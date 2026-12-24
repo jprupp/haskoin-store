@@ -19,8 +19,9 @@ module Haskoin.Store.Node.WatchSpec (spec) where
 import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
-import Data.Either (isLeft, isRight)
+import Data.Either (isLeft, isRight, lefts)
 import Data.Int (Int64)
+import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -49,6 +50,7 @@ import Haskoin
   )
 import Haskoin.Block.Common (BlockHash (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (ChainWriter, newChainWriter, rewindWriter, writeRecords, writerPlace)
 import Haskoin.Store.Integration.NodeFilesWriter (blockRecordBytes)
@@ -310,6 +312,20 @@ growSpec = describe "a folder that the node writes" $ do
         let wrongLate = [h | (h, Right l) <- zip rest late, Just l.block /= Map.lookup h truth.blocks]
         pure . counterexample (show (wrong, wrongLate, [(h, a) | (h, a) <- zip rest late, isLeft a])) $
           wrong == [] && wrongLate == [] && length gave + length [() | Right _ <- late] == length hashes
+  it "finds the files after a missing number, once a block in them was not found" $
+    withWatched $ \dir folder -> do
+      let moved = [(kind, n) | kind <- [BlockFile, UndoFile], n <- [3, 4]]
+          away kind n = dir </> ("away-" <> fileName kind n)
+      forM_ moved $ \(kind, n) -> renameFile (dir </> fileName kind n) (away kind n)
+      (earlier, later) <- partition (\h -> ((.file) <$> Map.lookup h truth.blocks) < Just 3) <$> mainHashes
+      (watch, early) <- started folder >>= \w -> follow folder w earlier
+      lefts early `shouldBe` []
+      -- no file 3 or 4: a node numbers its files without a gap
+      forM_ moved $ \(kind, n) -> renameFile (away kind n) (dir </> fileName kind (n + 2))
+      (watch1, unseen) <- follow folder watch later
+      length (lefts unseen) `shouldBe` length later
+      (_, late) <- follow folder (deepen watch1) later
+      (length later, lefts late) `shouldSatisfy` \(count, missing) -> count > 0 && null missing
   -- every part of the last record that a cut may end in: the end of the
   -- record before, its frame, its header, its transactions, and all of it
   it "stops before a record cut at any byte of the last block file, with or without the zeros after it" $ do
