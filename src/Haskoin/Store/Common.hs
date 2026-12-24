@@ -38,6 +38,7 @@ module Haskoin.Store.Common
     Pages,
     RefPages (..),
     onePage,
+    allPages,
     orderedPages,
     conduitPages,
     pagesInHand,
@@ -210,6 +211,13 @@ data RefPages
 onePage :: [a] -> Pages a
 onePage xs = Pages xs []
 
+-- | All the items of a list in pages, read in order.
+allPages :: Pages a -> IO [a]
+allPages (Pages xs more) = (xs <>) <$> go more
+  where
+    go [] = return []
+    go (page : pages) = page >>= maybe (return []) (\ys -> (ys <>) <$> go pages)
+
 -- | The actions of the pages of a list that is read from a state, each
 -- page from where the one before it ended, whatever threads run them and
 -- in whatever order they start: the action of a page waits for the one
@@ -339,11 +347,9 @@ data StoreRead (n :: Net) = StoreRead
     getBalance :: Address n -> IO (Maybe (Balance n)),
     -- | unspent output, or 'Nothing' if it does not exist or is spent
     getUnspent :: OutPoint -> IO (Maybe (Unspent n)),
-    -- | whole mempool, newest first
-    getMempool :: IO [(UnixTime, TxHash)],
-    -- | page of the mempool, newest first, from the offset and limit of the
-    -- t'Limits'; its start is ignored
-    getMempoolPage :: Limits -> IO [(UnixTime, TxHash)],
+    -- | the ids of the mempool, newest first, from the offset and limit of
+    -- the t'Limits', a limit of 0 for all; its start is ignored
+    getMempoolPages :: Limits -> IO (Pages TxHash),
     -- | transactions involving any of the addresses, newest first, without
     -- duplicates
     getAddressesTxs :: [Address n] -> Limits -> IO [TxRef],

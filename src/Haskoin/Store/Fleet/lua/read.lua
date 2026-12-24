@@ -67,8 +67,14 @@
 -- that has one: the clean-up, which alone takes an address from it, has
 -- not passed a version that can still be read.
 --
--- 'page': an offset and how many, 0 for all. Transactions of the pool from
--- the newest, an id and a time for each.
+-- 'page': an id that an earlier page of the same state ended with, or ''
+-- for the start, and how many, 1 at least. The ids of the transactions of
+-- the pool after it, from the newest and by id downwards within a second,
+-- at most so many, joined in one string: fewer only at the end. One string,
+-- for Redis takes as long to answer a string for each id as to find them.
+-- An id that a page gave keeps its place among the others for as long as
+-- its state can be read: its time is written once, at its first birth, and
+-- only the clean-up takes it away, once no state that has it can be read.
 --
 -- 'ids': some bytes. The transactions whose id starts with them.
 --
@@ -266,32 +272,31 @@ elseif what == 'records' then
     end
   end
 elseif what == 'page' then
-  local offset, many = tonumber(ARGV[7]), tonumber(ARGV[8])
-  local skipped, found, at, size = 0, 0, 0, 1024
-  while many == 0 or found < many do
-    local rows = redis.call('ZREVRANGE', k.time, at, at + size - 1, 'WITHSCORES')
-    if #rows == 0 then
-      break
+  local after, many = ARGV[7], tonumber(ARGV[8])
+  local at = 0
+  if after ~= '' then
+    local rank = redis.call('ZREVRANK', k.time, after)
+    if not rank then
+      return redis.error_reply('A page of the pool after a transaction that it does not list')
     end
-    local ids = {}
-    for i = 1, #rows, 2 do
-      ids[#ids + 1] = rows[i]
-    end
-    local live = pool.living(k, ids, v)
-    for i = 1, #rows, 2 do
-      if live[rows[i]] and (many == 0 or found < many) then
-        if skipped < offset then
-          skipped = skipped + 1
-        else
-          found = found + 1
-          answer[#answer + 1] = rows[i]
-          answer[#answer + 1] = string.format('%.0f', tonumber(rows[i + 1]))
-        end
+    at = rank + 1
+  end
+  local found, size = {}, math.max(many, 16)
+  while #found < many do
+    local rows = redis.call('ZREVRANGE', k.time, at, at + size - 1)
+    local live = pool.living(k, rows, v)
+    for _, t in ipairs(rows) do
+      if live[t] and #found < many then
+        found[#found + 1] = t
       end
     end
+    if #rows < size then
+      break
+    end
     at = at + size
-    size = math.min(size * 4, 16384)
+    size = math.min(size * 4, 4096)
   end
+  answer[#answer + 1] = table.concat(found)
 elseif what == 'after' then
   local from = '-'
   if ARGV[7] ~= '' then

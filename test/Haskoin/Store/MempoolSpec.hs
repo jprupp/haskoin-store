@@ -655,7 +655,7 @@ reorganisesInView bed = withRamDir $ \dir -> do
     -- of the fleet tip that it answers from
     poolFaults :: DatabaseReader n -> PoolReads n -> IO [String]
     poolFaults db pool = do
-      ids <- map snd <$> pool.page 0 0
+      ids <- pool.page Nothing 1000000
       let held = Set.fromList ids
       bodies <- map fst <$> pool.bodies ids
       fmap concat . forM (zip ids bodies) $ \(t, body) -> case body of

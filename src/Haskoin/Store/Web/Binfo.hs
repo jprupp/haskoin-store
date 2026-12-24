@@ -1210,13 +1210,13 @@ binfoMempoolTxs st p r =
     let numtxid = not r.txidIndex
         n = binfoCount st r.limit
     offset <- checkOffset st r.offset
-    -- a limit of 0 would mean no limit to p.query.getMempoolPage
+    -- a limit of 0 would mean no limit to p.query.getMempoolPages
     txids <-
       if n <= 0
         then return []
         else
-          map snd
-            <$> p.query.getMempoolPage (Limits (fromIntegral n) offset Nothing)
+          allPages
+            =<< p.query.getMempoolPages (Limits (fromIntegral n) offset Nothing)
     txs <- catMaybes <$> C.getTransactions p.query txids
     return (BinfoMempool $ map (toBinfoTxSimple numtxid) txs)
 

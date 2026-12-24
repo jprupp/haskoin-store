@@ -17,6 +17,7 @@ where
 
 import Control.Exception (throwIO)
 import Data.Bytewise.Json qualified as A
+import Data.Functor ((<&>))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Store.Api.Mempool qualified as Api
@@ -33,6 +34,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
+import Warpy.Stream (Stream, streamOf, streamUntil)
 
 -- | Handler for @GET \/mempool@: hashes of mempool transactions, newest
 -- first. A page has the limits of every list of ids: @limit=0@, or one
@@ -40,17 +42,18 @@ import Haskoin.Transaction
 -- at 'maxOffset'. The pool has no @start@ to page from, so paging reaches
 -- the first @maxItemCount + maxOffset@ transactions of it, 250,000
 -- (@maxListItems@ and @maxListOffset@ of "Haskoin.Store.Web.State"); a store whose pool is larger is
--- built with larger constants.
+-- built with larger constants. A long list is sent in pages, as they are
+-- read.
 handleMempool ::
   WebState n ->
   Pinned n ->
   GetMempool ->
-  IO [TxHash]
-handleMempool st p (GetMempool limitM (OffsetParam o)) =
-  withMetrics st (.mempool) $ do
-    offset <- checkOffset st o
-    let l = Limits (validateLimit st.limits False limitM) offset Nothing
-    map snd <$> p.query.getMempoolPage l
+  IO (Stream TxHash)
+handleMempool st p (GetMempool limitM (OffsetParam o)) = do
+  offset <- checkOffset st o
+  p.query.getMempoolPages (Limits (validateLimit st.limits False limitM) offset Nothing) <&> \case
+    Pages hs [] -> streamOf hs
+    Pages hs more -> streamUntil (return (Just hs) : more)
 
 -- | The ids of the double-spend proofs of the pool.
 dsProofs :: WebState n -> Pinned n -> Api.DsProofs -> IO [Text]

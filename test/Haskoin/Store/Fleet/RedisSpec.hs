@@ -356,7 +356,7 @@ spec = do
           Just _ -> return ()
           Nothing -> expectationFailure "A write of the keeper was refused"
         pin <- newPin "tip"
-        void (poolRead conn keys 4 pin "page" ["0", "1"])
+        void (poolRead conn keys 4 pin "page" ["", "1"])
         let folds = do
               s <- poolFolds conn keys 4 pin 0 "a" "s" L.summarise ["addr"]
               t <- poolFolds conn keys 4 pin 0 "a" "t" (L.tokenTotals (Just . (.category))) ["addr"]
@@ -789,12 +789,15 @@ spec = do
       -- the first two
       forM_ [0 .. 8] $ \t ->
         keeperPut conn keys 4 (txOf t [out m 0 | t == 4, m <- [0, 1]]) `shouldReturn` True
-      readPool conn keys 4 Nothing "page" ["0", "0"] `shouldReturn` Nothing
+      readPool conn keys 4 Nothing "page" ["", "100"] `shouldReturn` Nothing
       -- the list of the pool: newest first, and by id downwards in a second
-      Just listed <- readPool conn keys 4 tip "page" ["0", "0"]
-      pairs listed `shouldBe` [(block t, time) | (time, t) <- sortOn Down [(timeOf t, t) | t <- [0 .. 8]]]
-      Just some <- readPool conn keys 4 tip "page" ["2", "3"]
-      pairs some `shouldBe` take 3 (drop 2 (pairs listed))
+      let listed = [block t | (_, t) <- sortOn Down [(timeOf t, t) | t <- [0 .. 8]]]
+      readPool conn keys 4 tip "page" ["", "100"] `shouldReturn` Just [B.concat listed]
+      -- from each place, in pages of every length, and past the last
+      forM_ (zip ("" : listed) [0 ..]) $ \(from, i) ->
+        forM_ [1 .. 10] $ \n ->
+          readPool conn keys 4 tip "page" [from, C.pack (show n)]
+            `shouldReturn` Just [B.concat (take n (drop i listed))]
       -- an address: its sums, and its transactions from the top and from
       -- one of them
       let expected = P.addresses [(block t, timeOf t, entriesOf t [out m 0 | t == 4, m <- [0, 1]]) | t <- [0 .. 8]]
@@ -883,6 +886,25 @@ spec = do
       keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
       withdrawn <- newPin (block 1) >>= sumsAt
       summary withdrawn `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
+    -- a long list is read in pages while the keeper writes: the next page
+    -- goes on from the last id of the one before even if that one has left
+    -- the pool since, and shows nothing that came since
+    it "goes on with the list of the pool at the version of its first page" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      forM_ [0 .. 8] $ \t -> keeperPut conn keys 4 (txOf t []) `shouldReturn` True
+      let listed = map block . map snd . sortOn Down . map (\t -> (timeOf t, t))
+          early = listed [0 .. 8]
+          left = early !! 2
+      pin <- newPin (block 1)
+      poolRead conn keys 4 pin "page" ["", "3"] `shouldReturn` [B.concat (take 3 early)]
+      keeperPut conn keys 4 (txOf 9 []) `shouldReturn` True
+      keeperWithdraw conn keys 4 [left] `shouldReturn` Just [left]
+      poolRead conn keys 4 pin "page" [left, "100"] `shouldReturn` [B.concat (drop 3 early)]
+      -- a request of now sees both changes, past the one that died
+      readPool conn keys 4 (Just (block 1)) "page" ["", "100"]
+        `shouldReturn` Just [B.concat (filter (/= left) (listed [0 .. 9]))]
     -- what the mirror of the keeper reads of its pool at a reading
     -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
     -- of the version that the first took, and no record
@@ -1103,7 +1125,7 @@ keptFolds conn keys steps = do
             both pin "c" "c" L.categoryTotals cs,
             both pin "c" "h" (L.tokenTotals (.address)) cs
           ]
-      start pin = void (poolRead conn keys 4 pin "page" ["0", "1"])
+      start pin = void (poolRead conn keys 4 pin "page" ["", "1"])
       go _ _ [] = return []
       go made old (step : rest) = do
         made' <- case step of
@@ -1216,8 +1238,6 @@ poolBody :: Redis.Connection -> FleetKeys -> ByteString -> IO (Maybe ByteString)
 poolBody conn keys t = fmap (.body) . lookup t <$> poolLiving conn keys
 
 -- | The items of a list two by two, each second one a number.
-pairs :: [ByteString] -> [(ByteString, Word64)]
-pairs rows = [(x, read (C.unpack n)) | [x, n] <- chunks 2 rows]
 
 -- | The items of a list so many at a time.
 chunks :: Int -> [a] -> [[a]]

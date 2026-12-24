@@ -1542,7 +1542,7 @@ webRoutes config feeds healthKept st n =
     longList (Api.getTokenUnspent lims) handleTokenUnspent,
     longList (Api.getTokenTxs lims) handleTokenTxs,
     light healthEndpoint (handleHealth config feeds healthKept),
-    longList Api.getMempool handleMempool,
+    streamed Long (.mempool) Api.getMempool handleMempool,
     longList Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,
     longList Api.getBlocks handleBlocks,

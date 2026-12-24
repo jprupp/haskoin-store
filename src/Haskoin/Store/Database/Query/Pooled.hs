@@ -35,6 +35,8 @@ module Haskoin.Store.Database.Query.Pooled
     pooledRead,
     emptyPool,
     chainRead,
+    mempoolPages,
+    mempoolPage,
     From (..),
     applySummary,
     holdersPage,
@@ -126,6 +128,7 @@ import Haskoin.Store.Common
     Limits (..),
     Origin (..),
     Pages,
+    PagesOf (..),
     RefPages (..),
     Start (..),
     StoreRead (..),
@@ -138,6 +141,7 @@ import Haskoin.Store.Common
     mergeDescBounded,
     mergeDescGroups,
     onePage,
+    orderedPages,
     pagesInHand,
     scanXPubBals,
     txRefKey,
@@ -214,8 +218,9 @@ data PoolReads (n :: Net) = PoolReads
     -- | the input of the pool that spends each output, if one does
     spenders :: [OutPoint] -> IO [Maybe Spender],
     -- | the list of the pool, newest first and by hash downwards within a
-    -- second, from an offset, at most so many, or all of it for 0
-    page :: Word32 -> Word32 -> IO [(UnixTime, TxHash)],
+    -- second, from after a transaction that an earlier page ended with, or
+    -- from the newest; at most so many, and fewer only at its end
+    page :: Maybe TxHash -> Int -> IO [TxHash],
     -- | the transactions of the pool whose hash starts with six bytes, as
     -- 'decodeTxKey' gives them
     startingWith :: (Word32, Word16) -> IO [TxHash],
@@ -262,8 +267,7 @@ pooledRead r pool =
       getSpender = getSpender r pool,
       getBalance = getBalance r pool,
       getUnspent = getUnspent r pool,
-      getMempool = pool.page 0 0,
-      getMempoolPage = \l -> pool.page l.offset l.limit,
+      getMempoolPages = mempoolPages pool,
       getAddressesTxs = getAddressesTxs r pool,
       getAddressesUnspents = getAddressesUnspents r pool,
       initialGap = r.initGap,
@@ -300,6 +304,41 @@ pooledRead r pool =
 keyedRead :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> StoreRead n
 keyedRead = pooledRead
 {-# NOINLINE keyedRead #-}
+
+-- | The list of the pool from an offset, at most so many or all of it for a
+-- limit of 0, in pages of 'mempoolPage' ids. Each page is a call of its own,
+-- from where the one before it ended, for a call holds Redis, and every
+-- other request to it, for as long as it runs. What the offset passes over
+-- is read the same way.
+mempoolPages :: PoolReads n -> Limits -> IO (Pages TxHash)
+mempoolPages pool l = skip (fromIntegral l.offset) Nothing
+  where
+    skip :: Int -> Maybe TxHash -> IO (Pages TxHash)
+    skip 0 from =
+      step (from, if l.limit == 0 then maxBound else fromIntegral l.limit) >>= \case
+        Nothing -> return (onePage [])
+        Just (first, next) -> do
+          hs <- first
+          maybe (return (onePage hs)) (\s -> Pages hs <$> orderedPages s step) next
+    skip left from = do
+      let n = min mempoolPage left
+      hs <- pool.page from n
+      if length hs < n
+        then return (onePage [])
+        else skip (left - n) (Just (last hs))
+    step :: (Maybe TxHash, Int) -> IO (Maybe (IO [TxHash], Maybe (Maybe TxHash, Int)))
+    step (from, left) = do
+      let n = min mempoolPage left
+      hs <- pool.page from n
+      return $ case hs of
+        [] -> Nothing
+        _ -> Just (return hs, if length hs < n || left == n then Nothing else Just (Just (last hs), left - n))
+
+-- | How many ids of the pool one call reads: some four milliseconds of
+-- Redis, measured with 88,000 in the pool. Pieces four times as long or a
+-- quarter as long read the whole list no faster.
+mempoolPage :: Int
+mempoolPage = 4096
 
 -- | A pool that has nothing. The queries of this module with it answer
 -- from the chain alone.
@@ -355,8 +394,7 @@ chainRead r =
       getSpender = \p -> one (\q -> q.getSpender p),
       getBalance = \a -> one (\q -> q.getBalance a),
       getUnspent = \p -> one (\q -> q.getUnspent p),
-      getMempool = return [],
-      getMempoolPage = \_ -> return [],
+      getMempoolPages = \_ -> return (onePage []),
       getAddressesTxs = \as l -> one (\q -> q.getAddressesTxs as l),
       getAddressesUnspents = \as l -> one (\q -> q.getAddressesUnspents as l),
       initialGap = r.initGap,
