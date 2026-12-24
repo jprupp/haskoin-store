@@ -464,11 +464,11 @@ block takes back what the node left.
 recorded in those files. So `left-for-good` must never be on disk without the new places of the blocks that moved
 before it rose. The follower mends the blocks first and raises `left-for-good` after, on the thread that imports.
 Each step carries both tags as they are when it is made, and a fold writes the tags of its newest step in one
-manifest. A crash loses the steps that were not folded, and with them the tags that only they carried. If the new
+manifest. The steps that were not folded come back at the next start from files of their own, each with the tags it
+was made with ([architecture.md](architecture.md#the-database-a-folder-of-flat-files)). What was mended after the
+last block is lost, and a power loss may lose the newest steps, with the tags that only they carried. If the new
 place of a block was among those, `checked` was not written yet ("What a restart remembers", above): the next start
-walks the files from the older `left-for-good`, which hold the blocks that moved, and mends them again. An orderly
-stop loses neither tag: the store keeps the steps in the file `layer`, with both
-([architecture.md](architecture.md#the-database-a-folder-of-flat-files)).
+walks the files from the older `left-for-good`, which hold the blocks that moved, and mends them again.
 
 The tag has room for 8,192 blocks, about 1 MB. A node that crashes moves the few blocks that it had not flushed. If
 more blocks moved than there is room for, the rest are kept in memory only, and `left-for-good` stays as it is until

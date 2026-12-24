@@ -83,12 +83,12 @@ import Haskoin.Store.Database.Folder
     FolderOptions (..),
     Held (..),
     ownTag,
+    putLayerBack,
     settledStep,
     storeOptions,
     withFolder,
     withHeld,
   )
-import Haskoin.Store.Database.Layer (keepingLayer)
 import Haskoin.Store.Database.Logic qualified as L
 import Haskoin.Store.Database.PlainChain
 import Haskoin.Store.Database.Reader qualified as NR
@@ -388,7 +388,7 @@ withStarts opts net files starts =
     let dir = tmp </> "folder"
      in starts $ \action ->
           withFolder dir (net.name == bchRegTest.name) opts $ \folder ->
-            keepingLayer quiet dir folder $ do
+            putLayerBack quiet folder >> do
               r <- NR.readerOf net 20 3 Nothing folder
               -- threads that read lists, whatever the cores of the computer
               four <- newFan 4

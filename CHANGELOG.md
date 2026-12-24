@@ -110,9 +110,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   answer.
 - **Less memory, and a shorter start.** The heap grows in smaller steps
   (`-A8m`, not `-A64m`) and gives memory back sooner (`-Fd1`). What the
-  start read is collected once, before the first request. Two small files,
-  `checked` and `layer`, save a restart the work of checking the node's
-  files and reading the newest blocks again.
+  start read is collected once, before the first request. The file
+  `checked` saves a restart the work of checking the node's files, and the
+  folder `newest`, with a file for each of the newest blocks, that of
+  importing them again, also after a crash.
 - **A new block no longer lists the node's `blocks` folder**, which has
   thousands of files on a main network: the store asks for the files that it
   needs by name.

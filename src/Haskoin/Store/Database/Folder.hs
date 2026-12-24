@@ -20,7 +20,9 @@
 -- = Changes
 --
 -- 'pushStep' puts the step of one block on top of the recent layer, and
--- 'rollbackTo' drops the steps above a block. Neither writes a file. The
+-- 'rollbackTo' drops the steps above a block. Neither writes a table: a
+-- push writes one file with its step, which only a start reads
+-- ("Haskoin.Store.Database.Layer", 'putLayerBack'). The
 -- fold, which moves the oldest steps to the files, runs in a thread of its
 -- own ('withFolder') after each push that may make one due.
 --
@@ -78,6 +80,7 @@ module Haskoin.Store.Database.Folder
     withHeld,
 
     -- * Changes
+    putLayerBack,
     pushStep,
     rollbackTo,
     settledStep,
@@ -115,25 +118,28 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (Exception (..), mask_, throwIO)
-import Control.Monad (forM_, forever, void, when)
+import Control.Monad (forM_, forever, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B8
 import Data.Functor ((<&>))
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
 import Haskoin (BlockHash, Network)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Database.Blocks (Blocks)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain, ChainView (..), LeftBlock (..), chainWith, readBlocks)
+import Haskoin.Store.Database.Layer (makeStepFolder, readStep, removeSteps, writeStep)
 import Haskoin.Store.Database.Mended (Mended)
 import Haskoin.Store.Database.Mended qualified as Mended
 import Haskoin.Store.Database.Metrics (DataMetrics)
 import Haskoin.Store.Database.Schema (Name, mendedTag, storeVersion, tables, tokensName, versionTag)
 import Haskoin.Store.Database.Types (BlockFileVal)
-import Haskoin.Store.Exception (bracket, onException)
+import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
+import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Sediment (Options (..), Step (..), StepId (..))
 import Sediment qualified as S
 import Sediment.Handle (Opened (..), Published (..), Sediment (..), View (..))
@@ -165,6 +171,8 @@ keepSteps = 100
 -- | An open folder of the store.
 data Folder = Folder
   { sediment :: !Sediment,
+    -- | the directory of the folder
+    dir :: !FilePath,
     -- | whether the folder has the table of the tokens (Bitcoin Cash)
     cashTokens :: !Bool,
     -- | the steps that the layer keeps
@@ -236,6 +244,7 @@ withFolder dir cashTokens opts action =
       bracket (S.current sediment) S.release $ \v ->
         let tagOf k = lookup k v.opened.manifest.tags
          in return (v.opened.manifest.seed, tagOf versionTag, tagOf mendedTag)
+    makeStepFolder dir
     let ours = B8.pack (show storeVersion)
     forM_ version $ \v -> when (v /= ours) (throwIO (OtherStoreVersion dir v))
     latest <- newMVar Blocks.noBlocks
@@ -247,6 +256,7 @@ withFolder dir cashTokens opts action =
     let folder =
           Folder
             { sediment,
+              dir,
               cashTokens,
               keep = opts.keep,
               keyed = keyed128 seed,
@@ -269,14 +279,16 @@ mendedIn =
   either (throwIO . BrokenMended) return
     . maybe (Right (Mended.noneMended Mended.maxMended)) (Mended.readMended Mended.maxMended)
 
--- | Fold and join what is due after each push, until nothing is.
+-- | Fold and join what is due after each push, until nothing is, and remove
+-- the files of the steps that the tables then hold.
 maintainer :: Folder -> IO ()
 maintainer folder = forever $ do
   atomically (takeTMVar folder.due)
   let go =
         S.maintain folder.sediment >>= \case
           Left e -> throwIO (FoldFailed e)
-          Right S.Idle -> return ()
+          Right S.Idle ->
+            settledStep folder >>= mapM_ (\step -> removeSteps folder.dir (<= step.height))
           Right _ -> go
   go
 
@@ -388,18 +400,58 @@ withHeld folder net spanBits metrics = bracket (takeHeld folder net spanBits met
 -- Changes
 -------------------------------------------------------------------------------
 
+-- | Put the steps of the files of the layer on the folder, which has none in
+-- memory ("Haskoin.Store.Database.Layer"), and give their count: those that
+-- build on the newest block of the tables, one on the other. Nothing else
+-- may push a step before. The tags that the process set and the mended
+-- places are those of the newest step put back. A file that cannot be read
+-- costs an import of the blocks from there, and is logged.
+putLayerBack :: Logger -> Folder -> IO Int
+putLayerBack logger folder = do
+  count <- go 0 `finally` atomically (void (tryPutTMVar folder.due ()))
+  unless (count == 0) . logAt LevelInfo logger $
+    "Put back the newest " <> T.pack (show count) <> " blocks, which the tables do not hold yet"
+  return count
+  where
+    go :: Int -> IO Int
+    go count = do
+      newest <- atomically (newestStep folder)
+      tryAny (readStep folder.dir (layerName folder) (maybe 0 ((+ 1) . (.height)) newest)) >>= \case
+        Left e -> do
+          logAt LevelWarn logger $
+            "Could not read a block of the newest, so it is imported again, with those after it: "
+              <> T.pack (show e)
+          return count
+        Right (Just (parent, step)) | parent == newest -> putBack step >> go (count + 1)
+        Right _ -> return count
+    putBack step = mask_ $ do
+      mended <- mendedIn (lookup mendedTag step.tags)
+      S.push folder.sediment step >>= either (throwIO . userError . show) S.release
+      atomically $ do
+        modifyTVar' folder.ownTags (Map.union (Map.delete mendedTag (Map.fromList step.tags)))
+        writeTVar folder.mended mended
+
+-- | A name that only this folder makes, of its seed.
+layerName :: Folder -> ByteString
+layerName folder = folder.keyed "the layer of the database"
+
 -- | Put the step of a block on top of the layer, with the tags that this
 -- process set ('setTag'), but those that the step sets itself, and the
 -- mended places ('mendPlaces'). The places kept beside the records are
 -- dropped for the block, which has its own in this step. The blocks taken
 -- back @keep@ heights below it or more are forgotten. A fold may be due
 -- after it. While the layer is full, it waits first, until a fold took
--- steps from it (@mostSteps@).
+-- steps from it (@mostSteps@). The step is then in a file too, for the next
+-- start.
 pushStep :: Folder -> Step -> IO (Either S.PushFailure ())
 pushStep folder step = mask_ $ do
   atomically (awaitRoom folder)
-  (own, mended) <-
-    atomically $ (,) <$> readTVar folder.ownTags <*> (forgetPushed <$> readTVar folder.mended)
+  (own, mended, parent) <-
+    atomically $
+      (,,)
+        <$> readTVar folder.ownTags
+        <*> (forgetPushed <$> readTVar folder.mended)
+        <*> newestStep folder
   let Step {id = sid, appended, grown, fills, bounds, entries, records} = step
       tags = Map.toList (Map.insert mendedTag (Mended.mendedText mended) (Map.union (Map.fromList step.tags) own))
       tagged = Step {id = sid, appended, grown, fills, bounds, entries, records, tags}
@@ -413,7 +465,7 @@ pushStep folder step = mask_ $ do
         modifyTVar' folder.left (filter fresh)
         modifyTVar' folder.moved (\m -> foldl' (flip Map.delete) m (pushed <> map (.hash) forgotten))
         void (tryPutTMVar folder.due ())
-      return (Right ())
+      Right <$> writeStep folder.dir (layerName folder) parent tagged
   where
     -- an id that is no block hash is of a made-up step, with no places
     pushed = either (const []) (: []) (decodeSmall step.id.hash) :: [BlockHash]
@@ -425,7 +477,8 @@ pushStep folder step = mask_ $ do
 -- which are given newest first, as they come in the views from now on.
 -- They are there before the steps go, so that no view lacks them both.
 -- Their mended places are kept for reads, and leave the steps to come.
--- Memory only: @TooDeep@ when the block is below the files' step.
+-- No table is written, and the files of the steps go. It is @TooDeep@ when
+-- the block is below the step of the tables.
 rollbackTo :: Folder -> StepId -> [LeftBlock] -> IO (Either S.RollbackFailure ())
 rollbackTo folder target dropped = mask_ $ do
   before <- readTVarIO folder.left
@@ -437,6 +490,7 @@ rollbackTo folder target dropped = mask_ $ do
       return (Left e)
     Right v -> do
       S.release v
+      removeSteps folder.dir (> target.height)
       atomically $ do
         mended <- readTVar folder.mended
         let places = Map.fromList [(h, p) | h <- gone, Just p <- [Mended.mendedPlace h mended]]
@@ -451,9 +505,9 @@ rollbackTo folder target dropped = mask_ $ do
 -- | Set a tag of the folder that no block makes: the first block file left
 -- for good, the mode of the places. Every step that 'pushStep' puts from
 -- now on carries its newest value, so the tag stays when a reorganisation
--- drops the step that carried it first. It is lost in a crash before a
--- fold wrote such a step, as the step itself is; the caller sets it again
--- then.
+-- drops the step that carried it first. It is lost if the store ends
+-- before the next step, or with the newest steps in a power loss; the
+-- caller sets it again then.
 setTag :: Folder -> ByteString -> ByteString -> IO ()
 setTag folder k v = atomically (modifyTVar' folder.ownTags (Map.insert k v))
 
