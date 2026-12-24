@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **A start after the node started again checks its blocks on several
+  cores.** The store then reads the two thousand newest blocks or so in the
+  node's files, before it follows the node. Up to eight cores now read
+  them; it was one, which took 100 seconds on Bitcoin's main network.
 - **JSON is read and written by `Data.Bytewise.Json`** of bytewise in place
   of aeson.
 - **The OpenAPI file has one address, `/openapi.json`.** `/swagger.yaml`

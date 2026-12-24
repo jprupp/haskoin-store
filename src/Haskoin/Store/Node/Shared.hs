@@ -69,6 +69,9 @@ module Haskoin.Store.Node.Shared
     Recorded (..),
     compareRecorded,
     checkRecorded,
+    ReadAhead,
+    readRecorded,
+    checkRecordedAhead,
     describePlaces,
   )
 where
@@ -103,6 +106,7 @@ import Haskoin.Store.Node.Watch
     Located (..),
     NodeRun,
     NotYet (..),
+    ReadAhead,
     RecordedPlaces (..),
     Spends,
     StampChange (..),
@@ -115,7 +119,8 @@ import Haskoin.Store.Node.Watch
     describeNotYet,
     describeWatchFailure,
     durable,
-    locate,
+    locateAhead,
+    readAhead,
     readIndexStamp,
     sameUndo,
     startWatchKnowing,
@@ -273,7 +278,7 @@ unmarkChecked self = atomicModifyIORef' self.checked $ \(n, _) -> ((n, False), (
 -- block's is where the block is, and the undo record's is looked for by
 -- its checksum ('Haskoin.Store.Node.Watch.locate').
 placeOf :: (KnownChain n) => Shared n -> Int -> Maybe BlockFileVal -> BlockHash -> IO (Either NotYet Located)
-placeOf self since recorded hash = fmap fst <$> placeRead self since recorded hash
+placeOf self since recorded hash = fmap fst <$> placeRead self Nothing since recorded hash
 
 -- | 'placeOf', with the block that the look read there, decoded and
 -- checked ('Haskoin.Store.Node.Watch.locate'): for 'fetchBlock', which
@@ -281,25 +286,29 @@ placeOf self since recorded hash = fmap fst <$> placeRead self since recorded ha
 placeRead ::
   (KnownChain n) =>
   Shared n ->
+  Maybe (ReadAhead n) ->
   Int ->
   Maybe BlockFileVal ->
   BlockHash ->
   IO (Either NotYet (Located, Block n))
-placeRead self since recorded hash =
-  look >>= \case
+placeRead self early since recorded hash =
+  look early >>= \case
     Right found -> pure (Right found)
     Left _ ->
-      refresh self >> look >>= \case
+      refresh self >> look Nothing >>= \case
         Right found -> pure (Right found)
-        Left _ -> refreshWith deepen self >> look
+        Left _ -> refreshWith deepen self >> look Nothing
   where
-    look = modifyMVar self.watch $ \w -> do
+    look read' = modifyMVar self.watch $ \w -> do
       starts <- startsSeen self
       let asked = if starts == since then HeldByNode else MaybeForgotten
-      locate self.folder self.spends w asked places hash >>= \case
+      locateAhead read' self.folder self.spends w asked places hash >>= \case
         Left failure -> throwIO (SharedFailed failure)
         Right (w', found) -> pure (w', found)
-    places = (\val -> RecordedPlaces {block = val.block, undo = val.undo}) <$> recorded
+    places = recordedPlaces <$> recorded
+
+recordedPlaces :: BlockFileVal -> RecordedPlaces
+recordedPlaces val = RecordedPlaces {block = val.block, undo = val.undo}
 
 -- | What 'fetchBlock' found.
 data Fetched (n :: Net)
@@ -332,9 +341,10 @@ fetchBlock self since recorded hash =
       -- by the one recorded ('Haskoin.Store.Node.Watch.locate'). The look
       -- read the block whole, with the checks of 'checkBytes': it is not
       -- read again
-      placeRead self since ((\val -> BlockFileVal {block = val.block, undo = Nothing}) <$> recorded) hash <&> \case
-        Left notYet -> NotInFiles notYet
-        Right (located, block) -> Fetched block located
+      let blockOnly val = BlockFileVal {block = val.block, undo = Nothing}
+       in placeRead self Nothing since (blockOnly <$> recorded) hash <&> \case
+            Left notYet -> NotInFiles notYet
+            Right (located, block) -> Fetched block located
   where
     -- the places recorded, if the node vouches for them and they hold the
     -- block: a block that the store took back and takes again, which the
@@ -458,7 +468,26 @@ describePlace p = printf "byte %d of file %d (%d bytes)" p.offset p.file p.size
 -- that the node is about to write over, as for a block. A twin is not
 -- 'Moved': that would warn at every start after such a reorganisation.
 checkRecorded :: (KnownChain n) => Shared n -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
-checkRecorded self since hash recorded = case recorded of
+checkRecorded self = checkRecordedAhead self Nothing
+
+-- | Read a block at the places recorded for it, before the check of them
+-- ('checkRecordedAhead'): the part of the check that needs nothing of the
+-- watch, so several can run at once ('readAhead').
+readRecorded :: (KnownChain n) => Shared n -> BlockHash -> BlockFileVal -> IO (Maybe (ReadAhead n))
+readRecorded self hash = readAhead self.folder hash . recordedPlaces
+
+-- | 'checkRecorded', with what 'readRecorded' gave for the same places, if
+-- anything. Only the first look takes it: one after an update of the watch
+-- reads the files again.
+checkRecordedAhead ::
+  (KnownChain n) =>
+  Shared n ->
+  Maybe (ReadAhead n) ->
+  Int ->
+  BlockHash ->
+  Maybe BlockFileVal ->
+  IO Recorded
+checkRecordedAhead self early since hash recorded = case recorded of
   Nothing -> look
   Just val -> do
     w <- readMVar self.watch
@@ -473,7 +502,7 @@ checkRecorded self since hash recorded = case recorded of
             | otherwise -> look
   where
     look =
-      compareRecorded recorded <$> placeOf self since recorded hash >>= \case
+      compareRecorded recorded . fmap fst <$> placeRead self early since recorded hash >>= \case
         Moved val located
           | val.block == located.block,
             Just u <- val.undo,

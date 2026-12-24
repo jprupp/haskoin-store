@@ -138,6 +138,7 @@ module Haskoin.Store.Follower
   )
 where
 
+import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM
   ( STM,
@@ -184,6 +185,7 @@ import Haskoin.Store.BlockStore.Import
     takeBackNotify,
   )
 import Haskoin.Store.ChainView (ChainHeader (..))
+import Haskoin.Store.Cores (ahead)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex
   ( MainPlaces (..),
@@ -221,7 +223,7 @@ import Haskoin.Store.Node.Shared
     Shared (..),
     SharedFailed (..),
     checkBytes,
-    checkRecorded,
+    checkRecordedAhead,
     checkedRun,
     describeFetched,
     describePlaces,
@@ -230,6 +232,7 @@ import Haskoin.Store.Node.Shared
     isChecked,
     leftForGoodNow,
     markChecked,
+    readRecorded,
     refresh,
     startsSeen,
     unmarkChecked,
@@ -765,7 +768,10 @@ remember self = do
 -- @\/health@ says that the store is checking while it runs
 -- ('followerChecking'); 'prepareFiles' clears it. The first check since
 -- the store or its node started reads each block whole: it logs how far
--- it has gone every 500 blocks, and @\/health@ says so.
+-- it has gone every 500 blocks, and @\/health@ says so. Other cores read
+-- the blocks at their recorded places before their turn ('readRecorded'),
+-- which is nearly all of the work; the looks go in the order of the chain,
+-- one at a time, since each moves the cursors of the watch.
 checkChain :: forall n. (KnownNetwork n) => Follower n -> Shared n -> IO ()
 checkChain self shared = do
   forgetChecked self.config.folder
@@ -785,8 +791,14 @@ checkChain self shared = do
         "blocks of the store's chain from height",
         show from
       ]
-  forM_ (zip3 [1 :: Int ..] [from .. top] (map Just held <> repeat Nothing)) $ \(n, height, nodes) -> do
-    look since chain height nodes
+  workers <- min mostReaders <$> getNumCapabilities
+  let blocks = zip3 [1 :: Int ..] [from .. top] (map Just held <> repeat Nothing)
+      -- a later check costs two short reads for a block: nothing to share
+      inTurn use
+        | first = ahead workers (2 * workers) (early chain) use blocks
+        | otherwise = forM_ blocks (`use` Nothing)
+  inTurn $ \(n, height, nodes) read' -> do
+    look since chain height nodes read'
     when (first && n `mod` progressEvery == 0 && n < total) $ do
       atomically (writeTVar self.checking (Just (n, total)))
       say self LevelInfo . T.pack . unwords $
@@ -805,12 +817,18 @@ checkChain self shared = do
   where
     db = self.importer.config.db
     progressEvery = 500
-    look since chain height nodes =
+    -- twice as many decoded blocks are in memory at once
+    mostReaders = 8
+    -- a block that the node does not have is not read
+    early chain (_, height, nodes) = case chain.placesAt height of
+      Just (h, recorded) | nodes == Just h -> readRecorded shared h recorded
+      _ -> return Nothing
+    look since chain height nodes read' =
       case chain.placesAt height of
         Nothing -> throwIO (FilesBroken chain.newest chain.height (lacks height))
         Just (h, _) | nodes /= Just h -> modifyIORef' self.skipped ((height, h) :)
         Just (h, recorded) ->
-          checkRecorded shared since h (Just recorded) >>= \case
+          checkRecordedAhead shared read' since h (Just recorded) >>= \case
             Holds -> noteChecked db h recorded
             Unrecorded located -> mend h height located $ \placed ->
               say self LevelInfo . T.pack . unwords $
