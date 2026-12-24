@@ -130,6 +130,8 @@ For as long as the store lives, on a connection of its own, the listener sends i
 It notes the time *s* at which it sent them. Then, for each entry of the reply, in order:
 
 - If `e` is not the view's word, or `n` is not one more than the last `n`, there is a gap. Go back to Start.
+  One word is taken in place of the view's: the first, when the view has none and is at version 0. The counter had
+  not counted yet and the pool was empty, so nothing is lost, and the view takes the word.
 - `w`: add `a`, `t` and `s` to the sets. If it publishes, take its version.
 - `p`: take its version.
 - `m`: if `x`, empty the sets. Then take its version and its tip.
@@ -266,7 +268,7 @@ are answered from Redis.
 A new keeper writes under the same keys, and appends to `pool:news` under its own tenure. It reads `pool:news-n` and
 goes on from it. A change of keeper wipes nothing.
 
-- An emptying of the pool (the first tip, a keeper that does not know the old tip, or a way too long to walk) is an
+- An emptying of the pool (a keeper that does not know the old tip, or a way too long to walk) is an
   `m` entry with `x`.
 - A new counter of versions after a Redis that lost its data comes with a new word. The view checks the word of
   every entry, so a pin is never made of a word and a version that do not belong together.

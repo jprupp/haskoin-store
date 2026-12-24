@@ -47,6 +47,16 @@ spec = do
       isNothing (applyNews start "2-0" (News 2 "w" (Published 5))) `shouldBe` True
     it "does not take an entry of another word" $
       isNothing (applyNews start "1-0" (News 1 "x" (Published 5))) `shouldBe` True
+    it "takes the first word of a counter that never counted, and keeps it" $ do
+      let new = noView {tip = "t", synced = True}
+          moved = applyNews new "1-0" (News 1 "" (Moved 0 "u" False))
+          written = moved >>= \v -> applyNews v "2-0" (News 2 "w" (Wrote (batch 1 ["a1"] ["t1"] ["s1"])))
+      fmap (\v -> (v.word, v.version, v.tip, v.number)) written `shouldBe` Just ("w", 1, "u", 2)
+      fmap (\v -> (mayHoldAddress v "a1", mayHoldTx v "t1", maySpendFrom v "s1")) written
+        `shouldBe` Just (True, True, True)
+      isNothing (written >>= \v -> applyNews v "3-0" (News 3 "x" (Published 2))) `shouldBe` True
+    it "does not take a first word after a gap" $
+      isNothing (applyNews noView "2-0" (News 2 "w" (Published 1))) `shouldBe` True
     it "takes the next entry of its word" $
       isJust (applyNews start "1-0" (News 1 "w" (Published 5))) `shouldBe` True
     it "keeps its version after a batch that does not publish" $
