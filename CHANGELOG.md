@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **The first build of the database is faster.** The history of the addresses
+  was most of it: each spend read its spender and its fee at a random place of
+  the drive. Both now travel with the outputs, and every step reads its files
+  from start to end. The first 389,396 blocks of Bitcoin took 12 minutes in
+  place of 21, on two processors
+  ([docs/bootstrap.md](docs/bootstrap.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
   in memory: `/transactions` and `/transactions/raw`, `/blocks`,
   `/block/latest`, `/block/heights`, `/block/height/:height`,

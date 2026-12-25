@@ -14,7 +14,9 @@
 -- What the scan learns of a block, its t'BlockFacts', waits in a file of
 -- each chunk of the scan, since the ids of every transaction of the chain
 -- do not fit in memory. A record of an array has the place of its number,
--- so the facts are written in the order in which they are read.
+-- so the chunks are written by several threads, in no order. The records
+-- of the index are written in the order of the chunks, so that the same
+-- chain always gives the same file.
 module Haskoin.Store.Bootstrap.Blocks
   ( BlockFacts (..),
     putFacts,
@@ -26,9 +28,11 @@ module Haskoin.Store.Bootstrap.Blocks
 where
 
 import Control.Exception (throwIO)
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Unsafe (unsafeUseAsCString, unsafeUseAsCStringLen)
 import Data.Bytewise (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet)
 import Data.Bytewise qualified as S
 import Data.Functor.Identity (runIdentity)
@@ -36,6 +40,8 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (castPtr, plusPtr)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
@@ -43,14 +49,19 @@ import Haskoin.Store.Database.Records
   ( BlockRecord (..),
     blockRecordSize,
     encodeBlockRecord,
-    encodeTxNumber,
+    pokeTxidKey,
     txNumber32,
     txPlaceSize,
     txRecordSize,
-    txidKey,
   )
+import Haskoin.Store.Database.Schema (txidKeySize)
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
-import System.IO (Handle, IOMode (..), SeekMode (..), hSeek, withBinaryFile)
+import Haskoin.Store.Settled.Build.Drive (withFd, withMemory, writeAt)
+import Haskoin.Store.Settled.Build.Numbers (pokeBE32)
+import Haskoin.Store.Settled.Build.Tasks (giveRoom, inOrder, newRoom, takeRoom)
+import System.Directory (getFileSize)
+import System.IO (IOMode (WriteMode), withBinaryFile)
+import System.Posix.IO (OpenMode (WriteOnly))
 
 -- | What the scan learns of a block, for its rows.
 data BlockFacts = BlockFacts
@@ -118,47 +129,40 @@ data BlockArrays = BlockArrays
 -- has. Takes the number of the first output of each height, then the
 -- count of outputs. Throws t'FileError' for facts of a block that is not
 -- the chain's, or a block that has none.
+--
+-- This count of threads takes a file of facts each, as far as this memory
+-- in bytes holds them. The records of @txids@ are in the order of the
+-- files, whatever the threads do.
 blockArrays ::
   (KnownNetwork n) =>
+  Int ->
+  Int ->
   Network n ->
   BlockArrays ->
   V.Vector ChainBlock ->
   VS.Vector Word64 ->
   [FilePath] ->
   IO ()
-blockArrays net files chain firstOutputs factFiles = do
+blockArrays threads memory net files chain firstOutputs factFiles = do
   seen <- newIORef (0 :: Int)
-  withBinaryFile files.blocks ReadWriteMode $ \blocks ->
-    withBinaryFile files.txs ReadWriteMode $ \txs ->
-      withBinaryFile files.txids WriteMode $ \txids ->
-        forM_ factFiles $ \path -> do
-          bytes <- B.readFile path
-          forM_ (factsIn path bytes) $ \f -> do
-            b <-
-              maybe
-                (throwIO (FileError path "a block of the facts is not in the chain"))
-                pure
-                (chain V.!? fromIntegral f.height)
-            unless (b.block.hash == f.hash) $ throwIO (FileError path "a block of the facts is not that of its height")
-            let h = fromIntegral f.height
-                first = firsts V.! h
-                count = B.length f.txids `div` 32
-            unless (B.length f.places == txPlaceSize * count && count == b.block.txCount) $
-              throwIO (FileError path "the facts of a block do not have its transactions")
-            putAt blocks (h * blockRecordSize) (encodeBlockRecord (record b f))
-            putAt txs (fromIntegral first * txRecordSize) . B.concat $
-              concat
-                [ [B.take 32 (B.drop (32 * i) f.txids), B.take txPlaceSize (B.drop (txPlaceSize * i) f.places)]
-                | i <-
-                    [0 .. count - 1]
-                ]
-            numbers <-
-              either (throwIO . FileError path) pure (mapM (txNumber32 . (first +) . fromIntegral) [0 .. count - 1])
-            B.hPut txids . B.concat $
-              [ txidKey (either error id (S.decode (B.take 32 (B.drop (32 * i) f.txids)))) <> encodeTxNumber number
-              | (i, number) <- zip [0 ..] numbers
-              ]
-            modifyIORef' seen (+ 1)
+  room <- newRoom memory
+  sized <- forM factFiles $ \path -> do
+    bytes <- fromIntegral <$> getFileSize path
+    -- the file, then its records of txids, a quarter of it, and the
+    -- records of txs of one of its blocks
+    pure (path, min memory (2 * bytes))
+  forM_ [files.blocks, files.txs] (`B.writeFile` B.empty)
+  withBinaryFile files.txids WriteMode $ \txids ->
+    inOrder
+      threads
+      sized
+      (takeRoom room . snd)
+      (\(path, share) -> (share,) <$> arraysOf path)
+      ( \(share, records) -> do
+          mapM_ (B.hPut txids) records
+          modifyIORef' seen (+ length records)
+          giveRoom room share
+      )
   done <- readIORef seen
   unless (done == V.length chain) $
     throwIO (FileError files.blocks ("facts of " <> show done <> " blocks, for a chain of " <> show (V.length chain)))
@@ -166,8 +170,46 @@ blockArrays net files chain firstOutputs factFiles = do
     works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
     firsts = V.prescanl' (\n b -> n + fromIntegral b.block.txCount) (0 :: Word64) chain
     subsidyAt = chainSubsidy net chain
-    putAt :: Handle -> Int -> ByteString -> IO ()
-    putAt h at bytes = hSeek h AbsoluteSeek (fromIntegral at) >> B.hPut h bytes
+    -- Writes the records of the blocks of a file, and gives those of
+    -- @txids@, for each block
+    arraysOf path = withFd files.blocks WriteOnly $ \blocks -> withFd files.txs WriteOnly $ \txs -> do
+      bytes <- B.readFile path
+      forM (factsIn path bytes) $ \f -> do
+        b <-
+          maybe
+            (throwIO (FileError path "a block of the facts is not in the chain"))
+            pure
+            (chain V.!? fromIntegral f.height)
+        unless (b.block.hash == f.hash) $ throwIO (FileError path "a block of the facts is not that of its height")
+        let h = fromIntegral f.height
+            first = firsts V.! h
+            count = B.length f.txids `div` 32
+        unless (B.length f.places == txPlaceSize * count && count == b.block.txCount) $
+          throwIO (FileError path "the facts of a block do not have its transactions")
+        unsafeUseAsCStringLen (encodeBlockRecord (record b f)) $ \(from, size) ->
+          writeAt files.blocks blocks (h * blockRecordSize) (castPtr from) size
+        withMemory (count * txRecordSize) $ \to -> do
+          txRecords f count to
+          writeAt files.txs txs (fromIntegral first * txRecordSize) to (count * txRecordSize)
+        -- the numbers of the block all fit when its last one does
+        _ <- either (throwIO . FileError path) pure (txNumber32 (first + fromIntegral (max 1 count) - 1))
+        idRecords f (fromIntegral first) count
+    -- the records of txs of a block: each id, then its place
+    txRecords f count to =
+      unsafeUseAsCString f.txids $ \ids -> unsafeUseAsCString f.places $ \places ->
+        forM_ [0 .. count - 1] $ \i -> do
+          let at = to `plusPtr` (i * txRecordSize)
+          copyBytes at (castPtr ids `plusPtr` (32 * i)) 32
+          copyBytes (at `plusPtr` 32) (castPtr places `plusPtr` (txPlaceSize * i)) txPlaceSize
+    -- the records of txids of a block: the key of each id, then its number
+    idRecords f first count =
+      unsafeUseAsCString f.txids $ \ids ->
+        BI.create (count * idRecordSize) $ \to ->
+          forM_ [0 .. count - 1] $ \i -> do
+            let at = to `plusPtr` (i * idRecordSize)
+            pokeTxidKey at (castPtr ids `plusPtr` (32 * i))
+            pokeBE32 at txidKeySize (first + fromIntegral i)
+    idRecordSize = txidKeySize + 4
     record b f =
       let h = fromIntegral f.height
        in BlockRecord
