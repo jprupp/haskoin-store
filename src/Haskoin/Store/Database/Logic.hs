@@ -40,7 +40,7 @@ module Haskoin.Store.Database.Logic
   )
 where
 
-import Control.Exception (evaluate, throwIO)
+import Control.Exception (throwIO)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
 import Data.Map.Strict qualified as Map
@@ -184,7 +184,7 @@ importBlockTimed r b node places = do
                       undo = bytes,
                       source = (`Map.lookup` sources)
                     }
-            (step, apply) <- stopwatch (evaluate (blockStep inp pb node))
+            (step, apply) <- stopwatch (blockStep inp pb node)
             let times write =
                   BlockTimes
                     { prepare,

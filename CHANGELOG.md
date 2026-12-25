@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   are written by the scan of the blocks itself, and the index of the ids and
   the table of the blocks on every core, at the same time
   ([docs/bootstrap.md](docs/bootstrap.md)).
+- **A new block is imported faster**, and a store that was stopped catches up
+  sooner: the records of a block are made on all cores
+  ([docs/block-import.md](docs/block-import.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
   in memory: `/transactions` and `/transactions/raw`, `/blocks`,
   `/block/latest`, `/block/heights`, `/block/height/:height`,

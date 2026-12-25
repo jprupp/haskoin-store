@@ -80,9 +80,14 @@ transaction of the block makes and another spends is not looked for: the rules f
 
 ### 3. Apply
 
-The rules run in memory, as a pure function (`blockStep`). It is given the block, the undo record and the places
-found, and returns the step. It reads nothing. Each key comes once in a step: what the block does to it is worked
+The rules run in memory (`blockStep`). They are given the block, the undo record and the places found, and return
+the step. They read nothing and write nothing. Each key comes once in a step: what the block does to it is worked
 out first, with the same sums as the combines of the files.
+
+One thread puts each spent output in its place, which is short. The records are most of the work, and all cores
+make them. Each core takes some of the transactions and deals what they do to addresses into 64 shards, by the
+hash of the address. Then each core takes some of the shards: all that the block does to one address is in one
+shard, so no shard needs another.
 
 An input whose output was not found, or whose slot in `spenders` names a spender already, is an orphan.
 
