@@ -123,7 +123,9 @@ writeSiblings dir common spent = do
           (coinbase (100 + n) [TxOut (Satoshi 5000000000) "\x51"])
           [ Tx
               1
-              [TxIn (OutPoint (txHash outputs) (fromIntegral k)) "" (Sequence maxBound) | k <- coin : [4 .. 3 + common]]
+              [ TxIn (OutPoint (txHash outputs) (fromIntegral k)) "" (Sequence maxBound)
+              | k <- coin : [4 .. 3 + common]
+              ]
               [TxOut (Satoshi 1) "\x51"]
               []
               (LockTime 0)
