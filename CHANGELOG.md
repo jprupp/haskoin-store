@@ -153,9 +153,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   compression and the `HEAD` answers are our own: no `wai-extra`.
 - **`/health` waits at most 2 seconds for Redis**, then says that it did not
   answer.
-- **Less memory, and a shorter start.** The heap grows in smaller steps
-  (`-A8m`, not `-A64m`) and gives memory back sooner (`-Fd1`). What the
-  start read is collected once, before the first request. The file
+- **Less memory, and a shorter start.** The heap gives memory back sooner
+  (`-Fd1`). What the start read is collected once, before the first request. The file
   `checked` saves a restart the work of checking the node's files, and the
   folder `newest`, with a file for each of the newest blocks, that of
   importing them again, also after a crash.

@@ -24,8 +24,8 @@
 -- an address (1 byte), then for each chain its cut (4 bytes) and a child
 -- (zeros if the cut is 0), then 0 if its ranges are not built, or 1, the
 -- count of their groups (4 bytes) and each group's name, count and what
--- it moves (28 bytes). A group of ranges is a field named as a page is, starting
--- with 'g', which only the store reads.
+-- it moves (28 bytes). A group of ranges is a field named as a page is,
+-- starting with 'g', which only the store reads.
 --
 -- The shape follows from the cut: a chain of P pages has L levels of
 -- nodes, the least L with 64^L >= P, so a child of a node of level L

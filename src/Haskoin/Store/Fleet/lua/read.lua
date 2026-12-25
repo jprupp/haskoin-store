@@ -281,7 +281,10 @@ elseif what == 'page' then
     end
     at = rank + 1
   end
-  local found, size = {}, math.max(many, 16)
+  -- The newest rows may be too new for this view, and then a page lacks a
+  -- few: the next read asks for those that it lacks, not for a page again.
+  -- What it asks for at least grows, for a view far behind.
+  local found, size, least = {}, math.max(many, 16), 16
   while #found < many do
     local rows = redis.call('ZREVRANGE', k.time, at, at + size - 1)
     local live = pool.living(k, rows, v)
@@ -294,7 +297,8 @@ elseif what == 'page' then
       break
     end
     at = at + size
-    size = math.min(size * 4, 4096)
+    size = math.min(math.max(many - #found, least), 4096)
+    least = least * 4
   end
   answer[#answer + 1] = table.concat(found)
 elseif what == 'after' then
