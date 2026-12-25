@@ -163,6 +163,7 @@ import Haskoin.Store.NodeFiles
   )
 import Haskoin.Store.NodeFiles qualified as NodeFiles
 import Haskoin.Store.Settled.Kernel.Scan (unmaskInPlace)
+import Sediment.CacheFirst (fromDrive)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
 import System.IO.Error (isDoesNotExistError)
@@ -444,7 +445,8 @@ foreign import capi unsafe "haskoin_store_read.h haskoin_store_cached_read"
   c_cachedRead :: CInt -> Ptr Word8 -> CSize -> Int64 -> IO Int64
 
 -- | At most so many bytes of a file at an offset, from the page cache if
--- it holds them, and from the drive otherwise. Reads of more than 64 kB
+-- it holds them, and from the drive otherwise, which ends an attempt that
+-- reads from memory only ("Sediment.CacheFirst"). Reads of more than 64 kB
 -- go to the drive at once: an unsafe call stops the collector of every
 -- capability while it runs.
 readSome :: CInt -> Ptr Word8 -> Int -> Int -> IO Int
@@ -456,8 +458,9 @@ readSome fd buffer count offset = do
   if cached >= 0
     then pure (fromIntegral cached)
     else
-      fromIntegral
-        <$> throwErrnoIfMinus1Retry "pread" (c_pread fd buffer (fromIntegral count) (fromIntegral offset))
+      fromDrive $
+        fromIntegral
+          <$> throwErrnoIfMinus1Retry "pread" (c_pread fd buffer (fromIntegral count) (fromIntegral offset))
 
 -- | At most so many bytes of a file from an offset: fewer at its end, and
 -- none past it or for a negative offset. The last argument is run on the

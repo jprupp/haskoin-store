@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   unspent outputs of a token and of an xpub, and the export of history and
   the blocks of a day of the Blockchain.info API. Other long lists already
   were. Such an answer has no `Content-Length` when it is longer than a page.
+  The first transaction of a list is sent as soon as it is read, and the
+  reads that a list needs go to the drive up to 32 at once: the spenders of a
+  transaction's outputs, the transactions of a list, balances, unspent
+  outputs and blocks. A hundred transactions of 3,000 outputs each, none of
+  them in memory, now begin after about 40 ms, not 580 ms.
 - **A start after the node started again checks its blocks on several
   cores.** The store then reads the two thousand newest blocks or so in the
   node's files, before it follows the node. Up to eight cores now read

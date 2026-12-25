@@ -152,6 +152,7 @@ import Haskoin.Store.Common
     xPubTooLarge,
     xPubTxCount,
   )
+import Haskoin.Store.Cores (manyReads)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
@@ -256,6 +257,7 @@ pooledRead r pool =
       getBlockTime = Q.getBlockTime r,
       getBlockHeight = Q.getBlockHeight r,
       getBlock = Q.getBlock r,
+      getBlocks = manyReads (Q.getBlock r),
       getBlockHead = Q.getBlockHead r,
       getBlockTxIds = \size b -> Q.txIdPages r b size,
       getTxData = \h -> only <$> getManyTxData r pool [h],
@@ -377,6 +379,7 @@ chainRead r =
       getBlockTime = \h -> one (\q -> q.getBlockTime h),
       getBlockHeight = \h -> one (\q -> q.getBlockHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
+      getBlocks = \hs -> one (\q -> q.getBlocks hs),
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
       -- each page on a view of its own, as the other queries, but always
       -- of the block asked ('Haskoin.Store.Database.Chain.txIdsFrom')

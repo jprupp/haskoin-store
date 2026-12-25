@@ -73,7 +73,7 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Common (fewestShared)
-import Haskoin.Store.Cores (Grain (..), shared)
+import Haskoin.Store.Cores (Grain (..), manyReads, shared)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
 import Haskoin.Store.Database.Blocks qualified as Blocks
@@ -105,7 +105,7 @@ instance Exception BodyMissing where
 -- and coins read in the node's files, as the head of the module says.
 chainTxData :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [TxData n]
 chainTxData r txs = withChain r $ \c ->
-  forM txs $ \(h, ref) ->
+  flip manyReads txs $ \(h, ref) ->
     readTx r c True h ref (placedAt c ref) (dataOf ref) >>= \case
       Right (td, _) -> return td
       Left e -> throwIO (BodyMissing h ref e)
@@ -126,7 +126,7 @@ chainTxsWith r finish hs = withChain r $ \c ->
   where
     someTxs c ids = do
       txs <- findTxs c ids
-      found <- forM txs $ \(h, t) ->
+      found <- flip manyReads txs $ \(h, t) ->
         readTx r c True h t.ref (return t) (dataOf t.ref) >>= \case
           Right (td, firstOutput) -> return (td, (firstOutput, length td.tx.outputs))
           Left e -> throwIO (BodyMissing h t.ref e)
@@ -157,7 +157,7 @@ chainTxBytes r hs = withChain r $ \c ->
   where
     someBytes c ids = do
       txs <- findTxs c ids
-      forM txs $ \(h, t) ->
+      flip manyReads txs $ \(h, t) ->
         readTx r c True h t.ref (return t) (return . Right . (.bytes)) >>= \case
           Right bytes -> return (h, bytes)
           Left e -> throwIO (BodyMissing h t.ref e)

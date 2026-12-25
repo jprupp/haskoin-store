@@ -49,7 +49,7 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Log (logAt, withSource)
 import Haskoin.Store.Web.Exposure (exposureText, parentIds, toRead, verdict)
-import Haskoin.Store.Web.Pieces (named, namedEncoded)
+import Haskoin.Store.Web.Pieces (Sizes (..), named, namedEncoded)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
@@ -73,14 +73,21 @@ handleTxs ::
   IO (Stream (Transaction n))
 handleTxs st p (GetTxs txids) = do
   checkNamed st "txids" (length txids)
-  named namedTxs (fmap catMaybes . C.getTransactions p.query) (nubOrd txids)
+  named namedSizes (fmap catMaybes . C.getTransactions p.query) (nubOrd txids)
 
--- | How many of the transactions that a client names are read at once.
--- A transaction can be large: of the lists asked for on mainnet, some have a
--- hundred whose JSON takes 300 kB each. A larger piece would hold more of
--- them in memory; the pieces that are read ahead use the other cores.
+-- | How many of the transactions that a client names are read at once. A
+-- transaction can be large: of the lists asked for on mainnet, some have a
+-- hundred whose JSON takes 700 kB each. So the first is sent as soon as it
+-- is read, alone. A larger piece after it would hold more of them in memory,
+-- and a smaller one would send fewer reads to the drive together; the pieces
+-- that are read ahead use the other cores.
+namedSizes :: Sizes
+namedSizes = Sizes {first = 1, next = 4}
+
+-- | The most transactions that a client names and gets as one body, not in
+-- pieces: those of the first piece.
 namedTxs :: Int
-namedTxs = 4
+namedTxs = namedSizes.first
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
@@ -105,7 +112,7 @@ handleTxsRaw ::
   IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
-  namedEncoded namedTxs known (nubOrd txids)
+  namedEncoded namedSizes known (nubOrd txids)
   where
     known = fmap (map (serialEncoded "transaction") . catMaybes) . p.query.getManyTxBytes
 

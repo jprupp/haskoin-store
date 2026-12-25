@@ -42,6 +42,7 @@ module Haskoin.Store.Web.State
     priceOutcome,
     priceAges,
     pieceSize,
+    txSizes,
     derivableOr400,
     checkDerive,
     paramToLimits,
@@ -58,6 +59,7 @@ module Haskoin.Store.Web.State
     validateLimit,
     saturate,
     blocksAtHeight,
+    mainHashes,
     maxFormBytes,
   )
 where
@@ -103,7 +105,7 @@ import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.NodeHealth (isRegtest)
 import Haskoin.Store.Web.Admission (Admission)
 import Haskoin.Store.Web.Paging (pageLimit, pageOffset)
-import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pieces (Sizes (..), pieced)
 import Haskoin.Store.Web.Pinned
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.WebCommon
@@ -665,8 +667,9 @@ serialEncoded what bytes =
       value = either (error . (("A stored " <> what <> " does not decodeSmall: ") <>)) id (decodeSmall bytes)
     }
 
--- | Transactions by their hashes, in pieces of 'pieceSize' that are each
--- read with one multi-get. The hashes are those that the request's view
+-- | Transactions by their hashes, in pieces that are each read with one
+-- multi-get: the first transaction alone, which is sent as soon as it is
+-- read, and 'pieceSize' at a time after it. The hashes are those that the request's view
 -- gave, of a block or of addresses, and every piece reads the same view:
 -- the chain at the request's block and the pool at the version that the
 -- request took, which no write of the keeper changes. So each transaction
@@ -676,7 +679,7 @@ serialEncoded what bytes =
 -- no longer be read, three moves of the tip later, fails the read of the
 -- pool in the same way.
 transactionPieces :: (KnownNetwork n) => StoreRead n -> [TxHash] -> [(Int, IO [Transaction n])]
-transactionPieces q = pieced pieceSize every
+transactionPieces q = pieced txSizes every
   where
     every hs =
       C.getTransactions q hs >>= \ts -> case [h | (h, Nothing) <- zip hs ts] of
@@ -684,6 +687,11 @@ transactionPieces q = pieced pieceSize every
         missing : _ ->
           throwIO . userError $
             unwords ["A list names the transaction", T.unpack (txHashToHex missing), "that its view lacks"]
+
+-- | The pieces of a list of whole transactions that the database names: the
+-- first of them alone, so that it is sent as soon as it is read.
+txSizes :: Sizes
+txSizes = Sizes {first = 1, next = pieceSize}
 
 -- | Transactions in a piece of a list answered piece by piece.
 pieceSize :: Int
@@ -886,6 +894,11 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
 -- keep the low bits, and answer for block 0 at @4294967296@.
 blocksAtHeight :: StoreRead n -> Natural -> IO [H.BlockHash]
 blocksAtHeight q h = maybe (return []) q.getBlocksAtHeight (toIntegralSized h)
+
+-- | The hashes of the blocks of the main chain at heights that the view has,
+-- in their order, from memory.
+mainHashes :: StoreRead n -> [H.BlockHeight] -> IO [H.BlockHash]
+mainHashes q = fmap concat . mapM (fmap (take 1) . q.getBlocksAtHeight)
 
 -- | The most bytes of a POST form: two lists of the most items that a
 -- request may name ('maxFullItemCount'), at 128 bytes an item (the longest

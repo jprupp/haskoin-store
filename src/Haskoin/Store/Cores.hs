@@ -1,3 +1,5 @@
+{-# LANGUAGE LambdaCase #-}
+
 -- |
 -- Module      : Haskoin.Store.Cores
 -- Copyright   : (c) Haskoin Developers
@@ -16,6 +18,9 @@
 -- any ('shared'). The check of the store's chain at a start takes its blocks
 -- in order, one at a time, and has other cores read them before it gets to
 -- them ('ahead').
+--
+-- Reads that wait for the drive use no core while they wait, so they are
+-- not counted in cores: a list sends many of them at once ('manyReads').
 module Haskoin.Store.Cores
   ( -- * For an import
     onAllCores,
@@ -28,6 +33,10 @@ module Haskoin.Store.Cores
     newFan,
     Grain (..),
     shared,
+
+    -- * For reads that wait for the drive
+    manyReads,
+    readsAtOnce,
 
     -- * Time
     stopwatch,
@@ -49,8 +58,11 @@ import Control.Exception (SomeException, throwIO)
 import Control.Monad (forM)
 import Data.IORef (IORef, atomicModifyIORef', atomicWriteIORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.Void (absurd)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Store.Exception (bracket, tryAny)
+import Sediment.CacheFirst (fromDrive, fromMemory)
+import Sediment.Parallel (inParallel, pooled)
 
 -- | Split a list in pieces, as many for each core as the first number says
 -- and none shorter than the second unless it is the only one, and work on
@@ -212,3 +224,29 @@ stopwatch action = do
   x <- action
   end <- getMonotonicTime
   return (x, end - start)
+
+-- | An action that reads the files of the database, for each of some items,
+-- in their order: up to 'readsAtOnce' of them wait for the drive together.
+-- A drive answers many reads at once in little more time than one, so the
+-- count of cores is no measure for them ("Sediment.Parallel").
+--
+-- A few items, whose bytes are mostly in memory, are read in the thread that
+-- asks, one after another, and only from the first that would wait for the
+-- drive on do they get threads. More of them use the cores in memory too.
+manyReads :: (a -> IO b) -> [a] -> IO [b]
+manyReads action items
+  | null (drop readsAtOnce items) = few items
+  | otherwise = either absurd id <$> inParallel readsAtOnce (fmap Right . action) items
+  where
+    few [] = return []
+    few [x] = (: []) <$> action x
+    few (x : xs) =
+      fromMemory (action x) >>= \case
+        Just y -> (y :) <$> few xs
+        Nothing -> fromDrive (pooled readsAtOnce (x : xs) action)
+
+-- | The most reads of one list that wait for the drive at once. For a
+-- hundred transactions of 3,000 outputs each, on a drive of flash, 128 were
+-- no faster than 32, and one at a time took more than twice as long.
+readsAtOnce :: Int
+readsAtOnce = 32
