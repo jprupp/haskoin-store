@@ -70,6 +70,8 @@ module Haskoin.Store.Settled.Build.Scan
     planOf,
     Scanned (..),
     ScanCost (..),
+    describePlan,
+    describeCost,
 
     -- * A build that stops
     ScanFailure (..),
@@ -95,6 +97,8 @@ import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
+import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
@@ -228,6 +232,34 @@ instance Semigroup ScanCost where
 -- | The cost of nothing.
 instance Monoid ScanCost where
   mempty = ScanCost 0 0 0 0 0 0 0 0 0 0
+
+-- | A plan as a line for the log.
+describePlan :: Plan -> Text
+describePlan plan =
+  T.pack $
+    printf
+      "%d scans at once, %d readers, %d files in memory, %d ranges of heights with buffers of %d KiB"
+      plan.scanners
+      plan.readers
+      plan.filesInMemory
+      (VU.length plan.heightRanges)
+      (plan.bufferBytes `div` 1024)
+
+-- | A cost as a line for the log.
+describeCost :: ScanCost -> Text
+describeCost cost =
+  T.pack $
+    printf
+      "scanned %d MB of blocks and %d MB of undo data; seconds of all the threads together: \
+      \reading %.0f, unmasking %.0f, scanning %.0f, routing %.0f, writing %.0f; finishing %.1f"
+      (cost.blocksRead `div` 1000000)
+      (cost.undoRead `div` 1000000)
+      cost.reading
+      cost.unmasking
+      cost.scanning
+      cost.routing
+      cost.writing
+      cost.finishing
 
 -- | A block of the main chain whose scan is not right.
 data FailedBlock = FailedBlock

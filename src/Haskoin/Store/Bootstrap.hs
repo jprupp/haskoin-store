@@ -220,7 +220,7 @@ import Haskoin.Store.NodeFiles.ChainMap
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
-import Haskoin.Store.Settled.Build.Scan (Scanned (..), scanToFiles)
+import Haskoin.Store.Settled.Build.Scan (Scanned (..), describeCost, describePlan, planOf, scanToFiles)
 import Haskoin.Store.Settled.Build.Scan qualified as Scan
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
@@ -342,10 +342,11 @@ scanFront b node = do
   b.tell "mapping the node's files"
   survey <- surveyFolder (2 * cores) node >>= either (failed . describeSurveyError) pure
   chainMap <- either (failed . describeMapError) pure (chainTo b.end survey.tree survey.pairing)
-  b.tell "scanning the blocks"
+  b.tell ("scanning the blocks: " <> describePlan (planOf settings chainMap))
   scanned <-
     scanToFiles settings node chainMap survey.pairing.doubts (\_ -> pure ())
       >>= either (failed . Scan.describeFailure) pure
+  mapM_ (b.tell . describeCost) scanned.cost
   let marker = scanned.marker
       top = marker.tipHeight
   b.tell "joining every spend with its output"
