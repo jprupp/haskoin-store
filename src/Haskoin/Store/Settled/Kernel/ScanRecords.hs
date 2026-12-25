@@ -46,14 +46,11 @@
 -- == Which scripts have an address
 --
 -- The kernel tells by the bytes of a script whether it has an address,
--- and the networks do not have the same kinds of address: an
--- t'AddressKinds' says which. The kernel must answer as haskoin-core does
--- (@scriptToAddressBS@), with the address in its compact form
--- ('compactAddress'), and a test compares the two on scripts of every
--- kind. 'addressRoute' gives the number that starts an address
--- record, in the order of the addresses. Both are here for the
--- other steps of the bootstrap too, which find the same address and route
--- for each coin that they read.
+-- and the networks do not have the same kinds of address. An address
+-- record has the key of the address in the database, which is a hash under
+-- the seed of that database. t'AddressKeys' says both. The kernel must
+-- answer as haskoin-core does (@scriptToAddressBS@), and a test compares
+-- the two on scripts of every kind ('scriptKey').
 --
 -- == The foreign calls
 --
@@ -61,15 +58,14 @@
 -- "Haskoin.Store.Settled.Kernel.Scan" gives, and every pointer that it gets is
 -- to memory that the collector does not move: the bytes of a strict
 -- 'ByteString' and memory of the C heap. The small calls, for the room
--- of a block, for one compact address and for one route, are
+-- of a block and for the key of one script, are
 -- @unsafe@: they take less than a microsecond, and no collection can run
 -- during an @unsafe@ call.
 module Haskoin.Store.Settled.Kernel.ScanRecords
   ( -- * Which scripts have an address
-    AddressKinds,
-    addressKinds,
-    compactAddress,
-    addressRoute,
+    AddressKeys,
+    addressKeys,
+    scriptKey,
 
     -- * The blocks to scan
     BlockJob (..),
@@ -94,8 +90,9 @@ where
 import Control.Exception (bracket, evaluate)
 import Data.Bits ((.|.))
 import Data.ByteString (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as SBS
-import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.ByteString.Unsafe (unsafeUseAsCString, unsafeUseAsCStringLen)
 import Data.List (mapAccumL)
 import Data.Maybe (isJust)
 import Data.Vector.Storable qualified as VS
@@ -109,6 +106,7 @@ import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Data (Network)
+import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Settled.Kernel.Scan
   ( BlockPlace (..),
     KernelBlock (..),
@@ -120,52 +118,35 @@ import Haskoin.Store.Settled.Kernel.Scan
   )
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.Record (pokeHash)
+import Sediment.Seeded (Seed, seedBytes)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | The kinds of script that have an address on a network, besides a key
--- hash and a script hash, which every network has: @enum
--- haskoin_store_scan_address_kinds@ of the C header.
-newtype AddressKinds = AddressKinds Word32
-  deriving (Eq, Show)
+-- hash and a script hash, which every network has (@enum
+-- haskoin_store_scan_address_kinds@ of the C header), and the seed of the
+-- keys of the addresses.
+data AddressKeys = AddressKeys !Word32 !Seed
 
--- | The kinds of address of a network, as haskoin-core decides them: a
--- witness program has an address on a network with a Bech32 prefix, and
--- a script hash of 256 bits on a network with a CashAddr prefix.
-addressKinds :: Network n -> AddressKinds
-addressKinds network = AddressKinds (kind 1 network.bech32Prefix .|. kind 2 network.cashAddrPrefix)
+-- | The keys of the addresses of a network in a database with this seed.
+-- The kinds of address are as haskoin-core decides them: a witness program
+-- has an address on a network with a Bech32 prefix, and a script hash of
+-- 256 bits on a network with a CashAddr prefix.
+addressKeys :: Network n -> Seed -> AddressKeys
+addressKeys network = AddressKeys (kind 1 network.bech32Prefix .|. kind 2 network.cashAddrPrefix)
   where
     kind bit prefix = if isJust prefix then bit else 0
 
--- | The compact address of an output script, as the kernel computes it
--- for each output that it scans, or 'Nothing' for a script that has no
--- address: @haskoin_store_scan_compact_address@. The answer of
--- haskoin-core, in that form ("Haskoin.Store.Settled.Scan.BuildRecord").
---
--- One call of the kernel for one script: for the tests, which compare it
--- with haskoin-core, and for a step that has the script of a coin in
--- hand.
-compactAddress :: AddressKinds -> ByteString -> Maybe CompactAddress
-compactAddress (AddressKinds kinds) script = unsafePerformIO $
+-- | The key of the address of an output script, as the kernel computes it
+-- for each output and input that it scans, or 'Nothing' for a script that
+-- has no address: @haskoin_store_scan_address_key@. For the tests, which
+-- compare it with haskoin-core.
+scriptKey :: AddressKeys -> ByteString -> Maybe ShortByteString
+scriptKey (AddressKeys kinds seed) script = unsafePerformIO $
   unsafeUseAsCStringLen script $ \(bytes, size) ->
-    allocaBytes compactAddressSize $ \out -> do
-      found <- c_compactAddress (castPtr bytes) (fromIntegral size) kinds out
-      if found /= 0
-        then Just . CompactAddress <$> SBS.packCStringLen (castPtr out, compactAddressSize)
-        else pure Nothing
-
--- | The route of a compact address on a network of these kinds:
--- @haskoin_store_scan_address_route@. A number of 32 bits that starts
--- an address record and keeps the order of the addresses: an address whose bytes are below
--- those of another has a route that is not above the other one's. The C
--- header has the table of its classes, and why.
---
--- An address of fewer than 44 bytes is read with zeros after it, as the
--- kernel writes it.
-addressRoute :: AddressKinds -> CompactAddress -> Word32
-addressRoute (AddressKinds kinds) (CompactAddress bytes) = unsafePerformIO $
-  allocaBytes compactAddressSize $ \out -> do
-    poke (castPtr out) (CompactAddress bytes)
-    c_addressRoute out kinds
+    unsafeUseAsCString (seedBytes seed) $ \seedData ->
+      allocaBytes addressKeySize $ \out -> do
+        found <- c_addressKey (castPtr bytes) (fromIntegral size) kinds (castPtr seedData) out
+        if found /= 0 then Just <$> SBS.packCStringLen (castPtr out, addressKeySize) else pure Nothing
 
 -- | A block to scan with its undo record. All of it comes from the map of
 -- the chain ('Haskoin.Store.Settled.Scan.Plan.fileJobs').
@@ -205,11 +186,11 @@ data UndoPlace = UndoPlace
 --
 -- For a test, a request or a block of the tip. The arrays of the result
 -- are copies, which the result owns.
-scanBlockRecords :: AddressKinds -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
-scanBlockRecords kinds job blockBytes undoBytes = unsafePerformIO $ do
+scanBlockRecords :: AddressKeys -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
+scanBlockRecords keys job blockBytes undoBytes = unsafePerformIO $ do
   scans <-
     withScanArrays (roomFor job.block.size) $ \arrays ->
-      withRecordScans kinds arrays blockBytes undoBytes [job] $
+      withRecordScans keys arrays blockBytes undoBytes [job] $
         traverse (traverse copyRecords) . batchBlocks
   case concat scans of
     scan : _ -> pure scan
@@ -246,40 +227,42 @@ copyRecords records = do
 -- kernel refuses a block that they have no room for. Each call of the
 -- kernel writes over the records of the call before: the action must keep
 -- nothing of a batch.
-withRecordScans :: AddressKinds -> ScanArrays -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
-withRecordScans (AddressKinds kinds) buffers blockBytes undoBytes jobs action =
-  unsafeUseAsCStringLen blockBytes $ \(blockData, blockSize) ->
-    unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
-      -- Memory of the C heap, as the call is safe
-      bracket (newArray kernelJobs) free $ \jobArray ->
-        -- What the kernel found of the checksum of each undo record,
-        -- kept from one call to the next: 0 until it is checked
-        bracket (callocBytes count) free $ \checked ->
-          bracket (mallocArray count) free $ \results ->
-            let batchesFrom from
-                  | from >= count = pure []
-                  | otherwise = do
-                      (done, counts) <- callKernel buffers $ \records ->
-                        c_scanRecords
-                          (castPtr blockData)
-                          (fromIntegral blockSize)
-                          (castPtr undoData)
-                          (fromIntegral undoSize)
-                          (jobArray `advancePtr` from)
-                          (fromIntegral (count - from))
-                          kinds
-                          records
-                          (checked `plusPtr` from)
-                          (results `advancePtr` from)
-                      -- A call that does no job could not fit its first
-                      -- block, and gave it a refusal: the scan takes it
-                      -- as done, and goes on. This never happens, as
-                      -- the arrays have the room of the largest block.
-                      let taken = max 1 done
-                      blocks <- peekArray taken (results `advancePtr` from)
-                      batch <- batchOf buffers counts blocks
-                      (:) <$> action batch <*> batchesFrom (from + taken)
-             in batchesFrom 0
+withRecordScans :: AddressKeys -> ScanArrays -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
+withRecordScans (AddressKeys kinds seed) buffers blockBytes undoBytes jobs action =
+  unsafeUseAsCString (seedBytes seed) $ \seedData ->
+    unsafeUseAsCStringLen blockBytes $ \(blockData, blockSize) ->
+      unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
+        -- Memory of the C heap, as the call is safe
+        bracket (newArray kernelJobs) free $ \jobArray ->
+          -- What the kernel found of the checksum of each undo record,
+          -- kept from one call to the next: 0 until it is checked
+          bracket (callocBytes count) free $ \checked ->
+            bracket (mallocArray count) free $ \results ->
+              let batchesFrom from
+                    | from >= count = pure []
+                    | otherwise = do
+                        (done, counts) <- callKernel buffers $ \records ->
+                          c_scanRecords
+                            (castPtr blockData)
+                            (fromIntegral blockSize)
+                            (castPtr undoData)
+                            (fromIntegral undoSize)
+                            (jobArray `advancePtr` from)
+                            (fromIntegral (count - from))
+                            kinds
+                            (castPtr seedData)
+                            records
+                            (checked `plusPtr` from)
+                            (results `advancePtr` from)
+                        -- A call that does no job could not fit its first
+                        -- block, and gave it a refusal: the scan takes it
+                        -- as done, and goes on. This never happens, as
+                        -- the arrays have the room of the largest block.
+                        let taken = max 1 done
+                        blocks <- peekArray taken (results `advancePtr` from)
+                        batch <- batchOf buffers counts blocks
+                        (:) <$> action batch <*> batchesFrom (from + taken)
+               in batchesFrom 0
   where
     kernelJobs = map kernelJob jobs
     count = length kernelJobs
@@ -347,8 +330,7 @@ data Capacity = Capacity
 -- | The most records of each kind that a block of this size in bytes can
 -- have, which is the room that the kernel wants before it scans such a
 -- block: @haskoin_store_scan_room@. A transaction takes 60 bytes or
--- more, an input 41, an output that has an address 13, and an output that
--- is kept 9.
+-- more, an input 41, an address record 13, and an output that is kept 9.
 roomFor :: Int -> Capacity
 roomFor blockSize = unsafePerformIO $
   allocaArray 4 $ \room -> do
@@ -358,7 +340,7 @@ roomFor blockSize = unsafePerformIO $
 
 -- | The memory, in bytes, of arrays with this capacity: 60 bytes for a
 -- transaction (8 of place, 8 of the start of its id, 40 of row and 4 of
--- offset), 24 for a spend record, 68 for an address record and 28 for a
+-- offset), 24 for a spend record, 28 for an address record and 28 for a
 -- kept output.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =
@@ -540,6 +522,7 @@ foreign import ccall safe "haskoin_store_scan_records"
     Ptr KernelJob ->
     CSize ->
     Word32 ->
+    Ptr Word8 ->
     Ptr KernelRecords ->
     Ptr Word8 ->
     Ptr KernelBlock ->
@@ -550,11 +533,7 @@ foreign import ccall safe "haskoin_store_scan_records"
 foreign import ccall unsafe "haskoin_store_scan_room"
   c_room :: Word32 -> Ptr CSize -> IO ()
 
--- | @haskoin_store_scan_compact_address@: writes the compact address of
--- a script and gives 1, or gives 0.
-foreign import ccall unsafe "haskoin_store_scan_compact_address"
-  c_compactAddress :: Ptr Word8 -> CSize -> Word32 -> Ptr Word8 -> IO CInt
-
--- | @haskoin_store_scan_address_route@: the route of a compact address.
-foreign import ccall unsafe "haskoin_store_scan_address_route"
-  c_addressRoute :: Ptr Word8 -> Word32 -> IO Word32
+-- | @haskoin_store_scan_address_key@: writes the key of the address of a
+-- script and gives 1, or gives 0.
+foreign import ccall unsafe "haskoin_store_scan_address_key"
+  c_addressKey :: Ptr Word8 -> CSize -> Word32 -> Ptr Word8 -> Ptr Word8 -> IO CInt

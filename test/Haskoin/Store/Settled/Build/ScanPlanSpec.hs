@@ -22,14 +22,14 @@ spec = do
       -- chain.json: len(c), the count of the transactions, and
       -- sum(b["size"] for b in c). A scan has the room of the
       -- largest files, blk00002.dat and rev00002.dat, read up to 65,451
-      -- and 14,000 (files.json), 39,708,888 bytes of arrays, and 1,024
+      -- and 14,000 (files.json), 27,401,208 bytes of arrays, and 1,024
       -- for each of the 128 blocks of blk00000.dat, 131,072
       chainSize (firstTxNumbers chain) (filesOfChain chain)
         `shouldBe` ChainSize
           { blocks = 241,
             transactions = 530,
             blockBytes = 232973,
-            largestScan = 39919411
+            largestScan = 27611731
           }
 
   describe "estimateRecords"
@@ -41,64 +41,70 @@ spec = do
 
   describe "planScan" $ do
     -- What the ranges take, by the estimate: 16 × 1.5 + 8 × 4.16 + 24 ×
-    -- 3.68 = 145.6 GB. What is held once: a bit for each output, 520 MB,
-    -- and 256 bytes for each block, 256 MB.
-    it "gives 4 processors with 5 GB 276 ranges, of half of 1,056 MB" $
+    -- 3.68 = 145.6 GB. What the addresses take: 104 × (4.16 + 3.68) =
+    -- 815.36 GB. What is held once: a bit for each output, 520 MB, and 256
+    -- bytes for each block, 256 MB.
+    it "gives 4 processors with 5 GB 276 ranges, of half of 1,056 MB, and 1,545 buckets" $ do
       -- (5,000 - 520 - 256) / 4 = 1,056 MB for a task. Twice 145,600 /
-      -- 1,056 = 275.8
-      VU.length (planScan (Machine 4 5000000000 1024) mainnet evenBlocks).heightRanges `shouldBe` 276
-    it "gives 4 processors with 5 GB 8 scans, two for each, and buffers of 256 kB" $ do
-      -- 8 scans of 191 MB are 1,528 MB, and 8 × 276 = 2,208 buffers of
-      -- 256 kB are 579 MB
+      -- 1,056 = 275.8, and twice 815,360 / 1,056 = 1,544.2
+      let plan = planScan (Machine 4 5000000000 16384) mainnet evenBlocks
+      (VU.length plan.heightRanges, plan.addressBuckets) `shouldBe` (276, 1545)
+    it "gives them 8 scans, two for each, and buffers of 215,758 bytes" $ do
+      -- 8 scans of 191,048,576 and the 328,435,456 held once are
+      -- 1,856,824,064. 3,143,175,936 bytes are left for 8 × 1,821 buffers
+      let plan = planScan (Machine 4 5000000000 16384) mainnet evenBlocks
+      (plan.scanners, plan.bufferBytes) `shouldBe` (8, 215758)
+    it "says that this plan holds 4,999,986,608 bytes" $
+      -- 1,856,824,064 + 8 × 1,821 × 215,758
+      planMemory (planScan (Machine 4 5000000000 16384) mainnet evenBlocks) mainnet `shouldBe` 4999986608
+    it "gives no more buckets than the files that the process may open: 880 of 1,024" $ do
+      -- 1,024 less 64 and 4 for each processor, for other work, and 8 for
+      -- each of 8 scans: 1,024 - 80 - 64
       let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.bufferBytes) `shouldBe` (8, 262144)
-    it "says that this plan holds 2,435,638,016 bytes" $
-      -- 60 bytes for each of 1,000,000 blocks, 268,435,456 of the
-      -- collector, and 8 scans of 190,000,000 with 276 buffers of 262,144
-      -- and 1,048,576 to pack in: 60,000,000 + 268,435,456 + 8 ×
-      -- (190,000,000 + 72,351,744 + 1,048,576)
-      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2435638016
+      (VU.length plan.heightRanges, plan.addressBuckets, plan.scanners, plan.bufferBytes)
+        `shouldBe` (276, 880, 8, 262144)
     it "starts the ranges of heights of a chain of blocks of 1,500 transactions each 3,623.2 blocks" $
       -- 1,000,000 blocks in 276 ranges: the first height at or above
       -- 3,623.2, 7,246.4 and 10,869.6
-      VU.toList (VU.take 4 (planScan (Machine 4 5000000000 1024) mainnet evenBlocks).heightRanges)
+      VU.toList (VU.take 4 (planScan (Machine 4 5000000000 16384) mainnet evenBlocks).heightRanges)
         `shouldBe` [0, 3624, 7247, 10870]
-    it "gives 24 processors with 40 GB 192 ranges: 8 for each processor" $
+    it "gives 24 processors with 40 GB 192 ranges, 8 for each processor, and 998 buckets" $ do
       -- (40,000 - 776) / 24 = 1,634.3 MB for a task. Twice 145,600 /
-      -- 1,634.3 = 178.2, below 8 × 24 = 192
-      VU.length (planScan (Machine 24 40000000000 1024) mainnet evenBlocks).heightRanges `shouldBe` 192
+      -- 1,634.3 = 178.2, below 8 × 24 = 192. Twice 815,360 / 1,634.3 =
+      -- 997.8
+      let plan = planScan (Machine 24 40000000000 16384) mainnet evenBlocks
+      (VU.length plan.heightRanges, plan.addressBuckets) `shouldBe` (192, 998)
     it "gives 24 processors with 40 GB 48 scans and buffers of 256 kB" $ do
-      let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
+      let plan = planScan (Machine 24 40000000000 16384) mainnet evenBlocks
       (plan.scanners, plan.bufferBytes) `shouldBe` (48, 262144)
-    it "gives 4 processors with 2 GB 952 ranges" $
+    it "gives 4 processors with 2 GB 952 ranges and 5,330 buckets, 5 scans, and buffers of 22,805 bytes" $ do
       -- (2,000 - 776) / 4 = 306 MB for a task. Twice 145,600 / 306 = 951.6
-      VU.length (planScan (Machine 4 2000000000 1024) mainnet evenBlocks).heightRanges `shouldBe` 952
-    it "gives 4 processors with 2 GB 8 scans still, and smaller buffers, of 18,799 bytes" $ do
-      -- 60,000,000, 268,435,456 of the collector and 8 scans of
-      -- 190,000,000 with 1,048,576 to pack in are 1,856,824,064:
-      -- 143,175,936 bytes are left for 8 × 952 = 7,616 buffers, 18,799.4
-      -- each
-      let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.bufferBytes) `shouldBe` (8, 18799)
-    it "gives 4 processors with 1 GB 5,200 ranges, the 2 scans that fit, and buffers of 27,833 bytes" $
-      do
-        -- (1,000 - 776) / 4 = 56 MB for a task: twice 145,600 / 56 =
-        -- 5,200. 3 scans of 190,000,000 with 1,048,576 to pack in and
-        -- 5,200 buffers of 16,384 are 1,157,171,584 with the 328,435,456
-        -- held once: too much. 2 scans are 880,926,208. The 119,073,792
-        -- left and the smallest buffers, 170,393,600, are for 10,400
-        -- buffers: 27,833.4 each
-        let plan = planScan (Machine 4 1000000000 1024) mainnet evenBlocks
-        (VU.length plan.heightRanges, plan.scanners, plan.bufferBytes) `shouldBe` (5200, 2, 27833)
+      -- and twice 815,360 / 306 = 5,329.2. 6 scans of 191,048,576 and
+      -- 6,282 buffers of 16,384 are 2,092,272,640 with what is held once:
+      -- too much. 5 scans leave 716,321,664 bytes for 31,410 buffers
+      let plan = planScan (Machine 4 2000000000 16384) mainnet evenBlocks
+      (VU.length plan.heightRanges, plan.addressBuckets, plan.scanners, plan.bufferBytes)
+        `shouldBe` (952, 5330, 5, 22805)
     it
-      "plans one scan with the smallest buffers for 200 MB, and says that it holds 520,008,320 bytes, more than it \
+      "gives the buckets half of the smallest buffers that one scan can have with 1 GB: 14,664 of 29,328, where \
+      \29,120 are wanted"
+      $ do
+        -- (1,000,000,000 - 328,435,456 - 191,048,576) / 16,384 = 29,328.
+        -- (1,000 - 776) / 4 = 56 MB for a task: twice 145,600 / 56 = 5,200
+        -- and twice 815,360 / 56 = 29,120
+        let plan = planScan (Machine 4 1000000000 16384) mainnet evenBlocks
+        (VU.length plan.heightRanges, plan.addressBuckets, plan.scanners, plan.bufferBytes)
+          `shouldBe` (5200, 14664, 1, 24190)
+    it
+      "plans one scan with the smallest buffers for 200 MB, and says that it holds 520,532,608 bytes, more than it \
       \was given"
       $ do
-        -- 60,000,000 + 268,435,456 of the collector + 190,000,000 + 32
-        -- buffers of 16,384 bytes + 1,048,576 to pack in
-        let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
+        -- 60,000,000 + 268,435,456 of the collector + 190,000,000 + 64
+        -- buffers of 16,384 bytes, of 32 ranges and 32 buckets, +
+        -- 1,048,576 to pack in
+        let plan = planScan (Machine 4 200000000 16384) mainnet evenBlocks
         (plan.scanners, plan.bufferBytes, planMemory plan mainnet)
-          `shouldBe` (1, 16384, 520008320)
+          `shouldBe` (1, 16384, 520532608)
     it
       "plans the regtest chain with at most 8 ranges for each of 2 processors: 9 of the 16, as a block is in one range"
       $ do

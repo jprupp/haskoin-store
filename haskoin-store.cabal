@@ -92,7 +92,6 @@ library
       Haskoin.Store.Bootstrap.Node
       Haskoin.Store.Bootstrap.Numbers
       Haskoin.Store.Bootstrap.Rows
-      Haskoin.Store.Bootstrap.Spread
       Haskoin.Store.Bootstrap.Survey
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
@@ -419,7 +418,6 @@ test-suite spec
       Haskoin.Store.Bootstrap.MemorySpec
       Haskoin.Store.Bootstrap.PartRecords
       Haskoin.Store.Bootstrap.RowsSpec
-      Haskoin.Store.Bootstrap.SpreadSpec
       Haskoin.Store.Bootstrap.SurveySpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CheckSpec
@@ -524,7 +522,7 @@ test-suite spec
       Haskoin.Store.Settled.RegtestData
       Haskoin.Store.Settled.RegtestReads
       Haskoin.Store.Settled.Scan.ByHand
-      Haskoin.Store.Settled.Scan.CompactCases
+      Haskoin.Store.Settled.Scan.KeyCases
       Haskoin.Store.Settled.Scan.PlanSpec
       Haskoin.Store.Settled.Scan.RecordCases
       Haskoin.Store.Settled.Scan.Reference

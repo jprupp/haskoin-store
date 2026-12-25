@@ -1,18 +1,18 @@
 -- | The scan with records of the scanner kernel in C: against what the
 -- regtest node says of its blocks, on small blocks and undo records
 -- written out here byte by byte, and against the reference in Haskell on
--- generated and on damaged blocks and undo records. Also the compact
--- address of the kernel against haskoin-core, on scripts of every kind,
--- and its route against the table of the classes.
+-- generated and on damaged blocks and undo records. Also the key
+-- that the kernel makes of the address of a script against haskoin-core
+-- and the hash of sediment, on scripts of every kind.
 module Haskoin.Store.Settled.Kernel.ScanRecordsSpec (spec) where
 
 import Control.Monad (forM, forM_)
 import Data.Bits (shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Short (fromShort)
 import Data.Bytewise (decode, encode)
 import Data.Either (isLeft, isRight)
-import Data.List (sort)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -21,7 +21,7 @@ import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Common (VarInt (..))
-import Haskoin.Network.Constants (SomeNetwork, bch, btc, btcRegTest, someNetwork, withNetwork)
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
 import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.NodeFiles (undoChecksum)
 import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
@@ -33,10 +33,10 @@ import Haskoin.Store.Settled.RegtestReads (chainOf, filesOf)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.ByHand (block, plainTx, printf2, txWith, witnessTx)
 import Haskoin.Store.Settled.Scan.ByHand qualified as ByHand
-import Haskoin.Store.Settled.Scan.CompactCases
+import Haskoin.Store.Settled.Scan.KeyCases
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks (..), fileJobs, firstTxNumbers)
 import Haskoin.Store.Settled.Scan.RecordCases
-import Haskoin.Store.Settled.Scan.Reference (compactOf, routeOf)
+import Haskoin.Store.Settled.Scan.Reference (keyOf)
 import Haskoin.Transaction.Common
   ( LockTime (..),
     OutPoint (..),
@@ -95,7 +95,7 @@ spec = do
                       inputCount = 2,
                       outputCount = 2,
                       spendCount = 1,
-                      addressCount = 1,
+                      addressCount = 2,
                       keptCount = 1
                     },
                 -- The first transaction has 60 bytes and one output
@@ -115,10 +115,14 @@ spec = do
                 undoOffsets = VS.fromList [UndoOffset 1, UndoOffset 1],
                 -- The block is given transaction number 10 for its first
                 spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11 0],
-                -- The script hash bb...bb, in the class of script hashes
-                -- of Bitcoin. The first transaction has the output at
-                -- position 0 of the block, so this one is at position 1.
-                addresses = VS.fromList [AddressRecord 1918418687 bbAddress 5 1 3000000000 1],
+                -- The second transaction, number 11, spends the output of
+                -- the key hash aa...aa and pays to the script hash
+                -- bb...bb, with the output at position 1 of the block
+                addresses =
+                  VS.fromList
+                    [ AddressRecord (keyOfBytes ("00" <> T.replicate 40 "a")) 11 5000000000 Nothing,
+                      AddressRecord (keyOfBytes ("01" <> T.replicate 40 "b")) 11 3000000000 (Just 1)
+                    ],
                 -- The first output has an empty script, which has no
                 -- address and which anyone can spend
                 kept = VS.fromList [KeptOutput 5 0 5000000000 0 0 0]
@@ -162,30 +166,33 @@ spec = do
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b" <> "00000000"))
       it
-        "writes an address record as 68 bytes: the route, the compact address, the height and the position \
-        \taken from ffffffff, the amount and the output, each number most significant byte first"
+        "writes an address record as 28 bytes: the key, the number of the transaction taken from ffffffff, the amount \
+        \and the output, which is ffffffff for an input, each number most significant byte first"
         $
-        -- Height 5, position 1, 3,000,000,000 satoshis, which is b2d05e00
-        -- in hex, and output 1
+        -- Transaction 11 spends 5,000,000,000 satoshis, 12a05f200 in hex,
+        -- and pays 3,000,000,000, b2d05e00 in hex, to output 1
         fmap (bytesOf . (.addresses)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right
-            ( hex
-                ( "7258beff"
-                    <> "01"
-                    <> T.replicate 40 "b"
-                    <> T.replicate 46 "0"
-                    <> "fffffffa"
-                    <> "fffffffe"
-                    <> "00000000b2d05e00"
-                    <> "00000001"
+            ( fromShort (keyOfBytes ("00" <> T.replicate 40 "a"))
+                <> hex ("fffffff4" <> "000000012a05f200" <> "ffffffff")
+                <> fromShort (keyOfBytes ("01" <> T.replicate 40 "b"))
+                <> hex ("fffffff4" <> "00000000b2d05e00" <> "00000001")
+            )
+      forM_ storedForms $ \(what, stored, address) ->
+        it ("reads " <> what <> ": its address, if it has one, and the height and the amount before it") $
+          fmap
+            ( \scanned ->
+                ( VS.toList scanned.spends,
+                  scanned.totals.fees,
+                  [(record.key, record.amount) | record <- VS.toList scanned.addresses, record.output == Nothing]
                 )
             )
-      forM_ storedForms $ \(what, stored) ->
-        it ("steps over " <> what <> ", and gives the height and the amount that follow it") $
-          fmap
-            (\scanned -> (VS.toList scanned.spends, scanned.totals.fees))
             (kernelRecords btc (spending ("06" <> "00" <> "32" <> stored)))
-            `shouldBe` Right ([SpendRecord "1122334455667788" 3 2 11 0], 2000000000)
+            `shouldBe` Right
+              ( [SpendRecord "1122334455667788" 3 2 11 0],
+                2000000000,
+                [(keyOfBytes paid, 5000000000) | Just paid <- [address]]
+              )
       it "takes an output of the block itself: height 5 for a block of height 5" $
         -- 5 × 2 = 10
         fmap (VS.toList . (.spends)) (kernelRecords btc (spending ("0a" <> "00" <> "32" <> keyHash)))
@@ -216,14 +223,14 @@ spec = do
         -- 26 bytes of undo data and 32 of checksum are given: 27 bytes of
         -- undo data would leave 31 for the checksum
         scanBlockRecords
-          (addressKinds btc)
+          (addressKeys btc testSeed)
           (handJob (Just (UndoPlace 0 27)))
           handBlock
           (withChecksum parent (hex ("0101" <> spentOutput)))
           `shouldBe` Left (ScanError UndoOutsideBuffer 0)
       it "an undo record at a negative offset, before any read" $
         scanBlockRecords
-          (addressKinds btc)
+          (addressKeys btc testSeed)
           (handJob (Just (UndoPlace (-1) 26)))
           handBlock
           (withChecksum parent (hex ("0101" <> spentOutput)))
@@ -439,7 +446,7 @@ spec = do
                 (largestBlock these)
                 ( \arrays ->
                     withRecordScans
-                      (addressKinds btcRegTest)
+                      (addressKeys btcRegTest testSeed)
                       arrays
                       blockBytes
                       undoBytes
@@ -458,7 +465,7 @@ spec = do
       undoBytes <- loadUnmaskedUndoFile 2
       sizes <-
         withScanArrays (roomFor 4000000) $ \arrays -> withRecordScans
-          (addressKinds btcRegTest)
+          (addressKeys btcRegTest testSeed)
           arrays
           blockBytes
           undoBytes
@@ -483,21 +490,21 @@ spec = do
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 60 bytes for a transaction, 24 for a spend record, 68 for an address record and 28 for a kept output" $
-      -- 60 × 1 + 24 × 10 + 68 × 100 + 28 × 1,000 = 60 + 240 + 6,800 + 28,000
-      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 35100
+    it "counts 60 bytes for a transaction, 24 for a spend record, 28 for an address record and 28 for a kept output" $
+      -- 60 × 1 + 24 × 10 + 28 × 100 + 28 × 1,000 = 60 + 240 + 2,800 + 28,000
+      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 31100
 
-  describe "compactAddress" $ do
-    compactsOfExamples (compactAddress . addressKinds)
+  describe "scriptKey" $ do
+    keysOfExamples (\network -> scriptKey (addressKeys network testSeed))
     it "answers as haskoin-core on Bitcoin, on every script one step away from one of every kind" $
-      [script | script <- nearScripts, compactAddress (addressKinds btc) script /= compactOf btc script]
+      [script | script <- nearScripts, scriptKey (addressKeys btc testSeed) script /= keyOf btc testSeed script]
         `shouldBe` []
     it
       "answers as haskoin-core on Bitcoin Cash, on every script one step away from one of every kind, and with \
       \token prefixes"
       $ [ script
         | script <- nearScripts <> tokenScripts,
-          compactAddress (addressKinds bch) script /= compactOf bch script
+          scriptKey (addressKeys bch testSeed) script /= keyOf bch testSeed script
         ]
         `shouldBe` []
     prop
@@ -505,62 +512,11 @@ spec = do
       $ forAll anyScript
       $ \script ->
         counterexample (show (BS.unpack script)) $
-          compactAddress (addressKinds btc) script === compactOf btc script
+          scriptKey (addressKeys btc testSeed) script === keyOf btc testSeed script
     prop "answers as haskoin-core on Bitcoin Cash, on scripts of every kind, with and without a token prefix" $
       forAll (anyScript >>= withToken) $ \script ->
         counterexample (show (BS.unpack script)) $
-          compactAddress (addressKinds bch) script === compactOf bch script
-
-  describe "addressRoute" $ do
-    forM_ routeExamples $ \(what, chain, compact, route) ->
-      it ("gives " <> what) $ addressRoute (withNetwork chain addressKinds) compact `shouldBe` route
-    it
-      "gives the route of the table of the classes to the compact address of every script one step away from one \
-      \of every kind, on both chains"
-      $ concat
-        [ withNetwork chain $ \network ->
-            [ (network.name, compact)
-            | script <- nearScripts <> tokenScripts,
-              Just compact <- [compactOf network script],
-              addressRoute (addressKinds network) compact /= routeOf network compact
-            ]
-        | chain <- bothChains
-        ]
-        `shouldBe` []
-    it "gives the sorted compact addresses of all those scripts routes that never fall, on both chains" $
-      [ chain.name
-      | chain <- bothChains,
-        let kinds = withNetwork chain addressKinds
-            compacts = [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress kinds script]],
-        not (isSorted (map (addressRoute kinds) (sort compacts)))
-      ]
-        `shouldBe` []
-    prop
-      "gives the route of the table of the classes on Bitcoin and on Bitcoin Cash, to the compact address of any \
-      \script"
-      $ forAll anyScript
-      $ \script ->
-        counterexample (show (BS.unpack script)) $
-          -- The route of the kernel and the one of the table, for the
-          -- compact address that the script has on each chain
-          let routes =
-                concat
-                  [ withNetwork chain $ \network ->
-                      [ (addressRoute (addressKinds network) compact, routeOf network compact)
-                      | Just compact <- [compactOf network script]
-                      ]
-                  | chain <- bothChains
-                  ]
-           in map fst routes === map snd routes
-    prop "gives sorted compact addresses routes that never fall, on Bitcoin and on Bitcoin Cash" $
-      forAll (vectorOf 50 (anyScript >>= withToken)) $ \scripts ->
-        let rising kinds = isSorted (map (addressRoute kinds) (sort (concatMap (compactsOn kinds) scripts)))
-            compactsOn kinds script = [compact | Just compact <- [compactAddress kinds script]]
-         in rising (addressKinds btc) .&&. rising (addressKinds bch)
-
--- | Bitcoin and Bitcoin Cash, for a test of both chains.
-bothChains :: [SomeNetwork]
-bothChains = [someNetwork btc, someNetwork bch]
+          scriptKey (addressKeys bch testSeed) script === keyOf bch testSeed script
 
 -- | The bytes of an array of records, as the kernel wrote them.
 bytesOf :: (VS.Storable a) => VS.Vector a -> ByteString
@@ -651,76 +607,25 @@ handJob undo =
       merkleRoot = "217fec13248a9f8f423ab8a6c8348c7a98d77ccc6e1b97b514ec47b7f3b0b76a"
     }
 
--- | Scripts as the undo data stores them, each of which the scan steps
--- over to the next spent output.
-storedForms :: [(String, Text)]
+-- | Scripts as the undo data stores them, each with the bytes of its
+-- address in hex, if it has one.
+storedForms :: [(String, Text, Maybe Text)]
 storedForms =
-  [ ("form 1, a script hash", "01" <> T.replicate 40 "a"),
-    ("form 2, a public key of 33 bytes", "02" <> T.replicate 64 "a"),
-    ("form 3, a public key of 33 bytes", "03" <> T.replicate 64 "a"),
-    ("form 4, a public key of 65 bytes, with an x that is on the curve or not", "04" <> T.replicate 64 "0"),
-    ("form 5, a public key of 65 bytes", "05" <> T.replicate 64 "a"),
+  [ ("form 1, a script hash", "01" <> T.replicate 40 "a", Just ("01" <> T.replicate 40 "a")),
+    ("form 2, a public key of 33 bytes", "02" <> T.replicate 64 "a", Nothing),
+    ("form 3, a public key of 33 bytes", "03" <> T.replicate 64 "a", Nothing),
+    ("form 4, a public key of 65 bytes, with an x that is on the curve or not", "04" <> T.replicate 64 "0", Nothing),
+    ("form 5, a public key of 65 bytes", "05" <> T.replicate 64 "a", Nothing),
     -- 22 bytes: form 22 + 6 = 28, 1c in hex
-    ("a witness program of version 0 and 20 bytes, stored as it is", "1c" <> "0014" <> T.replicate 40 "a"),
+    ("a witness program of version 0 and 20 bytes, stored as it is", "1c" <> "0014" <> T.replicate 40 "a", Just ("02" <> T.replicate 40 "a")),
     -- 1 byte: form 7
-    ("the script OP_1, stored as it is", "07" <> "51"),
+    ("the script OP_1, stored as it is", "07" <> "51", Nothing),
     -- No byte: form 6
-    ("an empty script", "06"),
+    ("an empty script", "06", Nothing),
     -- 25 bytes: form 31, 1f in hex. The node never stores this script as
     -- it is, but a reader of the format must take it.
-    ("a key hash script that is stored as it is", "1f" <> "76a914" <> T.replicate 40 "a" <> "88ac")
+    ("a key hash script that is stored as it is", "1f" <> "76a914" <> T.replicate 40 "a" <> "88ac", Just ("00" <> T.replicate 40 "a"))
   ]
-
--- | Compact addresses with the route that each must have.
-routeExamples :: [(String, SomeNetwork, CompactAddress, Word32)]
-routeExamples =
-  [ ("0 to the lowest key hash on Bitcoin", someNetwork btc, "00", 0),
-    ( "the end of its range less a step of 77 to the highest key hash on Bitcoin, where key hashes have 30 %",
-      someNetwork btc,
-      fromString ("00" <> replicate 40 'f'),
-      1288490111
-    ),
-    ("the start of its range, 30 % of 2^32, to the lowest script hash on Bitcoin", someNetwork btc, "01", 1288490188),
-    ( "the start of the class of tag 04 below Taproot, 78 % of 2^32, to the pay-to-anchor script on Bitcoin",
-      someNetwork btc,
-      "0401024e73",
-      3350074490
-    ),
-    ( "the same route to every address of the class below Taproot: version 0 of 40 bytes",
-      someNetwork btc,
-      fromString ("040028" <> replicate 80 'f'),
-      3350074490
-    ),
-    ( "a route spread from 79 % of 2^32 by the first 3 bytes of its program to a Taproot address",
-      someNetwork btc,
-      fromString ("040120" <> replicate 64 'a'),
-      3937053321
-    ),
-    ( "the start of the class above Taproot, 98 % of 2^32, to a witness program of version 2",
-      someNetwork btc,
-      fromString ("040220" <> replicate 64 'a'),
-      4209067950
-    ),
-    ( "a route spread from 97 % of 2^32 to a script hash of 256 bits on Bitcoin Cash",
-      someNetwork bch,
-      fromString ("05" <> replicate 64 'a'),
-      4252017617
-    ),
-    ( "a route spread over 80 % of 2^32 to a key hash on Bitcoin Cash",
-      someNetwork bch,
-      fromString ("00" <> replicate 40 'a'),
-      2290649087
-    ),
-    ( "a route in the range of 0.4 % that a witness program of 20 bytes keeps on Bitcoin Cash",
-      someNetwork bch,
-      fromString ("02" <> replicate 40 'a'),
-      4091672176
-    )
-  ]
-
--- | Whether numbers never fall.
-isSorted :: [Word32] -> Bool
-isSorted numbers = and (zipWith (<=) numbers (drop 1 numbers))
 
 -- | The large blocks of the regtest node, with the three bytes that start
 -- each of their counts that takes three: 302 outputs (@fd2e01@) and a
@@ -1186,7 +1091,7 @@ forEachFile capacity check = do
     batches <-
       withScanArrays (capacity jobs) $ \arrays ->
         withRecordScans
-          (addressKinds btcRegTest)
+          (addressKeys btcRegTest testSeed)
           arrays
           blockBytes
           undoBytes
@@ -1217,10 +1122,6 @@ data StoredScript
   | -- | any other script, as it is
     WholeScript !ByteString
   deriving (Eq, Show)
-
--- | The compact address of the script hash bb...bb.
-bbAddress :: CompactAddress
-bbAddress = fromString ("01" <> replicate 40 'b')
 
 -- | What a scan is asked for these bytes alone, said to hold this count
 -- of transactions, at height 5 after 'parent'. A block of 2 to 10

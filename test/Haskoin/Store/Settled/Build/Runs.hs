@@ -58,6 +58,7 @@ import Haskoin.Store.Settled.Build.Spenders qualified as Spenders
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
 import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord)
+import Haskoin.Store.Settled.Scan.RecordCases (testSeed)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -123,7 +124,7 @@ overwriteSpends folders marker range at bytes = do
         transactions = marker.transactions,
         inputs = marker.inputs,
         outputs = marker.outputs,
-        fundings = marker.fundings,
+        addressCounts = marker.addressCounts,
         heightRanges = marker.heightRanges,
         spendCounts = marker.spendCounts,
         spendPieces = marker.spendPieces V.// [(range, pieces)]
@@ -155,13 +156,14 @@ overwriteAt path at bytes = do
 replacedAt :: Int -> ByteString -> ByteString -> ByteString
 replacedAt at bytes file = BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file
 
--- | A plan of three scans, with these ranges of heights and these bytes
+-- | A plan of three scans and three buckets of addresses, with these ranges of heights and these bytes
 -- for each buffer.
 planWith :: [BlockHeight] -> Int -> Plan
 planWith ranges bufferBytes =
   Plan
     { scanners = 3,
       heightRanges = VU.fromList ranges,
+      addressBuckets = 3,
       bufferBytes
     }
 
@@ -170,13 +172,14 @@ planWith ranges bufferBytes =
 plain :: Plan
 plain = planWith [0, 100, 200] 136
 
--- | One scan of one file at a time and one range of heights: the
+-- | One scan of one file at a time one range of heights and one bucket of addresses: the
 -- records are in the files in the order of the scan.
 inOrder :: Plan
 inOrder =
   Plan
     { scanners = 1,
       heightRanges = VU.fromList [0],
+      addressBuckets = 1,
       bufferBytes = 4096
     }
 
@@ -190,11 +193,11 @@ surveyed :: FilePath -> IO (BlockReader 'BtcRegTest, Survey)
 surveyed path = (,) <$> openRegtest path <*> surveyOf path
 
 -- | Step 2 with a plan on the main chain of a folder of the regtest
--- network, with the doubts of its survey, into the folders of a test.
+-- network, with 'testSeed' and the doubts of its survey, into the folders of a test.
 scanInto :: FilePath -> Plan -> FilePath -> IO (Either ScanFailure Scanned)
 scanInto out plan path = do
   (folder, survey) <- surveyed path
-  scanWithPlan plan (foldersIn out) folder (bestChain survey.tree survey.pairing) survey.pairing.doubts (\_ -> pure ())
+  scanWithPlan plan (foldersIn out) testSeed folder (bestChain survey.tree survey.pairing) survey.pairing.doubts (\_ -> pure ())
 
 -- | Step 2 into a new temporary folder, which must succeed: the action
 -- gets the folders and what the step gives.

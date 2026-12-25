@@ -24,9 +24,9 @@
 -- * t'UndoOffset': where the coins that each transaction spends start in
 --   the undo data of its block, so that they are a read of their own.
 -- * t'SpendRecord': which output each input spends, for the spenders.
--- * t'AddressRecord': which outputs pay to each address, for the
---   histories, the balances and the unspent outputs. The transactions
---   that spend from an address come from the spenders of its outputs.
+-- * t'AddressRecord': what each output pays to an address and what each
+--   input spends from one, for the histories, the balances and the unspent
+--   outputs.
 -- * t'KeptOutput': what the unspent outputs need besides: the outputs
 --   that can be spent and have no address, and the scripts with a token
 --   prefix.
@@ -65,14 +65,15 @@
 -- * a t'SpendRecord' is the height, the start of the id, the index of the
 --   output, the spender and its input: its first 12 bytes sort the spends
 --   of a range of heights by block, then by id;
--- * a t'AddressRecord' is the route, the compact address, then the
---   inverted height and position: its first 56 bytes sort the outputs of
---   each address, the newest first.
+-- * a t'AddressRecord' is the key of the address, then the inverted number
+--   of the transaction: its first 16 bytes sort the history of each
+--   address, the newest first.
 --
 -- A t'KeptOutput' is not sorted, and has the same order of bytes.
 --
--- The first 4 bytes of a spend record are the number that names its
--- bucket, the height ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
+-- The first 4 bytes of a record name its bucket: the height of a spend
+-- record, and the start of the key of an address record
+-- ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
 -- records that only turned their bytes is what this layout saves.
 --
 -- A t'TxPlace' and a t'UndoOffset' are not sorted: they are read back by
@@ -93,8 +94,6 @@ module Haskoin.Store.Settled.Scan.BuildRecord
 
     -- * The records of an input or an output
     SpendRecord (..),
-    CompactAddress (..),
-    compactAddressSize,
     AddressRecord (..),
     KeptOutput (..),
 
@@ -112,7 +111,7 @@ import Data.Maybe (fromMaybe)
 import Data.String (IsString (..))
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Marshal.Utils (copyBytes, fillBytes)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHeight)
@@ -265,103 +264,40 @@ instance Storable SpendRecord where
     pokeNumber MostFirst p 16 4 spend.spender
     pokeNumber MostFirst p 20 4 spend.input
 
--- | The compact address of an output script: the serialization of its
--- address in haskoin-core (@Serial Address@), with the length of a
--- witness program of version 1 to 16 in one byte where haskoin-core
--- writes it in eight, and zeros after it up to 'compactAddressSize'
--- bytes. A tag byte, then:
---
--- * @00@, a key hash: its 20 bytes;
--- * @01@, a script hash: its 20 bytes;
--- * @02@, a witness program of version 0 and 20 bytes;
--- * @03@, a witness program of version 0 and 32 bytes;
--- * @04@, a witness program of version 1 to 16: the version, one byte of
---   length (2 to 40), the program;
--- * @05@, a script hash of 256 bits, on Bitcoin Cash: its 32 bytes.
---
--- Its bytes sort as the serializations do, so the address records sort
--- as the keys of the database that are written from them, with the
--- length of eight bytes put back. A record of fixed size is the reason
--- for the short length: the serialization is up to 50 bytes, and the
--- longest compact address 43. The C header says more, and
--- 'Haskoin.Store.Settled.Kernel.ScanRecords.compactAddress' computes it.
---
--- It is ordered as its bytes are. It shows and reads as the hex of its
--- bytes; a literal that is not hex is a mistake in the program and stops
--- it, and one that is short is padded with zeros.
-newtype CompactAddress = CompactAddress ShortByteString
-  deriving (Eq, Ord)
-
--- | The hex of the 44 bytes, in quotes.
-instance Show CompactAddress where
-  showsPrec _ (CompactAddress bytes) = shows (encodeHex (fromShort bytes))
-
--- | From the hex of the bytes, padded with zeros to 44.
-instance IsString CompactAddress where
-  fromString hex = CompactAddress (padded (toShort parsed))
-    where
-      parsed = fromMaybe (error ("not the hex of a compact address: " <> hex)) (decodeHex (fromString hex))
-      padded short = short <> SBS.replicate (compactAddressSize - SBS.length short) 0
-
-instance Storable CompactAddress where
-  sizeOf _ = compactAddressSize
-  alignment _ = 1
-  peek p = CompactAddress <$> peekBytes p 0 compactAddressSize
-  poke p (CompactAddress bytes) = do
-    fillBytes p 0 compactAddressSize
-    pokeBytes p 0 compactAddressSize bytes
-
--- | Bytes of a compact address.
-compactAddressSize :: Int
-compactAddressSize = 44
-
--- | An output that pays to an address.
--- @struct haskoin_store_scan_address@, 68 bytes: the route, the compact
--- address, the height and the position of its transaction inverted as in
--- a t'TxRow', the amount and the output, each number with its most
--- significant byte first. The first 56 bytes sort the outputs of an
--- address, the newest transaction first.
---
--- Only the outputs have records: the transactions that spend from an
--- address are found from the spenders of its outputs, which the join of
--- the spend records gives.
+-- | What a transaction pays to an address with one output, or spends from
+-- it with one input. @struct haskoin_store_scan_address@, 28 bytes: the key
+-- of the address, the number of the transaction inverted, the amount, and
+-- the position of the output, each number with its most significant byte
+-- first. So the records sort by address, the newest transaction first.
 data AddressRecord = AddressRecord
-  { -- | 'Haskoin.Store.Settled.Kernel.ScanRecords.addressRoute' of the
-    -- address: the number that names its bucket, and that keeps the order
-    -- of the addresses
-    route :: !Word32,
-    address :: !CompactAddress,
-    -- | the height of the block of the transaction
-    height :: !BlockHeight,
-    -- | the position of the transaction in its block
-    position :: !Word32,
+  { -- | the 12 bytes of the key of the address in the database
+    -- ('Haskoin.Store.Settled.Kernel.ScanRecords.scriptKey')
+    key :: !ShortByteString,
+    -- | the number of the transaction that pays or spends
+    tx :: !Word32,
     -- | the amount of the output in satoshis
     amount :: !Word64,
-    -- | The position of the output among the outputs of its block: the
+    -- | For an output, its position among the outputs of its block: the
     -- count of the outputs of the transactions before, plus its index in
-    -- its transaction.
-    output :: !Word32
+    -- its transaction. 'Nothing' for an input.
+    output :: !(Maybe Word32)
   }
   deriving (Eq, Show)
 
 instance Storable AddressRecord where
-  sizeOf _ = 68
+  sizeOf _ = 28
   alignment _ = 1
   peek p = do
-    route <- peekNumber MostFirst p 0 4
-    address <- peek (p `plusPtr` 4)
-    height <- complement <$> peekNumber MostFirst p 48 4
-    position <- complement <$> peekNumber MostFirst p 52 4
-    amount <- peekNumber MostFirst p 56 8
-    output <- peekNumber MostFirst p 64 4
-    pure AddressRecord {route, address, height, position, amount, output}
+    key <- peekBytes p 0 12
+    tx <- complement <$> peekNumber MostFirst p 12 4
+    amount <- peekNumber MostFirst p 16 8
+    output <- peekNumber MostFirst p 24 4
+    pure AddressRecord {key, tx, amount, output = if output == maxBound then Nothing else Just output}
   poke p record = do
-    pokeNumber MostFirst p 0 4 record.route
-    poke (p `plusPtr` 4) record.address
-    pokeNumber MostFirst p 48 4 (complement record.height)
-    pokeNumber MostFirst p 52 4 (complement record.position)
-    pokeNumber MostFirst p 56 8 record.amount
-    pokeNumber MostFirst p 64 4 record.output
+    pokeBytes p 0 12 record.key
+    pokeNumber MostFirst p 12 4 (complement record.tx)
+    pokeNumber MostFirst p 16 8 record.amount
+    pokeNumber MostFirst p 24 4 (fromMaybe maxBound record.output)
 
 -- | An output that the unspent outputs of the database need more of than
 -- its address record says. @struct haskoin_store_scan_kept@, 28 bytes: the
@@ -547,7 +483,8 @@ data BlockRecords = BlockRecords
     undoOffsets :: !(VS.Vector UndoOffset),
     -- | one for each input but the one of the coinbase
     spends :: !(VS.Vector SpendRecord),
-    -- | one for each output that has an address
+    -- | one for each output that has an address, and for each input that
+    -- spends one
     addresses :: !(VS.Vector AddressRecord),
     -- | the outputs that the scan keeps for the unspent outputs
     kept :: !(VS.Vector KeptOutput)

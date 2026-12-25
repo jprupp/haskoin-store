@@ -6,9 +6,7 @@ module Haskoin.Store.Settled.Build.PackedSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BSI
-import Data.ByteString.Short qualified as SBS
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word8)
 import Foreign.Storable (Storable)
 import Haskoin.Store.Settled.Build.Packed
 import Haskoin.Store.Settled.Build.Runs (packed, unpacked)
@@ -20,16 +18,16 @@ spec :: Spec
 spec = describe "the packed records" $ do
   it "give back spends with the smallest and the largest numbers, in any order" $
     roundTrip spendForm edgeSpends `shouldReturn` Just edgeSpends
-  it "give back fundings with the smallest and the largest numbers, and addresses of every kind and size" $
-    roundTrip fundingForm edgeFundings `shouldReturn` Just edgeFundings
+  it "give back address records with the smallest and the largest numbers, made and spent, and with any key" $
+    roundTrip addressForm edgeAddresses `shouldReturn` Just edgeAddresses
   it "are no bytes for no record" $
     BS.concat <$> packed spendForm (bytesOf ([] :: [SpendRecord])) `shouldReturn` ""
   it "take no more than the most that their kind says, and 8 bytes for the head of the block" $ do
     let most form records = 8 + form.mostPacked * length records
     spends <- BS.concat <$> packed spendForm (bytesOf edgeSpends)
     BS.length spends `shouldSatisfy` (<= most spendForm edgeSpends)
-    fundings <- BS.concat <$> packed fundingForm (bytesOf edgeFundings)
-    BS.length fundings `shouldSatisfy` (<= most fundingForm edgeFundings)
+    addresses <- BS.concat <$> packed addressForm (bytesOf edgeAddresses)
+    BS.length addresses `shouldSatisfy` (<= most addressForm edgeAddresses)
   it "of more spends than one block holds are in several blocks, each no larger than the buffer, and come back" $ do
     blocks <- packed spendForm (bytesOf manySpends)
     length blocks `shouldSatisfy` (> 1)
@@ -55,28 +53,15 @@ edgeSpends =
     <> [SpendRecord "0000000000000000" 5 1 spender 0 | spender <- edges]
     <> [SpendRecord "22488efb894b3fa9" 5 1 7 input | input <- edges]
 
-edgeFundings :: [AddressRecord]
-edgeFundings =
-  [AddressRecord 0 address 5 1 9 2 | address <- addresses]
-    <> [AddressRecord 0 (addressOf 0 20) height 1 9 2 | height <- edges]
-    <> [AddressRecord 0 (addressOf 0 20) 5 position 9 2 | position <- edges]
-    <> [AddressRecord 0 (addressOf 0 20) 5 1 amount 2 | amount <- edges]
-    <> [AddressRecord 0 (addressOf 0 20) 5 1 9 output | output <- edges]
+edgeAddresses :: [AddressRecord]
+edgeAddresses =
+  [AddressRecord key 5 9 (Just 2) | key <- ["\xa9\x1d\xf0\x9c\x9a\xac\xb4\xd6\x00\x11\x22\x33", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", anyKey]]
+    <> [AddressRecord anyKey tx 9 (Just 2) | tx <- edges]
+    <> [AddressRecord anyKey 5 amount (Just 2) | amount <- edges]
+    -- The largest position is the mark of a spend
+    <> [AddressRecord anyKey 5 9 output | output <- Nothing : map Just (filter (< maxBound) edges)]
   where
-    addresses =
-      [addressOf tag size | (tag, size) <- [(0, 20), (1, 20), (2, 20), (3, 32), (5, 32), (6, 43), (255, 43)]]
-        <> [program size | size <- [2, 20, 40]]
-
--- | An address of a kind, with this many bytes after the byte of the kind.
-addressOf :: Word8 -> Int -> CompactAddress
-addressOf tag size = padded (BS.cons tag (BS.replicate size 0xab))
-
--- | A witness program of this many bytes of a version of its own.
-program :: Int -> CompactAddress
-program size = padded (BS.pack [4, 16, fromIntegral size] <> BS.replicate size 0xcd)
-
-padded :: ByteString -> CompactAddress
-padded bytes = CompactAddress (SBS.toShort (bytes <> BS.replicate (44 - BS.length bytes) 0))
+    anyKey = "\0\0\0\0\0\0\0\0\0\0\0\0"
 
 -- | Spends in the order of a scan, of outputs of 5,000 blocks.
 manySpends :: [SpendRecord]
