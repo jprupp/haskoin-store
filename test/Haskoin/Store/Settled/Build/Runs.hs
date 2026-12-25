@@ -11,7 +11,6 @@ module Haskoin.Store.Settled.Build.Runs
     foldersIn,
     surveyed,
     recordsOf,
-    spendsOf,
     writtenFiles,
     overwriteAt,
 
@@ -46,7 +45,6 @@ import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders qualified as Spenders
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
-import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -54,20 +52,6 @@ import System.FilePath ((</>))
 recordsOf :: (Storable a) => FilePath -> IO [a]
 recordsOf path =
   maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< BS.readFile path
-
--- | The spends of a file of the scan. Each is its record of 24 bytes, then
--- the 4 bytes of the fee of its spender.
-spendsOf :: FilePath -> IO [(SpendRecord, ByteString)]
-spendsOf path = split =<< BS.readFile path
-  where
-    split bytes
-      | BS.null bytes = pure []
-      | otherwise = do
-          let (record, rest) = BS.splitAt 24 bytes
-              (fee, others) = BS.splitAt 4 rest
-          case VS.toList <$> storedRecords record of
-            Just [spend] | BS.length fee == 4 -> ((spend, fee) :) <$> split others
-            _ -> fail (path <> " does not hold whole spends")
 
 -- | Every file under a folder, by its path from the folder, with its
 -- bytes.

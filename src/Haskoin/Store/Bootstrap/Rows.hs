@@ -17,8 +17,7 @@
 --
 -- A bucket file holds the address records of a share of the address keys,
 -- in no order ("Haskoin.Store.Bootstrap.Spread"). A record has all that
--- the rows need of its output, the fee of its spender too, so a bucket is
--- complete: its task reads the one file, from start to end, and nothing
+-- the rows need of its output, so a bucket is complete: its task reads the one file, from start to end, and nothing
 -- at a random place.
 --
 -- The buckets rise with the keys. So the records that the tasks make,
@@ -61,10 +60,9 @@ import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, fundingSize, spreadFundings)
-import Haskoin.Store.Database.Records (BalVal (..), addressKeySize, entryOf, pokeBalance, pokeEntry, spanOf)
+import Haskoin.Store.Database.Records (BalVal (..), Entry (..), addressKeySize, pokeBalance, pokeEntry, spanOf)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
-import Haskoin.Store.Settled.Build.ScanFiles (LargeFees, feeFrom)
 import Haskoin.Store.Settled.Build.Tasks (giveRoom, inOrder, newRoom, takeRoom)
 import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
@@ -117,10 +115,10 @@ addressTaskBytes bucket = (2 * entrySize + recordsBound) * (bucket `div` address
 -- | The most bytes that an address record gives the buffer of a task: a
 -- row of its own for the transaction that pays, and for the one that
 -- spends, and a balance of its own. Each of the three has 20 bytes before
--- its value ('valueAt'); the entries are of 11 and 20 bytes, and the five
+-- its value ('valueAt'); an entry is of 11 bytes, and the five
 -- numbers of the balance of 10, 1, 5, 5 and 10.
 recordsBound :: Int
-recordsBound = (20 + 11) + (20 + 20) + (20 + 31)
+recordsBound = (20 + 11) + (20 + 11) + (20 + 31)
 
 -- | Gives an action the records of the run @addresses@, in the order of
 -- the run, from the buckets of the address records of the spread, in the
@@ -129,7 +127,7 @@ recordsBound = (20 + 11) + (20 + 20) + (20 + 31)
 -- its history, the newest entry first
 -- ('Haskoin.Store.Database.Records.rowKey'), as the steps of every block
 -- leave them combined. An entry is a transaction of the address: what it
--- paid to it, and what it spent of it, with its fee. Deletes the buckets.
+-- paid to it, and what it spent of it. Deletes the buckets.
 --
 -- A bucket is a task, on so many threads. The tasks take their memory in
 -- the order of the buckets ('addressTaskBytes'), and one that needs more
@@ -139,21 +137,19 @@ addressRecordsOf ::
   Int ->
   -- | the memory of the tasks, in bytes
   Int ->
-  -- | the fees that 4 bytes do not hold
-  LargeFees ->
   -- | the bits of a span
   Int ->
   [FilePath] ->
   -- | called by one thread, with a key and its value
   (ByteString -> ByteString -> IO ()) ->
   IO ()
-addressRecordsOf threads memory large bits buckets put = do
+addressRecordsOf threads memory bits buckets put = do
   room <- newRoom shared
   sizes <- mapM sizeOf buckets
   let share = min shared . addressTaskBytes
       -- a task gives back what its buffer does not hold as soon as it ends
       make (bucket, size) = do
-        records <- addressRows bucket large bits size
+        records <- addressRows bucket bits size
         let held = min (share size) records.size
         giveRoom room (share size - held)
         pure (records, held)
@@ -212,12 +208,10 @@ eachRecord records put = withForeignPtr records.bytes (go 0)
 -- +------+------+-----------------------------------------------------+
 -- | 16   | 8    | the amount                                          |
 -- +------+------+-----------------------------------------------------+
--- | 24   | 4    | for a spend, the fee as the address record has it   |
--- +------+------+-----------------------------------------------------+
--- | 28   | 4    | what the entry is: 'unspent', 'spentLater', 'spend' |
+-- | 24   | 4    | what the entry is: 'unspent', 'spentLater', 'spend' |
 -- +------+------+-----------------------------------------------------+
 entrySize :: Int
-entrySize = 32
+entrySize = 28
 
 -- | The kinds of an entry: an output paid to the address, that nothing
 -- spends or that a transaction spends, and a spend of an output of it.
@@ -228,8 +222,8 @@ spend = 2
 
 -- | The records of the run from a bucket file of this many bytes, which is
 -- deleted.
-addressRows :: FilePath -> LargeFees -> Int -> Int -> IO Records
-addressRows path large bits size = do
+addressRows :: FilePath -> Int -> Int -> IO Records
+addressRows path bits size = do
   unless (size `mod` addressRecordSize == 0) $ refuse "a bucket file does not hold whole records"
   withMemory (2 * entrySize * count) $ \entries -> do
     -- The records are in the second half, and the entries of each go before
@@ -262,19 +256,17 @@ addressRows path large bits size = do
           payer <- peekBE32 record 12
           amount <- peekByteOff record 16 :: IO Word64
           spender <- peekBE32 record 24
-          fee <- peekByteOff record 28 :: IO Word32
-          let entry at number paid kind = do
+          let entry at number kind = do
                 pokeByteOff at 0 key
                 pokeByteOff at 8 keyEnd
                 pokeBE32 at 12 (complement number)
                 pokeByteOff at 16 amount
-                pokeByteOff at 24 (paid :: Word32)
-                pokeByteOff at 28 (kind :: Word32)
+                pokeByteOff at 24 (kind :: Word32)
           if spender == noSpender
-            then entry to payer 0 unspent >> fill records (to `plusPtr` entrySize) (i + 1)
+            then entry to payer unspent >> fill records (to `plusPtr` entrySize) (i + 1)
             else do
-              entry to payer 0 spentLater
-              entry (to `plusPtr` entrySize) spender fee spend
+              entry to payer spentLater
+              entry (to `plusPtr` entrySize) spender spend
               fill records (to `plusPtr` (2 * entrySize)) (i + 1)
 
     -- Writes the records of the addresses whose entries are from a place
@@ -307,7 +299,7 @@ addressRows path large bits size = do
               -- the first one
               number <- (+ 1) . fromIntegral <$> peekBE32 at 12
               amount <- peekBE64 at 16
-              kind <- peekByteOff at 28 :: IO Word32
+              kind <- peekByteOff at 24 :: IO Word32
               let next = at `plusPtr` entrySize
                   seen = if number == before then txs else txs + 1
               if
@@ -346,30 +338,22 @@ addressRows path large bits size = do
               pokeEntry bits entry out >>= row sp next end
 
     -- The entries of one transaction, added up
-    transaction number start end = go start 0 0 Nothing
+    transaction number start end = go start 0 0
       where
-        go !at !paid !spent !record = do
+        go !at !paid !spent = do
           same <- if at < end then (== number) <$> numberAt at else pure False
           if not same
-            then do
-              fee <- if spent > 0 then maybe (pure 0) (feeOf number) record else pure 0
-              pure (entryOf number paid spent fee, at)
+            then pure (Entry {number, paid, spent}, at)
             else do
               amount <- peekBE64 at 16
-              kind <- peekByteOff at 28 :: IO Word32
+              kind <- peekByteOff at 24 :: IO Word32
               let next = at `plusPtr` entrySize
               if kind == spend
-                then peekByteOff at 24 >>= go next paid (spent + amount) . Just
-                else go next (paid + amount) spent record
+                then go next paid (spent + amount)
+                else go next (paid + amount) spent
 
     numberAt :: Ptr Word8 -> IO Word64
     numberAt at = fromIntegral . complement <$> peekBE32 at 12
-
-    feeOf number record =
-      maybe
-        (refuse ("the fee of transaction " <> show number <> " is not in the file of the large fees"))
-        pure
-        (feeFrom large (fromIntegral number) record)
 
 -- | Writes the size of the value of the record at a place, by the place
 -- where the value ends.

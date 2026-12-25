@@ -10,12 +10,10 @@
 module Haskoin.Store.Settled.Build.ScanSpec (spec) where
 
 import Control.Monad (forM, forM_)
-import Data.Bits (shiftR)
 import Data.ByteString qualified as BS
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Data.Maybe (fromMaybe)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Network.Constants (btcRegTest)
@@ -80,20 +78,6 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
           `shouldReturn` BS.concat
             [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
   it
-    "puts after each spend record the fee that chain.json gives its spender, in 4 bytes, least significant first, and \
-    \lists no large fee"
-    $ \reference ->
-      scanned plain blocksFolder $ \folders _ -> do
-        readLargeFees folders `shouldReturn` Right mempty
-        spends <- concat <$> forM [0 .. 2] (spendsOf . spendsFile folders)
-        let fees = [fromMaybe 0 tx.fee | node <- reference.nodes, tx <- node.transactions]
-        length spends `shouldBe` 836
-        map snd spends
-          `shouldBe` [ BS.pack [fromIntegral (fee `shiftR` (8 * k)) | k <- [0 .. 3]]
-                     | (spend, _) <- spends,
-                       let fee = fees !! fromIntegral spend.spender
-                     ]
-  it
     "writes to totals.dat, at 52 times its height, what chain.json gives each block: its transactions, its weight, \
     \its fees, the amount of its outputs, its inputs and its outputs"
     $ \reference ->
@@ -125,14 +109,14 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
       scanned plain blocksFolder $ \folders _ ->
         recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
   it
-    "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 23,408 bytes of spend \
+    "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 20,064 bytes of spend \
     \records and 21,012 of flat files"
     $ \_ ->
       scanned plain blocksFolder $ \_ done ->
-        -- Spend records: 836 × 28 = 23,408. Flat files: 2 ×
+        -- Spend records: 836 × 24 = 20,064. Flat files: 2 ×
         -- 530 × 8 + 241 × 52 = 8,480 + 12,532.
         fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-          `shouldBe` Just (239090, 39525, 23408, 21012)
+          `shouldBe` Just (239090, 39525, 20064, 21012)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -160,7 +144,7 @@ bucketsSpec = describe "the files of records of scanWithPlan" $ do
         -- i["prevout"]["height"] < 200 else 2 for i in ins)
         VU.toList done.marker.spendCounts `shouldBe` [24, 806, 6]
         forM_ [(0, 0, 99), (1, 100, 199), (2, 200, 240)] $ \(range, from, to) ->
-          fmap (inFixedOrder . map fst) (spendsOf (spendsFile folders range))
+          fmap (inFixedOrder @SpendRecord) (recordsOf (spendsFile folders range))
             `shouldReturn` inFixedOrder
               [ spend
               | block <- reference.records,
@@ -179,16 +163,16 @@ bucketsSpec = describe "the files of records of scanWithPlan" $ do
       everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "writes the same records with 25 ranges of 10 heights and buffers of one record" $
     \reference ->
-      -- A buffer of 28 bytes holds one spend record: each is a write of
+      -- A buffer of 24 bytes holds one spend record: each is a write of
       -- its own
-      scanned (planWith [0, 10 .. 240] 28) blocksFolder $ \folders done -> do
+      scanned (planWith [0, 10 .. 240] 24) blocksFolder $ \folders done -> do
         VU.length done.marker.spendCounts `shouldBe` 25
         everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "puts in each of 25 ranges of 10 heights only the spends of outputs of these heights" $ \_ ->
     scanned (planWith [0, 10 .. 240] 68) blocksFolder $ \folders _ ->
       forM_ [0 .. 24] $ \range -> do
-        spends <- map fst <$> spendsOf (spendsFile folders range)
-        [fromIntegral spend.height `div` 10 | spend <- spends] `shouldSatisfy` all (== range)
+        spends <- recordsOf (spendsFile folders range)
+        [fromIntegral spend.height `div` 10 | spend <- spends :: [SpendRecord]] `shouldSatisfy` all (== range)
 
 -- | A chain with no undo record.
 oneBlockSpec :: Spec
@@ -326,7 +310,6 @@ doubtSpec = describe "a block of a doubt" $ do
         map fst written
           `shouldBe` sort
             ( ["build/scan/facts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
-                <> ["build/scan/fees-large.dat"]
                 <> ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> [ "build/scan/settled.dat",
                      "build/scan/spends/00000.dat",
@@ -373,7 +356,7 @@ everyRecord folders marker = do
   spends <-
     forM
       [0 .. VU.length marker.spendCounts - 1]
-      (\range -> map fst <$> spendsOf (spendsFile folders range))
+      (\range -> recordsOf (spendsFile folders range) :: IO [SpendRecord])
   fundings <- forM [0 .. 4 :: Int] (\file -> recordsOf (fundingsFile folders file) :: IO [AddressRecord])
   pure (inFixedOrder (concat spends), inFixedOrder (concat fundings))
 

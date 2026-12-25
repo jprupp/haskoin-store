@@ -28,14 +28,7 @@
 --   each spender, with its input, at the place of its output, in a part
 --   of the file of spenders that it holds in memory;
 -- * sets the bits of the outputs of the range that have no spender;
--- * writes its part of the file of spenders, in one piece;
--- * reads the spend records again, writes the fee of each spender in the
---   place of its input in the same memory, and writes that as its part of
---   the file of the spenders with their fees.
---
--- The second pass takes no more memory than the first, and no read at a
--- random place: the file of the range is read from start to end, most
--- often from the page cache, which has just held it.
+-- * writes its part of the file of spenders, in one piece.
 --
 -- The outputs of a range of heights follow each other in the files, so
 -- the parts of the tasks do not overlap, and no write is at a random
@@ -116,7 +109,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
-import Foreign.Marshal.Utils (fillBytes, moveBytes)
+import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
@@ -132,12 +125,10 @@ import Haskoin.Store.Settled.Build.Drive
     withMemory,
     writeAt,
   )
-import Haskoin.Store.Settled.Build.Numbers (peekLE32, pokeBE32)
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
     ScanFolders (..),
     ScanSettings (..),
-    paidSpendSize,
     readSettled,
     spendsFile,
     storedRecords,
@@ -193,8 +184,8 @@ data Spent = Spent
 data SpendersCost = SpendersCost
   { -- | the bytes read from the files of step 2
     bytesRead :: !Int,
-    -- | the bytes written: the table of blocks, the file of spenders,
-    -- that of the spenders with their fees, and the bits
+    -- | the bytes written: the table of blocks, the file of spenders and
+    -- the bits
     bytesWritten :: !Int,
     -- | the time of the reads of the files of step 2
     reading :: !Double,
@@ -447,7 +438,6 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
           entries
           (either (differ . ("a block has no record in the table of blocks: " <>)) (BS.hPut file) . encodeEntry)
   createFlat (spendersFile folders) (spenderSize * outputs)
-  createFlat (spenderFeesFile folders) (spenderFeeSize * outputs)
   bracket (callocBytes (max 1 (unspentBytes outputs))) free $ \bits -> do
     borders <- newMVar ()
     let shared = sharedMemory settings.machine outputs blocks
@@ -525,27 +515,21 @@ rangeTask run work =
   withMemory (slotSize * slots) $ \table -> do
     cost <- newIORef mempty
     indexRange run work blocks table slots cost
-    withMemory (spenderSize * work.outputs) $ \part -> do
-      let join second = do
-            -- Every byte of an output with no spender is ff
-            ((), filling) <- timed (fillBytes part 0xff (spenderSize * work.outputs))
-            modifyIORef' cost (<> mempty {joining = filling})
-            joinRange run work blocks table slots second (castPtr part) cost
-          store path size = do
-            ((), writing) <- timed . withFd path WriteOnly $ \descriptor ->
-              writeAt path descriptor (size * work.firstOutput) part (size * work.outputs)
-            modifyIORef' cost (<> mempty {bytesWritten = size * work.outputs, writing})
-      join SpenderInput
+    withMemory size $ \part -> do
+      -- Every byte of an output with no spender is ff
+      ((), filling) <- timed (fillBytes part 0xff size)
+      joinRange run work blocks table slots (castPtr part) cost
       (unspent, packing) <- timed $ do
         whole <- packUnspent (castPtr part) work.firstOutput work.outputs run.bits
         border <- withMVar run.borders (const (markUnspent (castPtr part) work.firstOutput work.outputs run.bits))
         pure (whole + border)
-      store (spendersFile run.folders) spenderSize
-      join SpenderFee
-      store (spenderFeesFile run.folders) spenderFeeSize
+      ((), writing) <- timed . withFd path WriteOnly $ \descriptor ->
+        writeAt path descriptor (spenderSize * work.firstOutput) part size
       spent <- readIORef cost
-      pure (unspent, spent <> mempty {packing})
+      pure (unspent, spent <> mempty {bytesWritten = size, joining = filling, packing, writing})
   where
+    path = spendersFile run.folders
+    size = spenderSize * work.outputs
     blocks = blocksOfRange run.firstTxs run.firstOutputs work
     slots = slotCount work.txs
 
@@ -567,14 +551,8 @@ indexRange run work blocks table slots cost =
     unindexed :: IndexError -> String
     unindexed why = printf "the transactions of the range of heights %d could not be indexed: %s" work.range (show why)
 
--- | What a join writes next to the number of a spender: the index of its
--- input, or its fee.
-data Second = SpenderInput | SpenderFee
-  deriving (Eq)
-
 -- | Reads the spend records of a range, a piece at a time, and joins
--- each piece with the index of the range. The kernel takes records with
--- no fee, so the fees of a piece are taken out first, where it is.
+-- each piece with the index of the range.
 joinRange ::
   (KnownChain n) =>
   Run n ->
@@ -582,20 +560,17 @@ joinRange ::
   RangeBlocks ->
   Ptr Word8 ->
   Int ->
-  Second ->
   Ptr Spender ->
   IORef SpendersCost ->
   IO ()
-joinRange run work blocks table slots second part cost =
+joinRange run work blocks table slots part cost =
   withFd path ReadOnly $ \descriptor ->
-    withMemory (paidSpendSize * pieceRecords) $ \piece ->
+    withMemory (spendSize * pieceRecords) $ \piece ->
       forM_ [0, pieceRecords .. work.spends - 1] $ \from -> do
         let count = min pieceRecords (work.spends - from)
-        ((), reading) <- timed (readAt path descriptor (paidSpendSize * from) piece (paidSpendSize * count))
-        (settled, joining) <- timed (withoutFees second piece count >> joinPiece piece count 0 0)
-        -- a spend that the whole ids settle is counted once
-        let twinSpends = if second == SpenderInput then settled else 0
-        modifyIORef' cost (<> mempty {bytesRead = paidSpendSize * count, reading, joining, twinSpends})
+        ((), reading) <- timed (readAt path descriptor (spendSize * from) piece (spendSize * count))
+        (twinSpends, joining) <- timed (joinPiece piece count 0 0)
+        modifyIORef' cost (<> mempty {bytesRead = spendSize * count, reading, joining, twinSpends})
   where
     path = spendsFile run.folders work.range
     -- Joins the records of a piece from a rank, and gives the count of
@@ -613,25 +588,6 @@ joinRange run work blocks table slots second part cost =
             Twins -> do
               settleTwins run blocks part spend
               joinPiece piece count (from + placed + 1) (settled + 1)
-
--- | Makes this many records of a file of spends the spend records that the
--- kernel takes, in the same memory. For the join of the fees, the fee of
--- a record takes the place of the input: the kernel copies that number
--- and reads nothing from it. It has its most significant byte first there,
--- and the kernel writes it as it writes an input, least significant first.
-withoutFees :: Second -> Ptr Word8 -> Int -> IO ()
-withoutFees second piece count = forM_ [0 .. count - 1] $ \i -> do
-  let from = piece `plusPtr` (paidSpendSize * i) :: Ptr Word8
-      to = piece `plusPtr` (spendSize * i) :: Ptr Word8
-  fee <- peekLE32 from spendSize
-  -- a record moves to a place before its own, or stays
-  moveBytes to from spendSize
-  case second of
-    SpenderInput -> pure ()
-    SpenderFee -> pokeBE32 to inputAt fee
-  where
-    -- where a spend record has the index of its input
-    inputAt = 20
 
 -- | Places the spender of a record that names twins: reads the block
 -- that made the output and the block of the spender in the node's

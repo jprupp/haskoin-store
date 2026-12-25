@@ -84,8 +84,6 @@ _Static_assert(sizeof(struct haskoin_store_scan_tx_row) == 40 &&
                "the row of a transaction is 40 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_store_scan_undo_offset) == 4,
                "the offset of the coins of a transaction is 4 bytes");
-_Static_assert(sizeof(struct haskoin_store_scan_tx_fee) == 8,
-               "the fee of a transaction is 8 bytes");
 _Static_assert(sizeof(struct haskoin_store_scan_spend) == 24 &&
                    offsetof(struct haskoin_store_scan_spend, id) == 4 &&
                    offsetof(struct haskoin_store_scan_spend, output) == 12 &&
@@ -99,14 +97,14 @@ _Static_assert(sizeof(struct haskoin_store_scan_address) == 68 &&
                    offsetof(struct haskoin_store_scan_address, amount) == 56 &&
                    offsetof(struct haskoin_store_scan_address, output) == 64,
                "an address record is 68 bytes with no gap");
-/* The binding reads and writes the arrays of a scan as 13 numbers of the
+/* The binding reads and writes the arrays of a scan as 12 numbers of the
  * size of a pointer. */
 _Static_assert(sizeof(size_t) == sizeof(void *) &&
                    sizeof(struct haskoin_store_scan_counts) == 3 * sizeof(size_t) &&
-                   sizeof(struct haskoin_store_scan_records) == 13 * sizeof(void *) &&
-                   offsetof(struct haskoin_store_scan_records, capacity) == 7 * sizeof(void *) &&
-                   offsetof(struct haskoin_store_scan_records, count) == 10 * sizeof(void *),
-               "the arrays of a scan are 13 words with no gap");
+                   sizeof(struct haskoin_store_scan_records) == 12 * sizeof(void *) &&
+                   offsetof(struct haskoin_store_scan_records, capacity) == 6 * sizeof(void *) &&
+                   offsetof(struct haskoin_store_scan_records, count) == 9 * sizeof(void *),
+               "the arrays of a scan are 12 words with no gap");
 
 /* Bytes of a block header. */
 #define HEADER_SIZE 80
@@ -769,7 +767,7 @@ struct id_places {
  * "undo_offset" the offset of its coins in the undo data. */
 static struct id_places emit_tx(struct cursor *c, struct emitter *e,
                                 const struct haskoin_store_scan_tx *tx,
-                                uint32_t first_output, uint32_t undo_offset, uint64_t fee)
+                                uint32_t first_output, uint32_t undo_offset)
 {
     struct haskoin_store_scan_records *out = e->out;
     struct id_places places = {NULL, NULL};
@@ -785,29 +783,26 @@ static struct id_places emit_tx(struct cursor *c, struct emitter *e,
                          e->position);
     write_little_endian(out->undo_offsets[at].offset, undo_offset,
                         sizeof out->undo_offsets[at].offset);
-    write_little_endian(out->tx_fees[at].fee, fee, sizeof out->tx_fees[at].fee);
     places.prefix = out->tx_ids[at].prefix;
     places.row = row->id;
     return places;
 }
 
 /* Adds to "fees" the fee of the transaction at "tx", which spends "spent"
- * and pays "paid": what it spends less what it pays, which it gives (0
- * when it refuses). Refuses a transaction that pays more than it spends,
- * and fees that do not sum in 64 bits. */
-static uint64_t add_fee(struct cursor *c, const uint8_t *tx, uint64_t spent,
-                        uint64_t paid, uint64_t *fees)
+ * and pays "paid": what it spends less what it pays. Refuses a transaction
+ * that pays more than it spends, and fees that do not sum in 64 bits. */
+static void add_fee(struct cursor *c, const uint8_t *tx, uint64_t spent,
+                    uint64_t paid, uint64_t *fees)
 {
     if (paid > spent) {
         refuse(c, HASKOIN_STORE_SCAN_NEGATIVE_FEE, tx);
-        return 0;
+        return;
     }
     if (spent - paid > UINT64_MAX - *fees) {
         refuse(c, HASKOIN_STORE_SCAN_AMOUNT, tx);
-        return 0;
+        return;
     }
     *fees += spent - paid;
-    return spent - paid;
 }
 
 /* ---- A transaction ---- */
@@ -1242,10 +1237,9 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
             break;
         if (i == 0)
             coinbase_amount = amount;
-        uint64_t fee = 0;
         if (!e->coinbase)
-            fee = add_fee(&c, block + tx->offset, e->spent, amount - before, &fees);
-        waiting->places = emit_tx(&c, e, tx, output_count, undo_at, fee);
+            add_fee(&c, block + tx->offset, e->spent, amount - before, &fees);
+        waiting->places = emit_tx(&c, e, tx, output_count, undo_at);
         base_size += tx->base_size;
         witness_tx_count += tx->base_size != tx->size;
         input_count += tx->input_count;

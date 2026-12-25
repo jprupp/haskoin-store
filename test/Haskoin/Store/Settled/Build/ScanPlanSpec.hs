@@ -23,7 +23,7 @@ spec = do
       -- sum(b["size"] for b in c). The files that take the most are
       -- blk00002.dat and rev00002.dat, read up to 65,451 and 14,000
       -- (files.json): 79,451. The scan that holds the most is the one of
-      -- blk00000.dat: 55,567 + 6,253 bytes of files, 27,797,784 of
+      -- blk00000.dat: 55,567 + 6,253 bytes of files, 27,264,456 of
       -- arrays and 1,024 for each of its 128 blocks, 131,072
       chainSize (firstTxNumbers chain) (filesOfChain chain)
         `shouldBe` ChainSize
@@ -31,7 +31,7 @@ spec = do
             transactions = 530,
             blockBytes = 232973,
             largestFile = 79451,
-            largestScan = 27990676
+            largestScan = 27457348
           }
 
   describe "estimateRecords"

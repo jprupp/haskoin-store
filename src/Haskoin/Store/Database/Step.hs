@@ -122,7 +122,6 @@ import Haskoin.Store.Database.Records
     encodeTokBal,
     encodeTxNumber,
     encodeTxRecord,
-    entryOf,
     plusEntry,
     rowKey,
     spanOf,
@@ -379,11 +378,11 @@ data Coin
 -- | The outputs with an address that a transaction makes and spends.
 txTouches :: (KnownNetwork n) => StepInput n -> Placed n -> [Touch n]
 txTouches inp t =
-  [ touch a (entryOf number v 0 txFee) (balance v 1 0 v) (Made t.number i (t.firstOut + i) p.txid v o.script)
+  [ touch a (Entry number v 0) (balance v 1 0 v) (Made t.number i (t.firstOut + i) p.txid v o.script)
   | (i, o, Just a) <- zip3 [0 ..] p.tx.outputs p.paid,
     let v = o.value.get
   ]
-    <> [ touch a (entryOf number 0 v txFee) (balance (negate v) (negate 1) 0 0) (Taken s.number o.index)
+    <> [ touch a (Entry number 0 v) (balance (negate v) (negate 1) 0 0) (Taken s.number o.index)
        | (o, s, out) <- t.spent,
          Right a <- [scriptToAddressBS out.script],
          let v = out.value.get
@@ -391,7 +390,6 @@ txTouches inp t =
   where
     p = t.prepared
     number = fromIntegral t.number
-    txFee = fee t
     touch a = let k = addressKey inp.keyed a in Touch (keyOrder k) k a
 
 -- | Where an address key comes among all.

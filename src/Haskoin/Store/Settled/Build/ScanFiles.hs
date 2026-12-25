@@ -16,7 +16,6 @@
 --
 -- > INDEX/txs.dat                 the place of each transaction
 -- > BUILD/scan/txids.dat          the start of the id of each transaction
--- > BUILD/scan/fees-large.dat     the fees that 4 bytes do not hold
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
 -- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
@@ -29,16 +28,9 @@
 --   @txids.dat@ the first 8 bytes of an id.
 -- * @totals.dat@ is flat too: the record of a block is at 52 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A file of spends holds whole records, in no order, 28 bytes each
---   ('paidSpendSize'): a spend record of 24 bytes, as
---   "Haskoin.Store.Settled.Scan.BuildRecord" lays it out, every number
---   with its most significant byte first, then the fee of the transaction
---   that spends, in 4 bytes ('shortFees'). The history of an address
---   needs that fee with the spend, and carrying it here saves a read of
---   it at a random place for each spend of the chain.
--- * A fee of 2^32 - 1 satoshis or more (some 42.9 coins) does not fit in
---   its 4 bytes, and is in @fees-large.dat@ ('LargeFees'), which is
---   always there, and is empty but for its first line on most chains.
+-- * A file of spends holds whole spend records, in no order, 24 bytes
+--   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out, every
+--   number with its most significant byte first.
 -- * A file of fundings holds the 68-byte address records of the outputs
 --   of one block file ('fundingsFile'), and a file of facts the
 --   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
@@ -66,21 +58,11 @@ module Haskoin.Store.Settled.Build.ScanFiles
     scanFolder,
     txsFile,
     txIdsFile,
-    largeFeesFile,
     totalsFile,
     fundingsFile,
     factsFile,
     spendsFolder,
     spendsFile,
-    paidSpendSize,
-
-    -- * The fees
-    LargeFees,
-    shortFees,
-    feeFrom,
-    encodeLargeFees,
-    decodeLargeFees,
-    readLargeFees,
 
     -- * The undo records of the doubts
     SettledUndo (..),
@@ -104,19 +86,15 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Bytewise (getLE, putByteString, putLE, runGet, runPut)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32, Word64, byteSwap32)
+import Data.Word (Word32)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
-import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine)
-import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord, TxFee (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
@@ -154,75 +132,6 @@ txsFile folders = folders.index </> "txs.dat"
 -- | The starts of the ids, by transaction number.
 txIdsFile :: ScanFolders -> FilePath
 txIdsFile folders = scanFolder folders </> "txids.dat"
-
--- | The fees that do not fit in the 4 bytes of 'shortFees'.
-largeFeesFile :: ScanFolders -> FilePath
-largeFeesFile folders = scanFolder folders </> "fees-large.dat"
-
--- | The fees that 4 bytes do not hold, by transaction number.
-type LargeFees = IntMap Word64
-
--- | The fees in 4 bytes of transactions that follow
--- each other, from the number of the first, and those of them that are
--- large. A record is the fee, least significant byte first, or 2^32 - 1
--- for a fee of that or more.
-shortFees :: Int -> VS.Vector TxFee -> (VS.Vector Word32, LargeFees)
-shortFees firstTx fees = (VS.map short fees, IntMap.fromDistinctAscList (VS.ifoldr' listed [] fees))
-  where
-    short (TxFee fee)
-      | isLarge fee = maxBound
-      | otherwise = leastFirst (fromIntegral fee)
-    listed i (TxFee fee) later
-      | isLarge fee = (firstTx + i, fee) : later
-      | otherwise = later
-    isLarge fee = fee >= fromIntegral (maxBound :: Word32)
-
--- | The fee of the transaction of this number, from its record as the
--- machine reads it. 'Nothing' for a record of a large fee that is not in
--- 'LargeFees'.
-feeFrom :: LargeFees -> Int -> Word32 -> Maybe Word64
-feeFrom large number record
-  | record == maxBound = IntMap.lookup number large
-  | otherwise = Just (fromIntegral (leastFirst record))
-{-# INLINE feeFrom #-}
-
--- | Turns a number of the machine to one with its least significant byte
--- first, and back.
-leastFirst :: Word32 -> Word32
-leastFirst = case targetByteOrder of
-  LittleEndian -> id
-  BigEndian -> byteSwap32
-{-# INLINE leastFirst #-}
-
--- | The first bytes of the file of the large fees.
-largeFeesMagic :: ByteString
-largeFeesMagic = "haskoin-store large fees 1\n"
-
--- | The bytes of the file of the large fees: the name and the version of
--- the file, as a line of text, then 12 bytes for each: the number of the
--- transaction (4) and its fee (8), least significant byte first.
-encodeLargeFees :: LargeFees -> ByteString
-encodeLargeFees large = runPut $ do
-  putByteString largeFeesMagic
-  mapM_ (\(number, fee) -> putLE @Word32 (fromIntegral number) >> putLE fee) (IntMap.toAscList large)
-
--- | The large fees from the bytes of their file, or why the bytes are not
--- such a file.
-decodeLargeFees :: ByteString -> Either String LargeFees
-decodeLargeFees bytes
-  | not (largeFeesMagic `BS.isPrefixOf` bytes) = Left "not a file of large fees of this version"
-  | BS.length records `mod` 12 /= 0 = Left "the file of the large fees is cut"
-  | otherwise = IntMap.fromList <$> runGet (replicateM (BS.length records `div` 12) record) records
-  where
-    records = BS.drop (BS.length largeFeesMagic) bytes
-    record = (,) . fromIntegral <$> getLE @Word32 <*> getLE @Word64
-
--- | The large fees of a build folder, or why they cannot be read. The
--- file is always there after step 2.
-readLargeFees :: ScanFolders -> IO (Either String LargeFees)
-readLargeFees folders = do
-  bytes <- try (BS.readFile (largeFeesFile folders)) :: IO (Either IOException ByteString)
-  pure (first show bytes >>= decodeLargeFees)
 
 -- | The totals of the blocks, by height.
 totalsFile :: ScanFolders -> FilePath
@@ -313,13 +222,7 @@ factsFile folders file = scanFolder folders </> "facts" </> printf "%05d.dat" fi
 spendsFolder :: ScanFolders -> FilePath
 spendsFolder folders = scanFolder folders </> "spends"
 
--- | Bytes of a record of a file of spends: a spend record, then the fee
--- of its spender ('shortFees').
-paidSpendSize :: Int
-paidSpendSize = sizeOf (undefined :: SpendRecord) + 4
-
--- | The spend records of a range of heights, by its rank, from 0, each
--- with the fee of its spender.
+-- | The spend records of a range of heights, by its rank, from 0.
 spendsFile :: ScanFolders -> Int -> FilePath
 spendsFile folders range = spendsFolder folders </> printf "%05d.dat" range
 

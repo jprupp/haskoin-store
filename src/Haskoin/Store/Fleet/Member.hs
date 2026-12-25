@@ -186,8 +186,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Coalesce (Coalesce, coalesced, newCoalesce)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Common
-  ( Counted (..),
-    Group (..),
+  ( Group (..),
     KeyTotals (..),
     Limits (..),
     Pages,
@@ -2055,8 +2054,8 @@ rangeGroup m pin i g =
     _ -> return Nothing
 
 -- | The groups of the chain of a key after an offset, the whole ranges of
--- its tree passed over by what each counts, as @past@ of a t'WalletJoin', given to
--- an action: 'Nothing' if the key has members past its cuts, whose entries
+-- its tree passed over by how many each has, as @past@ of a t'WalletJoin',
+-- given to an action: 'Nothing' if the key has members past its cuts, whose entries
 -- the ranges do not count, or the cache dropped a group of ranges. A root
 -- without ranges has them built ('buildRanges'). The join starts at the
 -- newest number of the first range not passed over, read for about so
@@ -2069,11 +2068,10 @@ rangesSkip ::
   (T.Want -> IO (Wallet n)) ->
   XPubSpec ->
   Word32 ->
-  (Counted -> Maybe Word64) ->
   Word64 ->
   (Maybe (Skipped n) -> IO ()) ->
   IO ()
-rangesSkip m pin r wallet x hint by c0 action = do
+rangesSkip m pin r wallet x hint c0 action = do
   w0 <- wallet (T.Newest 0 Nothing)
   case w0.trees of
     [k] | all (\p -> isHead p.history) w0.parts -> do
@@ -2086,26 +2084,28 @@ rangesSkip m pin r wallet x hint by c0 action = do
     _ -> action Nothing
   where
     i = layerId r.initGap r.maxGap x
-    counted :: Word32 -> Word32 -> Word32 -> Word32 -> Int64 -> Counted
-    counted distinct received sent unknown net = Counted {distinct, received, sent, unknown, net}
     groups held c net = \case
       [] -> action (Just Skipped {left = c, net, groups = return ()})
-      g : older -> case by (counted g.distinct g.received g.sent g.unknown g.net) of
-        Just n | n <= c -> groups held (c - n) (net + g.net) older
-        _ -> do
-          rs <- case HashMap.lookup g.name held of
-            Just bytes -> either (fail . ("A group of ranges: " <>)) (return . Just) (T.decodeGroup bytes)
-            Nothing -> rangeGroup m pin i g
-          maybe (action Nothing) (ranges held c net older) rs
+      g : older
+        | n <= c -> groups held (c - n) (net + g.net) older
+        | otherwise -> do
+            rs <- case HashMap.lookup g.name held of
+              Just bytes -> either (fail . ("A group of ranges: " <>)) (return . Just) (T.decodeGroup bytes)
+              Nothing -> rangeGroup m pin i g
+            maybe (action Nothing) (ranges held c net older) rs
+        where
+          n = fromIntegral g.distinct
     ranges held c net older = \case
       [] -> groups held c net older
-      x' : rest -> case by (counted x'.distinct x'.received x'.sent x'.unknown x'.net) of
-        Just n | n <= c -> ranges held (c - n) (net + x'.net) older rest
-        _ -> do
-          let top = ((fromIntegral x'.range + 1) `shiftL` r.spanBits) - 1
-          w <- wallet (T.Newest (fromIntegral hint + 1) (Just top))
-          withJoin r (FromNumber top) 0 w.parts w.more $ \g ->
-            action (Just Skipped {left = c, net, groups = g})
+      x' : rest
+        | n <= c -> ranges held (c - n) (net + x'.net) older rest
+        | otherwise -> do
+            w <- wallet (T.Newest (fromIntegral hint + 1) (Just top))
+            withJoin r (FromNumber top) 0 w.parts w.more $ \g ->
+              action (Just Skipped {left = c, net, groups = g})
+        where
+          n = fromIntegral x'.distinct
+          top = ((fromIntegral x'.range + 1) `shiftL` r.spanBits) - 1
 
 -- | Fewest addresses of a range worth a multi-get on a core of their own
 -- ('rangesPast'): a page of the tree is 64.

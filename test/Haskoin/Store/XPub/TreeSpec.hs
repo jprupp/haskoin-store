@@ -23,7 +23,7 @@ import Database.Redis qualified as Redis
 import Haskoin (Address (..), Net (..), Satoshi (..), btc, ripemd160, xPubImport)
 import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Data (Balance (..), DeriveType (..), XPubBal (..), XPubSpec (..), zeroBalance)
-import Haskoin.Store.Database.Types (Entry (..), entryOf)
+import Haskoin.Store.Database.Types (Entry (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), Pin (..), TipMoved (..), newPin, pinAt)
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.XPub.Tree
@@ -68,17 +68,15 @@ spec = do
         let o = advanced w {newExt = [], newChg = []} (const False)
          in fmap (\x -> (x.tree.rootName, length x.send)) o === Right ((treeOf (state w)).rootName, 0)
   describe "the ranges of an xpub" $ do
-    it "counts each transaction of a range once, by what it does to the key, as a join of its histories does" $
+    it "counts each transaction of a range once, and what it moves, as a join of its histories does" $
       property $
         \(Txs txs) -> rangesOf 3 (placedOf txs) === bruteRanges 3 txs
     it "counts a transaction that pays one address and takes as much from another, at the edges of ranges" $ do
       -- 7 is in range 0, 8 and 9 in range 1; 8 pays 9 to index 3 and
-      -- takes 5 from index 70 and 4 from change 0, with a fee of 8 (as
-      -- 'feeOf' gives it): received, by its fee; 9 takes 9 from index 70
-      -- with a fee of 9: neither received nor sent
+      -- takes 5 from index 70 and 4 from change 0; 9 takes 9 from index 70
       let txs = [(7, [((0, 3), 9, 0)]), (8, [((0, 3), 9, 0), ((0, 70), 0, 5), ((1, 0), 0, 4)]), (9, [((0, 70), 0, 9)])]
-          range k d r s n e c = Range k d r s 0 n (IntSet.fromList e) (IntSet.fromList c)
-      rangesOf 3 (placedOf txs) `shouldBe` [range 1 2 1 0 (-9) [3, 70] [0], range 0 1 1 0 9 [3] []]
+          range k d n e c = Range k d n (IntSet.fromList e) (IntSet.fromList c)
+      rangesOf 3 (placedOf txs) `shouldBe` [range 1 2 (-9) [3, 70] [0], range 0 1 9 [3] []]
       rangesOf 3 (placedOf txs) `shouldBe` bruteRanges 3 txs
     it "writes the indices of a range in the shorter form, which reads back as they were" $
       property $ \(is :: [NonNegative Int]) ->
@@ -400,7 +398,7 @@ balances s = map f
          in Balance {address = a, confirmed = paid, unconfirmed = Satoshi 0, utxo = k, txs = k, received = paid}
 
 heads :: State -> [Address 'BtcRegTest] -> [[Entry]]
-heads s = map (\a -> [Entry n 9 0 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
+heads s = map (\a -> [Entry n 9 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
 
 treeOf :: State -> Tree 'BtcRegTest
 treeOf s =
@@ -459,7 +457,7 @@ nextOf s = 1 + maximum (0 : concat (HashMap.elems s.numbers))
 -- | The entries of addresses in a state at or above a number, newest
 -- first: as 'heads', a transaction pays 9 to each address that it has.
 entriesAt :: State -> Word64 -> [Address 'BtcRegTest] -> [[Entry]]
-entriesAt s lo = map (\a -> [Entry n 9 0 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
+entriesAt s lo = map (\a -> [Entry n 9 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
 
 -- | A tree with its ranges built from the whole histories in a state, of
 -- 8 numbers each, as a request builds them: its root with them, and the
@@ -508,12 +506,7 @@ instance Arbitrary Txs where
 -- | The histories of the addresses of transactions, newest first.
 placedOf :: [(Word64, [((Word32, Int), Word64, Word64)])] -> [((Word32, Int), [Entry])]
 placedOf txs =
-  Map.toList (Map.fromListWith (<>) [(m, [entryOf n p q (feeOf n)]) | (n, vs) <- sortOn fst txs, (m, p, q) <- vs])
-
--- | The fee of a transaction of t'Txs': from 0 to 10, so that it can tip
--- what a transaction moves either way.
-feeOf :: Word64 -> Word64
-feeOf n = n `mod` 11
+  Map.toList (Map.fromListWith (<>) [(m, [Entry n p q]) | (n, vs) <- sortOn fst txs, (m, p, q) <- vs])
 
 -- | The ranges of transactions counted one transaction at a time.
 bruteRanges :: Int -> [(Word64, [((Word32, Int), Word64, Word64)])] -> [Range]
@@ -521,9 +514,6 @@ bruteRanges bits txs =
   [ Range
       { range = k,
         distinct = fromIntegral (length these),
-        received = count (\t -> known t && filtered t > 0),
-        sent = count (\t -> known t && filtered t < 0),
-        unknown = count (not . known),
         net = fromInteger (sum (map (result . snd) these)),
         external = marks 0,
         change = marks 1
@@ -531,12 +521,6 @@ bruteRanges bits txs =
   | k <- reverse (nub (sort (map (rangeOf . fst) txs))),
     let these = [t | t@(n, _) <- txs, rangeOf n == k]
         result vs = sum [toInteger p - toInteger q | (_, p, q) <- vs]
-        -- as the filters of Blockchain.info count it, with the fee
-        filtered (n, vs)
-          | result vs > 0 = result vs
-          | otherwise = result vs + toInteger (feeOf n)
-        known (_, vs) = result vs > 0 || any (\(_, _, q) -> q > 0) vs
-        count f = fromIntegral (length (filter f these))
         marks c = IntSet.fromList [i | (_, vs) <- these, ((c', i), _, _) <- vs, c' == c]
   ]
   where

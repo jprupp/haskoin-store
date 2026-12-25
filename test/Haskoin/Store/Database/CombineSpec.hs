@@ -137,16 +137,16 @@ spec = describe "the records of the sediment folder" $ do
     it "takes an empty record for nothing" $ do
       combineAddresses balance "" (encodeBalance (BalVal 1 2 3 4 5)) `shouldBe` hex "0102030405"
       combineAddresses balance (encodeBalance (BalVal 1 2 3 4 5)) "" `shouldBe` hex "0102030405"
-      combineAddresses row "" (rowOf [entryOf 3 1 0 0]) `shouldBe` rowOf [entryOf 3 1 0 0]
+      combineAddresses row "" (rowOf [Entry 3 1 0]) `shouldBe` rowOf [Entry 3 1 0]
     it "puts the newer entries of a history in front" $
-      combineAddresses row (rowOf [entryOf 5 100 0 0, entryOf 2 0 7 1]) (rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3])
-        `shouldBe` rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3, entryOf 5 100 0 0, entryOf 2 0 7 1]
+      combineAddresses row (rowOf [Entry 5 100 0, Entry 2 0 7]) (rowOf [Entry 9 1 0, Entry 8 0 50])
+        `shouldBe` rowOf [Entry 9 1 0, Entry 8 0 50, Entry 5 100 0, Entry 2 0 7]
     it "makes one entry of the two of one transaction where two records meet" $
-      combineAddresses row (rowOf [entryOf 5 100 0 0, entryOf 2 0 7 1]) (rowOf [entryOf 9 1 0 0, entryOf 5 0 50 7])
-        `shouldBe` rowOf [entryOf 9 1 0 0, entryOf 5 100 50 7, entryOf 2 0 7 1]
+      combineAddresses row (rowOf [Entry 5 100 0, Entry 2 0 7]) (rowOf [Entry 9 1 0, Entry 5 0 50])
+        `shouldBe` rowOf [Entry 9 1 0, Entry 5 100 50, Entry 2 0 7]
     it "refuses a balance that is not one, and a row cut short" $ do
       evaluate (combineAddresses balance (hex "01") (encodeBalance (BalVal 1 2 3 4 5))) `shouldThrow` anyErrorCall
-      evaluate (combineAddresses row (hex "0005") (rowOf [entryOf 9 1 0 0])) `shouldThrow` anyErrorCall
+      evaluate (combineAddresses row (hex "0005") (rowOf [Entry 9 1 0])) `shouldThrow` anyErrorCall
     prop "is associative for balances, empty records with them" $
       forAll ((,,) <$> genBalance <*> genBalance <*> genBalance) $ \(a, b, c) ->
         associative combineAddresses balance a b c
@@ -252,8 +252,8 @@ goldens =
     ),
     ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
     ( "a row",
-      rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0],
-      ["2345030111700203e8", "2344500102030405"]
+      rowOf [Entry 0x12345 0 70000, Entry 0x12344 0x0102030405 0],
+      ["234503011170", "2344500102030405"]
     ),
     ("a coin of a standard script", encodeCoin p2pkh category 0x0102 p2pkhScript, ["0000000000000102", countHex]),
     ("a coin of another script", encodeCoin p2pkh category 0x0102 "\x6a", ["0000000000000102", countHex, "6a"]),
@@ -442,7 +442,7 @@ genRows = do
   shareBA <- arbitrary
   let bs' = if shareCB && not (null cs) then last cs : bs else bs
       as' = if shareBA && not (null bs') then last bs' : as else as
-      entries = mapM (\n -> entryOf n <$> small <*> small <*> small)
+      entries = mapM (\n -> Entry n <$> small <*> small)
   (,,) <$> (rowOf <$> entries as') <*> (rowOf <$> entries bs') <*> (rowOf <$> entries cs)
   where
     small = oneof [pure 0, fromIntegral <$> choose (1, 100000 :: Int)]

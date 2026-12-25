@@ -17,7 +17,6 @@ module Haskoin.Store.Database.Types
   ( -- * Histories, balances and outputs
     Entry (..),
     spanOf,
-    entryOf,
     plusEntry,
     encodeEntries,
     decodeEntries,
@@ -87,7 +86,6 @@ import Haskoin.Store.Database.Records
     defaultBalVal,
     defaultTokBalVal,
     encodeEntries,
-    entryOf,
     newerBytes,
     newestEntries,
     plusEntry,
