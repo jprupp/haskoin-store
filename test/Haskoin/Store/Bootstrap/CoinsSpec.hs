@@ -7,6 +7,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Bytewise (putBE, putByteString, runPut)
 import Data.Bytewise.Json (Value (..), object, (.=))
+import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
@@ -135,7 +136,7 @@ spec = do
         [(1, 0, 0, to 9, 70), (1, 1, 1, to 3, 5), (1, 1, 3, to 3, 6), (2, 0, 1, to 3, 8)]
         []
         `shouldReturn` ( Coins {count = 3, amount = 84},
-                         [coin 3 3 1 3 8 (paying 3), coin 3 2 2 2 6 (paying 3), coin 9 1 0 1 70 (paying 9)]
+                         sortOn fst [coin 3 3 1 3 8 (paying 3), coin 3 2 2 2 6 (paying 3), coin 9 1 0 1 70 (paying 9)]
                        )
     it "count those with no address too, and nothing of the first block" $
       coinsOf
@@ -151,7 +152,7 @@ spec = do
           keptOutputs = [(1, 0, 0, 1, script), (1, 1, 1, 2, script), (1, 1, 2, 3, long)]
       coinsOf (const noHash) (spentBy 1 2) paid keptOutputs
         `shouldReturn` ( Coins {count = 3, amount = 9},
-                         [coin 3 2 0 2 2 script, coin 4 3 0 3 4 (paying 4), coin 4 2 1 2 3 long]
+                         sortOn fst [coin 3 2 0 2 2 script, coin 4 3 0 3 4 (paying 4), coin 4 2 1 2 3 long]
                        )
       coinsOf (const noHash) unspent paid (keptOutputs <> [(2, 0, 1, 9, script)])
         `shouldThrow` refusal "a kept script is of no funding"
