@@ -62,7 +62,14 @@ coinsOf ::
   (Word32 -> BlockHash) -> [Maybe Word32] -> [Paid] -> [Kept] -> IO (Coins, [(ByteString, ByteString)])
 coinsOf hashAt spenders paid keptOutputs =
   withSystemTempDirectory "haskoin-store-coins" $ \dir -> do
-    let files = CoinFiles {txs = dir </> "txs", kept = dir </> "kept", scripts = dir </> "scripts", largestBlock = 2, hashOf = hashAt}
+    let files =
+          CoinFiles
+            { txs = dir </> "txs",
+              kept = dir </> "kept",
+              scripts = dir </> "scripts",
+              largestBlock = 2,
+              hashOf = hashAt
+            }
         part = runPut (mapM_ (\s -> putLE @Word32 (maybe maxBound id s) >> putLE @Word32 0) spenders)
         count = length paid
     B.writeFile files.txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
