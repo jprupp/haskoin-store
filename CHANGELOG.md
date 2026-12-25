@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   The store keeps its chain in a folder that the library
   [sediment](https://github.com/jprupp/sediment) writes: files that are
   written once and never changed, named by a small manifest that is replaced
-  in one rename, which is the commit of a block. The newest blocks (100 to
+  in one rename, which is the commit of a block. The addresses and the
+  coins, its largest files, are compressed with zstd. The newest blocks (100 to
   116 at the tip, never more than 232) are held in memory until they are
   written, so a reorganisation of up to 100 blocks changes nothing on disk.
   **What an operator must do:** the new store does not convert the old database folder, and (outside the pod,

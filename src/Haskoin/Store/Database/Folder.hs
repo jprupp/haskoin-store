@@ -149,8 +149,8 @@ import Sediment.Seeded (keyed128)
 
 -- | The settings of a folder: the steps that a fold leaves in the layer
 -- (the deepest reorganisation the store takes without a rebuild), the
--- steps above those that make a fold due, and the bytes of a recent tier
--- above which a join is due.
+-- steps above those that make a fold due, and the bytes of a recent tier,
+-- compressed as in its file, above which a join is due.
 data FolderOptions = FolderOptions
   { keep :: !Int,
     foldEvery :: !Int,
