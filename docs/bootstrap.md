@@ -116,7 +116,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    each core: the `blocks` table, one record for each height, with the places of the block and its undo record in
    the node's files; the `txs` table, one record for each transaction, its id and its place, in the order of the
    chain, so that the position of a record is the tx number; the `txids` index, from the ids of the facts; and the
-   `spenders` table, which is the file of the join, moved to the folder of the database.
+   `spenders` table, which is the file of the join, moved to the folder of the database. The index is built on one
+   core, beside the steps 6 and 7, since nothing reads it before the check.
 6. **The addresses** (`Haskoin.Store.Bootstrap.Spread` and `Haskoin.Store.Bootstrap.Rows`): the fundings of each block
    file are spread to the buckets of their addresses. A funding becomes a record of 28 bytes that has all that the
    history of its address needs: the key that stands for the address in the database, the tx number and the amount of

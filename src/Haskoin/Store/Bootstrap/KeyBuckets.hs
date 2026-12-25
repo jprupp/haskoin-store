@@ -49,6 +49,7 @@ module Haskoin.Store.Bootstrap.KeyBuckets
     newKeyBuckets,
     PutRecord,
     withKeyWriter,
+    keyWriterMemory,
     writerBuffer,
     keyBucketParts,
     keyPartBytes,
@@ -117,6 +118,10 @@ newKeyBuckets dir name (keySize, smallest) count = do
 -- thousand buckets a file still takes 4 kB at a time.
 writerBuffer :: Int
 writerBuffer = 4 * 1024 * 1024
+
+-- | The memory, in bytes, of a writer.
+keyWriterMemory :: Int
+keyWriterMemory = 2 * writerBuffer
 
 -- | Writes one whole record of so many bytes, which the action puts at the
 -- place that it is given.
