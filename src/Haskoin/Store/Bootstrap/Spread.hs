@@ -32,9 +32,16 @@
 -- is small, whatever the script, and the buckets are in the order of the
 -- keys: the records of the run that a bucket gives come after those of
 -- the buckets before it, and need no sort of their own.
+--
+-- The records are made in the order of the fundings ('addressRecords'), in
+-- which "Haskoin.Store.Bootstrap.Coins" takes the coins from them, and then
+-- put in the order of the buckets ('bucketRecords').
 module Haskoin.Store.Bootstrap.Spread
   ( Spread (..),
-    spreadFundings,
+    addressRecords,
+    bucketRecords,
+    fundingPlace,
+    outputSpender,
     fundingSize,
     addressRecordSize,
     expandAddress,
@@ -49,14 +56,13 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
-import Data.Word (Word64, Word8)
+import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff, sizeOf)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Database.Records (addressKeySize)
-import Haskoin.Store.Settled.Build.Drive (withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekLE32, pokeBE32)
 import Haskoin.Store.Settled.Files.Spenders (noSpender, spenderSize)
 import Haskoin.Store.Settled.Scan.BuildRecord (AddressRecord, compactAddressSize)
@@ -84,57 +90,78 @@ data Spread = Spread
     firstTxs :: !(VS.Vector Word64),
     -- | the keyed hash of the folder's seed, of 'addressKeySize' bytes or
     -- more
-    keyed :: !(ByteString -> ByteString),
-    buckets :: !Int
+    keyed :: !(ByteString -> ByteString)
   }
 
--- | Makes the address records of this many fundings of the scan, and writes
--- them at the second pointer (room for as many records) in the order of
--- their buckets; gives the count of each bucket. The bucket of a record
--- is the share of the space of the keys that its key is in, so the
--- buckets rise with the keys. Throws a t'FileError'.
-spreadFundings :: Spread -> Ptr Word8 -> Int -> Ptr Word8 -> IO (VS.Vector Int)
-spreadFundings sp fundings count out = do
-  when (sp.buckets <= 0) $ refuse "no bucket to spread the fundings to"
-  counts <- VSM.replicate sp.buckets 0
-  withMemory (count * addressRecordSize) $ \records -> do
-    forM_ [0 .. count - 1] $ \i -> do
-      let record = records `plusPtr` (i * addressRecordSize)
-      addressRecord sp (fundings `plusPtr` (i * fundingSize)) record
-      bucket <- bucketOf record
-      VSM.unsafeModify counts (+ 1) bucket
-    given <- VS.freeze counts
-    next <- VS.thaw (VS.prescanl' (+) 0 given)
-    forM_ [0 .. count - 1] $ \i -> do
-      let record = records `plusPtr` (i * addressRecordSize)
-      bucket <- bucketOf record
-      at <- VSM.unsafeRead next bucket
-      copyBytes (out `plusPtr` (at * addressRecordSize)) record addressRecordSize
-      VSM.unsafeWrite next bucket (at + 1)
-    pure given
+-- | Makes the address records of this many fundings of the scan, in their
+-- order, and writes them at the second pointer (room for as many records).
+-- Throws a t'FileError'.
+addressRecords :: Spread -> Ptr Word8 -> Int -> Ptr Word8 -> IO ()
+addressRecords sp fundings count records =
+  forM_ [0 .. count - 1] $ \i ->
+    addressRecord sp (fundings `plusPtr` (i * fundingSize)) (records `plusPtr` (i * addressRecordSize))
+
+-- | Copies this many address records to the second pointer in the order of
+-- their buckets, of which there are so many, and gives the count of each
+-- bucket. The bucket of a record is the share of the space of the keys that
+-- its key is in, so the buckets rise with the keys. Throws a t'FileError'.
+bucketRecords :: Int -> Ptr Word8 -> Int -> Ptr Word8 -> IO (VS.Vector Int)
+bucketRecords buckets records count out = do
+  when (buckets <= 0) $ refuse "no bucket to spread the fundings to"
+  counts <- VSM.replicate buckets 0
+  forM_ [0 .. count - 1] $ \i -> bucketOf (recordAt i) >>= VSM.unsafeModify counts (+ 1)
+  given <- VS.freeze counts
+  next <- VS.thaw (VS.prescanl' (+) 0 given)
+  forM_ [0 .. count - 1] $ \i -> do
+    bucket <- bucketOf (recordAt i)
+    at <- VSM.unsafeRead next bucket
+    copyBytes (out `plusPtr` (at * addressRecordSize)) (recordAt i) addressRecordSize
+    VSM.unsafeWrite next bucket (at + 1)
+  pure given
   where
+    recordAt i = records `plusPtr` (i * addressRecordSize)
     -- below the count of the buckets: the first bits of a key are below 2^32
     bucketOf :: Ptr Word8 -> IO Int
     bucketOf record = do
       bits <- peekBE32 record 0
-      pure ((fromIntegral bits * sp.buckets) `shiftR` 32)
+      pure ((fromIntegral bits * buckets) `shiftR` 32)
+
+-- | The height of the block of a funding, the position of its transaction in
+-- the block, and the position of its output among those of the block.
+fundingPlace :: Ptr Word8 -> IO (Word32, Word32, Word32)
+fundingPlace funding =
+  (,,)
+    <$> (complement <$> peekBE32 funding placeAt)
+    <*> (complement <$> peekBE32 funding (placeAt + 4))
+    <*> peekBE32 funding (placeAt + 16)
+{-# INLINE fundingPlace #-}
+
+-- | Where a funding has the place of its transaction, then its amount and
+-- the position of the output in the block.
+placeAt :: Int
+placeAt = 4 + compactAddressSize
+
+-- | The tx number of the transaction that spends an output, or 'noSpender',
+-- from the height of its block and its position among the outputs of the
+-- block. Throws a t'FileError'.
+outputSpender :: Spread -> Word32 -> Word32 -> IO Word32
+outputSpender sp height inBlock = do
+  let at = fromIntegral height
+  when (at >= VS.length sp.firstOutputs) $ refuse "an output has a height past the chain"
+  let output = VS.unsafeIndex sp.firstOutputs at + fromIntegral inBlock
+  when (output < sp.partFirst || output - sp.partFirst >= sp.partOutputs) $
+    refuse "an output is outside the part of the join that was given"
+  spender <- peekLE32 (sp.part `plusPtr` (spenderSize * fromIntegral (output - sp.partFirst))) 0
+  when (spender /= noSpender && fromIntegral spender >= VS.last sp.firstTxs) $
+    refuse "a spender is past the transactions of the chain"
+  pure spender
 
 -- | Writes the address record of a funding at a place.
 addressRecord :: Spread -> Ptr Word8 -> Ptr Word8 -> IO ()
 addressRecord sp funding to = do
-  height <- complement <$> peekBE32 funding placeAt
-  position <- complement <$> peekBE32 funding (placeAt + 4)
-  let at = fromIntegral height
-  when (at >= VS.length sp.firstOutputs) $ refuse "a funding has a height past the chain"
+  (height, position, inBlock) <- fundingPlace funding
+  spender <- outputSpender sp height inBlock
   payer <- either refuse pure (placeNumber sp.firstTxs height position)
-  inBlock <- peekBE32 funding (placeAt + 16)
-  let output = VS.unsafeIndex sp.firstOutputs at + fromIntegral inBlock
-  when (output < sp.partFirst || output - sp.partFirst >= sp.partOutputs) $
-    refuse "a funding is outside the part of the join that was given"
-  let join = sp.part `plusPtr` (spenderSize * fromIntegral (output - sp.partFirst)) :: Ptr Word8
-  spender <- peekLE32 join 0
-  when (spender /= noSpender && fromIntegral spender >= VS.last sp.firstTxs) $
-    refuse "a spender is past the transactions of the chain"
   -- No copy: the hash reads the bytes where they are, before they go
   compact <- unsafePackCStringLen (castPtr (funding `plusPtr` 4), compactAddressSize)
   address <- maybe (refuse "a funding has a tag that no script has") pure (expandAddress compact)
@@ -145,10 +172,6 @@ addressRecord sp funding to = do
   -- the amount, as it is
   pokeByteOff to 16 =<< (peekByteOff funding (placeAt + 8) :: IO Word64)
   pokeBE32 to 24 spender
-  where
-    -- where a funding has the place of its transaction, then its amount
-    -- and the position of the output in the block
-    placeAt = 4 + compactAddressSize
 
 refuse :: String -> IO a
 refuse = throwIO . FileError "the spread of the fundings"

@@ -206,7 +206,7 @@ data UndoPlace = UndoPlace
 scanBlockRecords :: AddressKinds -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
 scanBlockRecords kinds job blockBytes undoBytes = unsafePerformIO $ do
   scans <-
-    withRecordScans kinds (Capacity 0 0 0) blockBytes undoBytes [job] $
+    withRecordScans kinds (Capacity 0 0 0 0) blockBytes undoBytes [job] $
       traverse (traverse copyRecords) . batchBlocks
   case concat scans of
     scan : _ -> pure scan
@@ -225,7 +225,8 @@ copyRecords records = do
   undoOffsets <- copy records.undoOffsets
   spends <- copy records.spends
   addresses <- copy records.addresses
-  pure BlockRecords {totals = records.totals, txPlaces, txIds, txs, undoOffsets, spends, addresses}
+  kept <- copy records.kept
+  pure BlockRecords {totals = records.totals, txPlaces, txIds, txs, undoOffsets, spends, addresses, kept}
   where
     copy :: (Storable a) => VS.Vector a -> IO (VS.Vector a)
     copy array = VS.thaw array >>= VS.unsafeFreeze
@@ -299,14 +300,15 @@ data Batch = Batch
     txs :: !(VS.Vector TxRow),
     undoOffsets :: !(VS.Vector UndoOffset),
     spends :: !(VS.Vector SpendRecord),
-    addresses :: !(VS.Vector AddressRecord)
+    addresses :: !(VS.Vector AddressRecord),
+    kept :: !(VS.Vector KeptOutput)
   }
 
 -- | The blocks of a batch, each with its part of the arrays, which is
 -- valid as long as the batch is. For a test, and for a caller that needs
 -- the records of one block.
 batchBlocks :: Batch -> [Either ScanError BlockRecords]
-batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0) batch.blocks)
+batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0 0) batch.blocks)
   where
     -- The counts of the records of the blocks before, then the block
     block before = \case
@@ -315,7 +317,8 @@ batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0) batch.blocks)
         ( Capacity
             (before.txs + totals.txCount)
             (before.spends + totals.spendCount)
-            (before.addresses + totals.addressCount),
+            (before.addresses + totals.addressCount)
+            (before.kept + totals.keptCount),
           Right
             BlockRecords
               { totals,
@@ -324,7 +327,8 @@ batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0) batch.blocks)
                 txs = VS.slice before.txs totals.txCount batch.txs,
                 undoOffsets = VS.slice before.txs totals.txCount batch.undoOffsets,
                 spends = VS.slice before.spends totals.spendCount batch.spends,
-                addresses = VS.slice before.addresses totals.addressCount batch.addresses
+                addresses = VS.slice before.addresses totals.addressCount batch.addresses,
+                kept = VS.slice before.kept totals.keptCount batch.kept
               }
         )
 
@@ -335,29 +339,32 @@ data Capacity = Capacity
     -- the transactions
     txs :: !Int,
     spends :: !Int,
-    addresses :: !Int
+    addresses :: !Int,
+    kept :: !Int
   }
   deriving (Eq, Show)
 
 -- | The larger count of each array.
 atLeast :: Capacity -> Capacity -> Capacity
-atLeast a b = Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.addresses b.addresses)
+atLeast a b =
+  Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.addresses b.addresses) (max a.kept b.kept)
 
 -- | The most records of each kind that a block of this size in bytes can
 -- have, which is the room that the kernel wants before it scans such a
 -- block: @haskoin_store_scan_room@. A transaction takes 60 bytes or
--- more, an input 41, and an output that has an address 13; an address
--- record is the one of an output.
+-- more, an input 41, an output that has an address 13, and an output that
+-- is kept 9.
 roomFor :: Int -> Capacity
 roomFor blockSize = unsafePerformIO $
-  allocaArray 3 $ \room -> do
+  allocaArray 4 $ \room -> do
     c_room (fromIntegral (max 0 (min blockSize (fromIntegral (maxBound :: Word32))))) room
-    [txs, spends, addresses] <- map fromIntegral <$> peekArray 3 room
-    pure Capacity {txs, spends, addresses}
+    [txs, spends, addresses, kept] <- map fromIntegral <$> peekArray 4 room
+    pure Capacity {txs, spends, addresses, kept}
 
 -- | The memory, in bytes, of arrays with this capacity: 60 bytes for a
 -- transaction (8 of place, 8 of the start of its id, 40 of row and 4 of
--- offset), 24 for a spend record and 68 for an address record.
+-- offset), 24 for a spend record, 68 for an address record and 28 for a
+-- kept output.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =
   ( sizeOf (undefined :: TxPlace)
@@ -368,6 +375,7 @@ capacityBytes capacity =
     * capacity.txs
     + sizeOf (undefined :: SpendRecord) * capacity.spends
     + sizeOf (undefined :: AddressRecord) * capacity.addresses
+    + sizeOf (undefined :: KeptOutput) * capacity.kept
 
 -- | The arrays of a scan, in memory of the C heap.
 data Buffers = Buffers
@@ -377,6 +385,7 @@ data Buffers = Buffers
     undoOffsets :: !(Ptr UndoOffset),
     spends :: !(Ptr SpendRecord),
     addresses :: !(Ptr AddressRecord),
+    kept :: !(Ptr KeptOutput),
     capacity :: !Capacity
   }
 
@@ -389,7 +398,8 @@ withBuffers capacity action =
         array capacity.txs $ \undoOffsets ->
           array capacity.spends $ \spends ->
             array capacity.addresses $ \addresses ->
-              action Buffers {txPlaces, txIds, txs, undoOffsets, spends, addresses, capacity}
+              array capacity.kept $ \kept ->
+                action Buffers {txPlaces, txIds, txs, undoOffsets, spends, addresses, kept, capacity}
   where
     array :: (Storable a) => Int -> (Ptr a -> IO b) -> IO b
     array size = bracket (mallocArray size) free
@@ -398,12 +408,12 @@ withBuffers capacity action =
 -- the call did, and the records that it wrote to each array.
 --
 -- The kernel takes the arrays as @struct haskoin_store_scan_records@,
--- 12 numbers of the size of a pointer: the six arrays, their three
--- capacities, and the three counts, which the call writes. The C compiler
+-- 15 numbers of the size of a pointer: the seven arrays, their four
+-- capacities, and the four counts, which the call writes. The C compiler
 -- checks that layout.
 callKernel :: Buffers -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
 callKernel buffers call =
-  allocaArray 12 $ \fields -> do
+  allocaArray 15 $ \fields -> do
     pokeArray fields $
       map
         ptrToWordPtr
@@ -412,13 +422,16 @@ callKernel buffers call =
           castPtr buffers.txs,
           castPtr buffers.undoOffsets,
           castPtr buffers.spends,
-          castPtr buffers.addresses
+          castPtr buffers.addresses,
+          castPtr buffers.kept
         ]
-        <> map fromIntegral [buffers.capacity.txs, buffers.capacity.spends, buffers.capacity.addresses]
-        <> [0, 0, 0 :: WordPtr]
+        <> map fromIntegral [room.txs, room.spends, room.addresses, room.kept]
+        <> [0, 0, 0, 0 :: WordPtr]
     done <- call (castPtr fields)
-    [txs, spends, addresses] <- map fromIntegral <$> peekArray 3 (fields `advancePtr` 9)
-    pure (fromIntegral done, Capacity {txs, spends, addresses})
+    [txs, spends, addresses, kept] <- map fromIntegral <$> peekArray 4 (fields `advancePtr` 11)
+    pure (fromIntegral done, Capacity {txs, spends, addresses, kept})
+  where
+    room = buffers.capacity
 
 -- | @struct haskoin_store_scan_records@, which only 'callKernel' fills.
 data KernelRecords
@@ -433,9 +446,10 @@ batchOf buffers counts results = do
   undoOffsets <- filled buffers.undoOffsets counts.txs
   spends <- filled buffers.spends counts.spends
   addresses <- filled buffers.addresses counts.addresses
+  kept <- filled buffers.kept counts.kept
   -- Evaluated here: a result that waits would keep the hash of its block
   blocks <- mapM (evaluate . blockResult) results
-  pure Batch {blocks, txPlaces, txIds, txs, undoOffsets, spends, addresses}
+  pure Batch {blocks, txPlaces, txIds, txs, undoOffsets, spends, addresses, kept}
   where
     -- No finalizer: the scan frees the arrays
     filled :: Ptr a -> Int -> IO (VS.Vector a)
@@ -456,7 +470,8 @@ blockResult block
             inputCount = fromIntegral block.inputCount,
             outputCount = fromIntegral block.outputCount,
             spendCount = fromIntegral block.spendCount,
-            addressCount = fromIntegral block.addressCount
+            addressCount = fromIntegral block.addressCount,
+            keptCount = fromIntegral block.keptCount
           }
   | otherwise = Left (scanError block)
 

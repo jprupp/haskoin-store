@@ -177,12 +177,12 @@ recordsAgainstTheNode scan = do
                      )
     it "counts the records of each kind that it gives for each block" $
       everyBlock scan $ \_ _ scanned ->
-        (scanned.totals.spendCount, scanned.totals.addressCount)
-          `shouldBe` (VS.length scanned.spends, VS.length scanned.addresses)
+        (scanned.totals.spendCount, scanned.totals.addressCount, scanned.totals.keptCount)
+          `shouldBe` (VS.length scanned.spends, VS.length scanned.addresses, VS.length scanned.kept)
 
   describe "on the cases of the regtest data" $ do
     it
-      "gives the first block of regtest, which has no undo record, one transaction and no other record: its output \
+      "gives the first block of regtest, which has no undo record, one transaction and one kept output, which \
       \pays to a public key"
       $ do
         asked <- askedAt 0
@@ -201,7 +201,8 @@ recordsAgainstTheNode scan = do
                       inputCount = 1,
                       outputCount = 1,
                       spendCount = 0,
-                      addressCount = 0
+                      addressCount = 0,
+                      keptCount = 1
                     },
                 txPlaces = VS.fromList [TxPlace 81 0],
                 -- The id is 4a5e1e4b...a33b as the node prints it,
@@ -211,7 +212,8 @@ recordsAgainstTheNode scan = do
                 -- No undo record: the coinbase has 0
                 undoOffsets = VS.fromList [UndoOffset 0],
                 spends = VS.empty,
-                addresses = VS.empty
+                addresses = VS.empty,
+                kept = VS.fromList [KeptOutput 0 0 5000000000 0 0 0]
               }
     it "gives block 121 the records of its two transactions, numbers 121 and 122 of the chain" $ do
       asked <- askedAt 121
@@ -231,7 +233,8 @@ recordsAgainstTheNode scan = do
                     inputCount = 2,
                     outputCount = 7,
                     spendCount = 1,
-                    addressCount = 4
+                    addressCount = 4,
+                    keptCount = 2
                   },
               -- The coinbase has 87 bytes and one output
               txPlaces = VS.fromList [TxPlace 81 0, TxPlace 168 1],
@@ -251,14 +254,16 @@ recordsAgainstTheNode scan = do
               -- key, to nobody and to a bare multisig script. The
               -- coinbase has one output, at position 0 of the block, so
               -- outputs 0, 4 and 5 of transaction 122 are at positions
-              -- 1, 5 and 6.
+              -- 1, 5 and 6. Those to a public key and to the multisig
+              -- script, at 2 and 4, can be spent and are kept.
               addresses =
                 VS.fromList
                   [ addressRecord keyHash 121 0 5000000000 0,
                     addressRecord "007290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb3" 121 1 1000000000 1,
                     addressRecord "01fb55c4bfcbb961950a137289074e28d2e847d70e" 121 1 200000000 5,
                     addressRecord keyHash 121 1 3549990000 6
-                  ]
+                  ],
+              kept = VS.fromList [KeptOutput 121 1 100000000 2 0 0, KeptOutput 121 1 150000000 4 0 0]
             }
     it "gives an output that its own block made the height of that block: three of the four that block 127 spends" $ do
       -- Transactions 141 to 144 of the chain. Transaction 143 spends

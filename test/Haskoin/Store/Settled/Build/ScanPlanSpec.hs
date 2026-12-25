@@ -23,7 +23,7 @@ spec = do
       -- sum(b["size"] for b in c). The files that take the most are
       -- blk00002.dat and rev00002.dat, read up to 65,451 and 14,000
       -- (files.json): 79,451. The scan that holds the most is the one of
-      -- blk00000.dat: 55,567 + 6,253 bytes of files, 27,264,456 of
+      -- blk00000.dat: 55,567 + 6,253 bytes of files, 39,708,888 of
       -- arrays and 1,024 for each of its 128 blocks, 131,072
       chainSize (firstTxNumbers chain) (filesOfChain chain)
         `shouldBe` ChainSize
@@ -31,7 +31,7 @@ spec = do
             transactions = 530,
             blockBytes = 232973,
             largestFile = 79451,
-            largestScan = 27457348
+            largestScan = 39901780
           }
 
   describe "estimateRecords"
@@ -54,12 +54,12 @@ spec = do
       -- 4 × 276 = 1,104 buffers of 256 kB are 289 MB
       let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
       (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 4, 8, 262144)
-    it "says that this plan holds 2,053,842,432 bytes" $
-      -- 56 bytes for each of 1,000,000 blocks, 268,435,456 of the
+    it "says that this plan holds 2,057,842,432 bytes" $
+      -- 60 bytes for each of 1,000,000 blocks, 268,435,456 of the
       -- collector, 4 scans of 190,000,000 with 276 buffers of 262,144
-      -- each, and 4 files of 170,000,000: 56,000,000 + 268,435,456 + 4 ×
+      -- each, and 4 files of 170,000,000: 60,000,000 + 268,435,456 + 4 ×
       -- (190,000,000 + 72,351,744) + 680,000,000
-      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2053842432
+      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2057842432
     it "starts the ranges of heights of a chain of blocks of 1,500 transactions each 3,623.2 blocks" $
       -- 1,000,000 blocks in 276 ranges: the first height at or above
       -- 3,623.2, 7,246.4 and 10,869.6
@@ -78,32 +78,32 @@ spec = do
       VU.length (planScan (Machine 4 2000000000 1024) mainnet evenBlocks).heightRanges `shouldBe` 944
     it "gives the same machine its 952 ranges when the process may open 8,192 files" $
       VU.length (planScan (Machine 4 2000000000 8192) mainnet evenBlocks).heightRanges `shouldBe` 952
-    it "gives 4 processors with 2 GB smaller buffers, of 62,384 bytes, and keeps 8 files in memory" $ do
-      -- 56,000,000, 268,435,456 of the collector, 4 scans of 190,000,000
-      -- and 4 files of 170,000,000 are 1,764,435,456: 235,564,544 bytes
-      -- are left for 4 × 944 = 3,776 buffers, 62,384.7 each
+    it "gives 4 processors with 2 GB smaller buffers, of 61,325 bytes, and keeps 8 files in memory" $ do
+      -- 60,000,000, 268,435,456 of the collector, 4 scans of 190,000,000
+      -- and 4 files of 170,000,000 are 1,768,435,456: 231,564,544 bytes
+      -- are left for 4 × 944 = 3,776 buffers, 61,325.4 each
       let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 8, 62384)
+      (plan.scanners, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 8, 61325)
     it
-      "reads no file ahead with 4 processors and 1 GB, and runs 3 scans: 3 files in memory, and buffers of 37,275 \
+      "reads no file ahead with 4 processors and 1 GB, and runs 3 scans: 3 files in memory, and buffers of 35,863 \
       \bytes"
       $ do
-        -- 56,000,000, 268,435,456 of the collector and 4 scans of
-        -- 190,000,000 with 944 buffers of 16,384 are 1,146,301,440: too
-        -- much. 3 scans are 940,834,944, and a fourth file of 170,000,000
-        -- does not fit. 59,165,056 bytes and the 2,832 smallest buffers,
-        -- 46,399,488, are left for 2,832 buffers: 37,275.6 each
+        -- 60,000,000, 268,435,456 of the collector and 4 scans of
+        -- 190,000,000 with 944 buffers of 16,384 are 1,150,301,440: too
+        -- much. 3 scans are 944,834,944, and a fourth file of 170,000,000
+        -- does not fit. 55,165,056 bytes and the 2,832 smallest buffers,
+        -- 46,399,488, are left for 2,832 buffers: 35,863.2 each
         let plan = planScan (Machine 4 1000000000 1024) mainnet evenBlocks
-        (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (3, 3, 3, 37275)
+        (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (3, 3, 3, 35863)
     it
-      "plans one scan with the smallest buffers for 200 MB, and says that it holds 529,901,952 bytes, more than it \
+      "plans one scan with the smallest buffers for 200 MB, and says that it holds 533,901,952 bytes, more than it \
       \was given"
       $ do
-        -- 56,000,000 + 268,435,456 of the collector + 190,000,000 + 944
+        -- 60,000,000 + 268,435,456 of the collector + 190,000,000 + 944
         -- buffers of 16,384 bytes
         let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
         (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet)
-          `shouldBe` (1, 1, 16384, 529901952)
+          `shouldBe` (1, 1, 16384, 533901952)
     it
       "plans the regtest chain with at most 8 ranges for each of 2 processors: 9 of the 16, as a block is in one range"
       $ do

@@ -60,9 +60,9 @@ _Static_assert(sizeof(struct haskoin_store_scan_block) == 96 &&
                    offsetof(struct haskoin_store_scan_block, output_count) == 72 &&
                    offsetof(struct haskoin_store_scan_block, spend_count) == 76 &&
                    offsetof(struct haskoin_store_scan_block, address_count) == 80 &&
-                   offsetof(struct haskoin_store_scan_block, status) == 84 &&
-                   offsetof(struct haskoin_store_scan_block, stopped_at) == 88 &&
-                   offsetof(struct haskoin_store_scan_block, reserved) == 92,
+                   offsetof(struct haskoin_store_scan_block, kept_count) == 84 &&
+                   offsetof(struct haskoin_store_scan_block, status) == 88 &&
+                   offsetof(struct haskoin_store_scan_block, stopped_at) == 92,
                "the result of a block is 96 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_store_scan_job) == 104 &&
                    offsetof(struct haskoin_store_scan_job, undo_offset) == 16 &&
@@ -97,14 +97,21 @@ _Static_assert(sizeof(struct haskoin_store_scan_address) == 68 &&
                    offsetof(struct haskoin_store_scan_address, amount) == 56 &&
                    offsetof(struct haskoin_store_scan_address, output) == 64,
                "an address record is 68 bytes with no gap");
-/* The binding reads and writes the arrays of a scan as 12 numbers of the
+_Static_assert(sizeof(struct haskoin_store_scan_kept) == 28 &&
+                   offsetof(struct haskoin_store_scan_kept, position) == 4 &&
+                   offsetof(struct haskoin_store_scan_kept, amount) == 8 &&
+                   offsetof(struct haskoin_store_scan_kept, output) == 16 &&
+                   offsetof(struct haskoin_store_scan_kept, script_offset) == 20 &&
+                   offsetof(struct haskoin_store_scan_kept, script_size) == 24,
+               "a kept output is 28 bytes with no gap");
+/* The binding reads and writes the arrays of a scan as 15 numbers of the
  * size of a pointer. */
 _Static_assert(sizeof(size_t) == sizeof(void *) &&
-                   sizeof(struct haskoin_store_scan_counts) == 3 * sizeof(size_t) &&
-                   sizeof(struct haskoin_store_scan_records) == 12 * sizeof(void *) &&
-                   offsetof(struct haskoin_store_scan_records, capacity) == 6 * sizeof(void *) &&
-                   offsetof(struct haskoin_store_scan_records, count) == 9 * sizeof(void *),
-               "the arrays of a scan are 12 words with no gap");
+                   sizeof(struct haskoin_store_scan_counts) == 4 * sizeof(size_t) &&
+                   sizeof(struct haskoin_store_scan_records) == 15 * sizeof(void *) &&
+                   offsetof(struct haskoin_store_scan_records, capacity) == 7 * sizeof(void *) &&
+                   offsetof(struct haskoin_store_scan_records, count) == 11 * sizeof(void *),
+               "the arrays of a scan are 15 words with no gap");
 
 /* Bytes of a block header. */
 #define HEADER_SIZE 80
@@ -123,6 +130,17 @@ _Static_assert(sizeof(size_t) == sizeof(void *) &&
 /* The fewest bytes of an output that has an address: an amount, a size
  * and the shortest witness program, of 4 bytes. 8 + 1 + 4. */
 #define SMALLEST_FUNDING 13
+
+/* The fewest bytes of an output that is kept: an amount and the size of
+ * an empty script. 8 + 1. */
+#define SMALLEST_KEPT 9
+
+/* The most bytes of a script that can be spent: MAX_SCRIPT_SIZE of
+ * Bitcoin Core. */
+#define MAX_SCRIPT 10000
+
+/* The first byte of a script that nothing can spend. */
+#define OP_RETURN 0x6a
 
 /* Bytes of the checksum that follows the undo data of a record. */
 #define CHECKSUM_SIZE 32
@@ -687,17 +705,46 @@ static void write_place_inverted(uint8_t height_inv[4], uint8_t position_inv[4],
     write_big_endian(position_inv, UINT32_MAX - position, 4);
 }
 
+/* Keeps output "index" of the transaction at the cursor, with where its
+ * script is in the block, or zeros. */
+static void keep_output(struct cursor *c, struct emitter *e, uint32_t index,
+                        uint64_t amount, uint32_t script_offset,
+                        uint32_t script_size)
+{
+    struct haskoin_store_scan_records *out = e->out;
+    if (!has_room(c, out->count.kept, out->capacity.kept))
+        return;
+    struct haskoin_store_scan_kept *kept = &out->kept[out->count.kept++];
+    write_big_endian(kept->height, e->height, sizeof kept->height);
+    write_big_endian(kept->position, e->position, sizeof kept->position);
+    write_big_endian(kept->amount, amount, sizeof kept->amount);
+    write_big_endian(kept->output, e->first_output + index, sizeof kept->output);
+    write_big_endian(kept->script_offset, script_offset,
+                     sizeof kept->script_offset);
+    write_big_endian(kept->script_size, script_size, sizeof kept->script_size);
+}
+
 /* Writes the address record of output "index" of the transaction at the
- * cursor, when its script has an address. The position of the output in
- * its block fits in 32 bits, as the count of the outputs of a block
- * does. */
-static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
+ * cursor, when its script has an address, and keeps the output when the
+ * header says so. The position of the output in its block fits in 32
+ * bits, as the count of the outputs of a block does. */
+static void emit_output(struct cursor *c, struct emitter *e, uint32_t index,
                          uint64_t amount, const uint8_t *script, uint32_t size)
 {
     struct haskoin_store_scan_records *out = e->out;
+    const uint8_t *field = script;
     size_t address_size = size;
-    if (!address_script(&script, &address_size, e->kinds) ||
-        !has_room(c, out->count.addresses, out->capacity.addresses))
+    /* Moves both past a token prefix, also when there is no address */
+    int pays = address_script(&script, &address_size, e->kinds);
+    if (!pays) {
+        if (address_size <= MAX_SCRIPT &&
+            (address_size == 0 || script[0] != OP_RETURN))
+            keep_output(c, e, index, amount, 0, 0);
+        return;
+    }
+    if (address_size != size)
+        keep_output(c, e, index, amount, distance(c->start, field), size);
+    if (!has_room(c, out->count.addresses, out->capacity.addresses))
         return;
     struct haskoin_store_scan_address *record =
         &out->addresses[out->count.addresses++];
@@ -852,7 +899,7 @@ static uint32_t skip_inputs(struct cursor *c, struct emitter *e)
  * bytes and a script.
  *
  * With an emitter, each output whose script has an address gets its
- * address record.
+ * address record, and the outputs to keep are kept.
  */
 static uint32_t skip_outputs(struct cursor *c, uint64_t *amount,
                              struct emitter *e)
@@ -868,7 +915,7 @@ static uint32_t skip_outputs(struct cursor *c, uint64_t *amount,
         uint32_t size;
         const uint8_t *script = take_sized(c, &size);
         if (script != NULL && e != NULL)
-            emit_funding(c, e, i, value, script, size);
+            emit_output(c, e, i, value, script, size);
     }
     return ok(c) ? count : 0;
 }
@@ -1277,9 +1324,9 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
     result->output_count = output_count;
     result->spend_count = 0;
     result->address_count = 0;
+    result->kept_count = 0;
     result->status = HASKOIN_STORE_SCAN_OK;
     result->stopped_at = 0;
-    result->reserved = 0;
 }
 
 /* Why the block at a place of a buffer of "size" bytes cannot be read, or
@@ -1307,6 +1354,7 @@ void haskoin_store_scan_room(uint32_t block_size,
     room->txs = block_size / SMALLEST_TX;
     room->spends = block_size / SMALLEST_INPUT;
     room->addresses = block_size / SMALLEST_FUNDING;
+    room->kept = block_size / SMALLEST_KEPT;
 }
 
 /* Whether each array has the room left that a block of this size can
@@ -1321,7 +1369,8 @@ static int fits(const struct haskoin_store_scan_records *records,
     /* A count is never above its capacity */
     return room.txs <= capacity->txs - count->txs &&
            room.spends <= capacity->spends - count->spends &&
-           room.addresses <= capacity->addresses - count->addresses;
+           room.addresses <= capacity->addresses - count->addresses &&
+           room.kept <= capacity->kept - count->kept;
 }
 
 /* Why a job cannot be scanned in buffers of these sizes, or
@@ -1455,6 +1504,7 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
     }
     result->spend_count = (uint32_t)(records->count.spends - before.spends);
     result->address_count = (uint32_t)(records->count.addresses - before.addresses);
+    result->kept_count = (uint32_t)(records->count.kept - before.kept);
 }
 
 size_t haskoin_store_scan_records(

@@ -5,18 +5,22 @@ module Haskoin.Store.Bootstrap.KeyBucketsSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Bytewise (putBE, runPut)
 import Data.Either (isLeft)
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as M
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (castPtr)
 import Haskoin.Store.Bootstrap.FileError (FileError)
 import Haskoin.Store.Bootstrap.KeyBuckets
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
+import Haskoin.Store.Bootstrap.PartRecords (partRecords)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Sediment.RunRecord (runRecord)
 import System.Directory (getFileSize)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
@@ -25,13 +29,17 @@ import Test.QuickCheck
 -- | Buckets for keys of 6 bytes, so many, in a folder of their own.
 withBuckets :: Int -> (KeyBuckets -> IO a) -> IO a
 withBuckets count use =
-  withSystemTempDirectory "haskoin-store-key-buckets" $ \dir -> newKeyBuckets dir "records" 6 count >>= use
+  withSystemTempDirectory "haskoin-store-key-buckets" $ \dir -> newKeyBuckets dir "records" (6, 8) count >>= use
 
-drained :: KeyBuckets -> IO (Int, [(ByteString, ByteString)])
-drained kb = do
-  given <- newIORef []
-  count <- drainKeyBuckets kb (\key value -> modifyIORef' given ((key, value) :))
-  (,) count . reverse <$> readIORef given
+-- | The records of the parts of the run, in their order.
+drained :: KeyBuckets -> IO [(ByteString, ByteString)]
+drained kb = keyBucketParts kb >>= partRecords 6
+
+putRecord :: PutRecord -> ByteString -> ByteString -> IO ()
+putRecord put key value =
+  put (B.length bytes) $ \to -> unsafeUseAsCStringLen bytes $ \(from, size) -> copyBytes to (castPtr from) size
+  where
+    bytes = runRecord key value
 
 -- | A key of 6 bytes, spread evenly over its first 4 by a number below 2^32.
 keyOf :: Word32 -> ByteString
@@ -41,41 +49,39 @@ spec :: Spec
 spec = do
   describe "the buckets of the records of a run" $ do
     modifyMaxSuccess (const 10) . prop "give every record in the order of the keys, whatever the count of buckets" $
-      forAll (M.fromList <$> listOf ((,) . B.pack <$> vectorOf 6 arbitrary <*> (B.pack <$> arbitrary))) $ \records ->
+      forAll (M.fromList <$> listOf ((,) . B.pack <$> vectorOf 6 arbitrary <*> (B.pack <$> listOf1 arbitrary))) $ \records ->
         forAll (elements [1, 2, 7, 300]) $ \count -> ioProperty . withBuckets count $ \kb -> do
           -- two writers, as two tasks have
           let (some, others) = splitAt (M.size records `div` 2) (reverse (M.toList records))
-          forM_ [some, others] $ \part -> withKeyWriter kb $ \put -> mapM_ (uncurry put) part
-          (===) (M.size records, M.toList records) <$> drained kb
+          forM_ [some, others] $ \part -> withKeyWriter kb $ \put -> mapM_ (uncurry (putRecord put)) part
+          (===) (M.toList records) <$> drained kb
     it "keep a value that is larger than the buffer of a writer" $
       withBuckets 3 $ \kb -> do
         let large = B.replicate (writerBuffer + 1) 7
-        withKeyWriter kb $ \put -> put (keyOf 9) "a" >> put (keyOf 5) large >> put (keyOf maxBound) "z"
-        (count, given) <- drained kb
-        (count, map fst given) `shouldBe` (3, [keyOf 5, keyOf 9, keyOf maxBound])
+        withKeyWriter kb $ \put ->
+          mapM_ (uncurry (putRecord put)) [(keyOf 9, "a"), (keyOf 5, large), (keyOf maxBound, "z")]
+        given <- drained kb
+        map fst given `shouldBe` [keyOf 5, keyOf 9, keyOf maxBound]
         (snd (given !! 1), snd (given !! 0) == large) `shouldBe` ("a", True)
     it "hold no more bytes than the limit that their count was made for" $ do
-      -- 4,096 records of 6 bytes of key, 18 of value and 8 of sizes
-      let bytes = 4096 * 32
+      -- 4,096 records of 6 bytes of key, 18 of value and 1 of its size
+      let bytes = 4096 * 25
       forM_ [1024, 4096, 40000, 2 * bytes] $ \limit -> do
         let count = keyBucketsFor limit bytes
         withBuckets count $ \kb -> do
-          withKeyWriter kb $ \put -> forM_ [0 .. 4095] $ \n -> put (keyOf (n * 0x100000)) (B.replicate 18 3)
+          withKeyWriter kb $ \put -> forM_ [0 .. 4095] $ \n -> putRecord put (keyOf (n * 0x100000)) (B.replicate 18 3)
           sizes <- mapM getFileSize (V.toList kb.paths)
           sum sizes `shouldBe` fromIntegral bytes
           -- one record more, where the count does not divide the keys
-          maximum sizes `shouldSatisfy` (<= fromIntegral limit + 32)
+          maximum sizes `shouldSatisfy` (<= fromIntegral limit + 25)
           minimum sizes `shouldSatisfy` (> 0)
     it "are one at least and 65,536 at most" $
       [keyBucketsFor 100 0, keyBucketsFor 100 100, keyBucketsFor 100 101, keyBucketsFor 1 maxBound, keyBucketsFor 0 5]
         `shouldBe` [1, 1, 2, 65536, 5]
-    it "refuse two records of one key, a key of another size, and a bucket that is cut" $ do
-      throwsFile . withBuckets 2 $ \kb -> do
-        withKeyWriter kb $ \put -> put (keyOf 1) "a" >> put (keyOf 1) "b"
-        drained kb
-      throwsFile . withBuckets 2 $ \kb -> withKeyWriter kb $ \put -> put "short" "a"
-      forM_ [1, 13, 15] $ \size -> throwsFile . withBuckets 1 $ \kb -> do
-        withKeyWriter kb $ \put -> put (keyOf 1) "ab"
+    it "refuse a bucket that is cut, and one of no records gives none" $ do
+      withBuckets 2 drained `shouldReturn` []
+      forM_ [1, 6, 8] $ \size -> throwsFile . withBuckets 1 $ \kb -> do
+        withKeyWriter kb $ \put -> putRecord put (keyOf 1) "ab"
         B.readFile (V.head kb.paths) >>= B.writeFile (V.head kb.paths) . B.take size
         drained kb
   describe "a tx number" $ do

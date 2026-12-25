@@ -35,10 +35,10 @@
       url = "github:jprupp/bytewise/fe45fa16a74f89222ec010f3986bed4ff486966f";
       flake = false;
     };
-    # TEMPORARY: sediment, the store's folder of flat files, from its branch
-    # checksums until it is on Hackage; stack.yaml names the same commit.
+    # TEMPORARY: sediment, the store's folder of flat files, from its master
+    # until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/1496cd503da784271887639b10be4ab1a3905c55";
+      url = "github:jprupp/sediment/a3008c1e8d8323100f2bcdf1285b0b67b796c186";
       flake = false;
     };
     warpy = {

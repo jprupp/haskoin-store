@@ -10,13 +10,13 @@ A store with an empty database could import every block of its node in order, as
 the node's block and undo files, and never works block by block:
 
 - it reads the node's files in place and never copies them ([shared-files.md](shared-files.md));
-- it reads every block, on every core, in no order, and throws what each block says into temporary files that
+- it reads every block once, on every core, in no order, and throws what each block says into temporary files that
   are sorted afterwards;
 - it matches every spend with the output it spends, in no order;
 - what is left unspent is the set of coins, whose count and amount it compares with what the node says of its
   own;
-- only then does it write the files of the folder, each from start to end, and last the manifest that names them:
-  no log, and nothing to compact.
+- only then does it write the files of the folder, each once, and last the manifest that names them: no log, and
+  nothing to compact.
 
 The node keeps running throughout. The store trusts the node for the rules of the chain: the bootstrap checks
 that the files are whole and agree with each other, and that the coins match the node's by count and amount.
@@ -104,7 +104,9 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    checks the merkle root of each block and the checksum of each undo record, and fills arrays of small records: the
    spends, by the height of the output they spend, each with the transaction that spends; the row of each transaction,
    by its id; for each block file, the outputs that pay an address (the fundings) and the facts of each block (its
-   size, weight, fees, the ids and places of its transactions).
+   size, weight, fees, the ids and places of its transactions). No later step reads the blocks for the addresses or
+   the coins, so the scan also keeps what the fundings lack: the outputs that a node holds as coins and that pay no
+   address, and the scripts with a token prefix of Bitcoin Cash.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is placed at its output, which gives the
    spender of every output in one flat file, 8 bytes an output, and one bit for each output that nothing spends. It
    refuses a spend of an output that does not exist, an output spent twice, and a spend before its output.
@@ -124,16 +126,25 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    that the tasks share has room for it. Each bucket is sorted in memory, and for each address the step sums what each
    number paid and spent, and makes one balance record and one history row for each span of 65,536 numbers, the newest
    span first, with the entries and their amounts ([architecture.md](architecture.md#the-number-of-a-transaction)).
-   The buckets are in the order of the keys, so what they give goes straight to the `addresses` table, one bucket
-   after another. Every file is read from start to end or in large pieces; nothing is looked up for one record.
-7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are read once more; the coins kernel
-   (`cbits/haskoin_store_coins.c`) steps over each transaction with no unspent output, nine in ten on a main network,
-   and gives the others' coins. A coin is what a node holds in its own set: not an output that can never be spent
-   (`OP_RETURN`, or a script over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin
-   that later coinbases with the same ids replaced (blocks 91,722 and 91,812). The coins of each address go to buckets
-   by their keys, and from there, one bucket sorted in memory at a time (`Haskoin.Store.Bootstrap.KeyBuckets`), to the
-   `coins` table. There is no table of unspent outputs: an
-   output is unspent if its slot in `spenders` is empty.
+   The buckets are in the order of the keys, and each is a part of the `addresses` table: the tasks write their parts
+   at the same time, each at its place in the file. Every file is read from start to end or in large pieces; nothing
+   is looked up for one record.
+7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): step 6 also gives the coins, since it sees each funding beside its
+   spender. A coin is what a node holds in its own set: not an output that can never be spent (`OP_RETURN`, or a script
+   over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin that later coinbases with the
+   same ids replaced (blocks 91,722 and 91,812). For each funding that nothing spends, the step writes the record of its
+   coin to a bucket by its key; the coins that pay no address are only counted, for the check:
+
+   | What the record of a coin has | Where it comes from |
+   | --- | --- |
+   | The key of the address, the tx number, the amount | the funding, as spread in step 6 |
+   | The transaction id | the `txs` table of step 5, read a block at a time |
+   | The index of the output in its transaction | its position in the block, less that of the transaction's first output, which `txs` has |
+   | The address, and the script when it says more than the address | the funding; the scripts that the scan kept |
+
+   Each bucket is then sorted in memory (`Haskoin.Store.Bootstrap.KeyBuckets`) and is a part of the `coins` table,
+   written like those of the addresses. There is no table of unspent outputs: an output is unspent if its slot in
+   `spenders` is empty.
 8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the blocks where tokens may exist,
    sorted in memory and written to the `tokens` table. A block that spends outputs and has no undo record, or a short
    one, stops the bootstrap.
@@ -146,7 +157,7 @@ manifest until the last step, so a bootstrap that stops leaves no database.
     (`left-for-good`), so that the store's watch of the node's files and its check of the chain start there, not at
     the genesis block. Writing it commits the folder. The temporary files are then deleted.
 
-Every table is written once, from its first record to its last, in the order of its keys.
+Every table is written once, in the order of its keys.
 
 **The genesis block.** The import indexes an output of the genesis block that pays an address. No network has
 one (their genesis blocks pay to a public key). A network that had one would stop the bootstrap rather than

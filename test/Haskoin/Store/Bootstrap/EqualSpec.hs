@@ -15,10 +15,13 @@ import Control.Monad (foldM, forM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sort)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromJust)
+import Data.Set qualified as Set
+import Data.Word (Word64)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
@@ -59,6 +62,7 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Prepared (prepareBlock)
 import Sediment (ArraySpec (..), RunSpec (..), Schema (..))
 import Sediment qualified as S
@@ -133,6 +137,7 @@ sameFolder net txss end =
                | net.chain == BitcoinCash,
                  any (any (B.isPrefixOf "\xef" . (.script)) . (.outputs)) (concat txss)
                ]
+    counted <- newIORef Nothing
     done <-
       buildFolder
         Folder {keep = 100}
@@ -145,10 +150,13 @@ sameFolder net txss end =
             spanBits,
             processors = 2,
             memory = 256 * 1024 * 1024,
-            checkCoins = \_ _ _ -> pure (Right ()),
+            checkCoins = \_ _ ours -> Right () <$ writeIORef counted (Just ours),
             tell = \_ -> pure ()
           }
     done.height `shouldBe` endNode.height
+    let coins = coinsOf net [b.txs | (b, _, _) <- drop 1 early]
+    readIORef counted `shouldReturn` Just (length coins, sum (map toInteger coins))
+    done.coins `shouldBe` length coins
     reader <- openNodeReader net folder >>= either (fail . show) pure
     (built, manifestSeed) <- folderModel path schema
     let keyed = keyed128 manifestSeed
@@ -198,6 +206,21 @@ sameFolder net txss end =
       s <-
         either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
       pure (apply schema m s)
+
+-- | The amounts of the coins that a node has after some blocks, all of the
+-- chain but the first: of every output that can be spent and that none of
+-- them spends.
+coinsOf :: Network n -> [[Tx n]] -> [Word64]
+coinsOf net txss =
+  M.elems . M.withoutKeys made $ Set.fromList [input.outpoint | tx <- concat txss, input <- tx.inputs]
+  where
+    made =
+      M.fromList
+        [ (OutPoint (txHash tx) i, o.value.get)
+        | tx <- concat txss,
+          (i, o) <- zip [0 ..] tx.outputs,
+          isCoin net o.script
+        ]
 
 -- | The tables of a sediment folder as a model, and the seed of its manifest.
 folderModel :: FilePath -> Schema -> IO (Model, Seed)

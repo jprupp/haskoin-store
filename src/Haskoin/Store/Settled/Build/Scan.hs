@@ -31,13 +31,13 @@
 -- * the router kernel copies each spend record to the buffer of its range
 --   of heights, and a buffer that is full is written at the end of the
 --   file of its range ("Haskoin.Store.Settled.Build.BucketFiles");
--- * the address records and the facts of the blocks are appended to the
---   two files of the block file;
+-- * the address records, the kept outputs with their scripts, and the
+--   facts of the blocks are appended to the files of the block file;
 -- * the places and the starts of the ids are written as they are, at 8
 --   times the number of their first transaction. The blocks of a file
 --   are scanned in the order of their heights, so that those of many
 --   blocks are one write;
--- * the totals of each block go to an array in memory, 52 bytes for each
+-- * the totals of each block go to an array in memory, 56 bytes for each
 --   block of the chain, which is written once at the end.
 --
 -- Haskell works for each file, each batch of the kernel, each block and
@@ -93,6 +93,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
@@ -144,6 +145,7 @@ import Haskoin.Store.Settled.Scan.BuildRecord
   ( AddressRecord,
     BlockRecords (..),
     BlockResult (..),
+    KeptOutput (..),
     TxPlace (..),
     TxRow (..),
     UndoOffset (..),
@@ -379,7 +381,8 @@ scanFromNothing plan folders node chain doubts files report = do
   settled <- newIORef []
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
-  mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
+  forM_ [fundingsFile, keptFile, scriptsFile, factsFile] $ \path ->
+    createDirectoryIfMissing True (takeDirectory (path folders 0))
   withSpendFiles $ \spends -> withArena $ \arena -> do
     let run =
           Run
@@ -541,12 +544,13 @@ scanLoaded run task loaded = do
   spent <- newIORef (mempty :: ScanCost)
   let scans = withRecordScans run.addresses (recordCapacity loaded.blocks) loaded.blockBytes loaded.undoBytes jobs
       file = loaded.blocks.file
-  ((), whole) <- timed . withBinaryFile (fundingsFile run.folders file) WriteMode $ \fundings ->
-    withBinaryFile (factsFile run.folders file) WriteMode $ \facts -> void . scans $ \batch -> do
+      open path = withBinaryFile (path run.folders file) WriteMode
+  ((), whole) <- timed . open fundingsFile $ \fundings -> open keptFile $ \kept ->
+    open scriptsFile $ \scripts -> open factsFile $ \facts -> void . scans $ \batch -> do
       these <-
         atomicModifyIORef' left (\waiting -> let (now, later) = splitAt (length batch.blocks) waiting in (later, now))
       results <- mapM (uncurry (accepted run)) (zip these batch.blocks)
-      cost <- storeBatch run task (fundings, facts) (zip these results) batch
+      cost <- storeBatch run task FileParts {fundings, kept, scripts, facts} loaded.blockBytes (zip these results) batch
       modifyIORef' spent (<> cost)
   -- The kernel had the time that the storing did not take
   stored <- readIORef spent
@@ -562,12 +566,23 @@ accepted run job = either (\refused -> throwIO . BlockFailed =<< failedBlock ref
       -- Never: the jobs are those of the chain
       Nothing -> throwIO (FilesDiffer ("no block at height " <> show job.height))
 
+-- | The files of a block file that is scanned
+-- ("Haskoin.Store.Settled.Build.ScanFiles").
+data FileParts = FileParts
+  { fundings :: !Handle,
+    kept :: !Handle,
+    scripts :: !Handle,
+    facts :: !Handle
+  }
+
 -- | Puts the records of a batch of the kernel where they go: the blocks
 -- of the batch with their totals, in the order of the arrays. The
--- fundings and the facts of each block go to the files of its block
--- file, as they are. Gives the time of the routing and of the writes.
-storeBatch :: Run n -> Task -> (Handle, Handle) -> [(BlockJob, BlockResult)] -> Batch -> IO ScanCost
-storeBatch run task (fundings, facts) blocks batch = do
+-- fundings, the kept outputs and the facts of each block go to the files
+-- of its block file, as they are, and the scripts of the kept outputs are
+-- taken from the bytes of the block file. Gives the time of the routing and
+-- of the writes.
+storeBatch :: Run n -> Task -> FileParts -> ByteString -> [(BlockJob, BlockResult)] -> Batch -> IO ScanCost
+storeBatch run task files blockBytes blocks batch = do
   writes <- newIORef 0
   let -- A full buffer, written at the end of its bucket file
       flush bucket bytes size = do
@@ -578,11 +593,17 @@ storeBatch run task (fundings, facts) blocks batch = do
       >>= either unrouted pure
   ((), placed) <- timed $ do
     VS.unsafeWith batch.addresses $ \bytes ->
-      hPutBuf fundings bytes (sizeOf (undefined :: AddressRecord) * VS.length batch.addresses)
+      hPutBuf files.fundings bytes (sizeOf (undefined :: AddressRecord) * VS.length batch.addresses)
+    VS.unsafeWith batch.kept $ \bytes ->
+      hPutBuf files.kept bytes (sizeOf (undefined :: KeptOutput) * VS.length batch.kept)
     forM_ (zip blocks (batchBlocks batch)) $ \((job, result), records) ->
       case (records, chainBlock run.chain job.height) of
-        (Right these, Just b) ->
-          BS.hPut facts (runPut (putFacts (factsOf run.node.network b.block.hash job result these)))
+        (Right these, Just b) -> do
+          BS.hPut files.facts (runPut (putFacts (factsOf run.node.network b.block.hash job result these)))
+          -- Only Bitcoin Cash has token prefixes, and no other network has
+          -- its kept outputs read here
+          when (isJust run.node.network.cashAddrPrefix) $
+            mapM_ (BS.hPut files.scripts) (keptScripts blockBytes job these.kept)
         -- Never: a refused block stopped the scan, and the jobs are those
         -- of the chain
         _ -> throwIO (FilesDiffer ("no facts for the block at height " <> show job.height))
@@ -597,6 +618,15 @@ storeBatch run task (fundings, facts) blocks batch = do
   where
     unrouted :: RouteError -> IO ()
     unrouted why = throwIO (FilesDiffer ("a record has no bucket: " <> show why))
+
+-- | The scripts that the kept outputs of a block name, in their order,
+-- from the bytes of the block file.
+keptScripts :: ByteString -> BlockJob -> VS.Vector KeptOutput -> [ByteString]
+keptScripts blockBytes job kept =
+  [ BS.take (fromIntegral k.scriptSize) (BS.drop (job.block.offset + fromIntegral k.scriptOffset) blockBytes)
+  | k <- VS.toList kept,
+    k.scriptSize > 0
+  ]
 
 -- | What the rows of the blocks need of a block that was scanned
 -- ("Haskoin.Store.Bootstrap.Blocks"), as the import writes it
@@ -721,11 +751,14 @@ finish run transactions = do
   unless (VU.all ((== 0) . (`mod` spendSize)) sizes) $
     throwIO (FilesDiffer "a file of spend records does not hold whole records")
   let spendCounts = VU.map (`div` spendSize) sizes
-  fundingBytes <- sum <$> mapM (\file -> getFileSize (fundingsFile run.folders file)) (map fst (chainByFile run.chain))
+  let sizesOf fileOf = sum <$> mapM (getFileSize . fileOf run.folders . fst) (chainByFile run.chain)
+  fundingBytes <- sizesOf fundingsFile
+  keptBytes <- sizesOf keptFile
   let checked =
         [ ("transactions", summed (.txCount), transactions),
           ("spend records", summed (.spendCount), VU.sum spendCounts),
-          ("fundings", summed (.addressCount), fromIntegral fundingBytes `div` sizeOf (undefined :: AddressRecord))
+          ("fundings", summed (.addressCount), fromIntegral fundingBytes `div` sizeOf (undefined :: AddressRecord)),
+          ("kept outputs", summed (.keptCount), fromIntegral keptBytes `div` sizeOf (undefined :: KeptOutput))
         ]
   forM_ checked $ \(what, scanned, written) ->
     unless (scanned == written) . throwIO . FilesDiffer $

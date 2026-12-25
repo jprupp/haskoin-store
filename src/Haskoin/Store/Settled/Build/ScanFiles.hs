@@ -19,6 +19,8 @@
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
 -- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
+-- > BUILD/scan/kept/00000.dat     what the coins of a block file need besides
+-- > BUILD/scan/scripts/00000.dat  the scripts with a token prefix of a block file
 -- > BUILD/scan/facts/00000.dat    what the blocks of a block file need for their rows
 -- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
 --
@@ -26,7 +28,7 @@
 --   at 8 times its number. A record of @txs.dat@ is a
 --   t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace', and one of
 --   @txids.dat@ the first 8 bytes of an id.
--- * @totals.dat@ is flat too: the record of a block is at 52 times its
+-- * @totals.dat@ is flat too: the record of a block is at 56 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
 -- * A file of spends holds whole spend records, in no order, 24 bytes
 --   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out, every
@@ -36,6 +38,10 @@
 --   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
 --   ('factsFile'): the spread and the rows of the blocks read them by
 --   block file.
+-- * A file of kept outputs holds a t'Haskoin.Store.Settled.Scan.BuildRecord.KeptOutput'
+--   of 28 bytes for each output that the scan keeps ('keptFile'), and the
+--   file of scripts with the same number the scripts that they name, one
+--   after the other ('scriptsFile').
 -- * @settled.dat@ is there only when the chain has a block of a doubt
 --   ('Haskoin.Store.NodeFiles.ChainMap.Doubt'): it names the undo record
 --   that the scan chose for each such block, a t'SettledUndo'.
@@ -60,6 +66,8 @@ module Haskoin.Store.Settled.Build.ScanFiles
     txIdsFile,
     totalsFile,
     fundingsFile,
+    keptFile,
+    scriptsFile,
     factsFile,
     spendsFolder,
     spendsFile,
@@ -212,6 +220,17 @@ readSettled folders = do
 -- outputs ("Haskoin.Store.Bootstrap.Rows").
 fundingsFile :: ScanFolders -> Int -> FilePath
 fundingsFile folders file = scanFolder folders </> "fundings" </> printf "%05d.dat" file
+
+-- | The outputs of the blocks of a block file that the scan keeps for the
+-- unspent outputs ("Haskoin.Store.Bootstrap.Coins"), in the order of the
+-- fundings of the same blocks.
+keptFile :: ScanFolders -> Int -> FilePath
+keptFile folders file = scanFolder folders </> "kept" </> printf "%05d.dat" file
+
+-- | The scripts of the kept outputs that have one, in their order, with
+-- nothing between them. Empty but on Bitcoin Cash.
+scriptsFile :: ScanFolders -> Int -> FilePath
+scriptsFile folders file = scanFolder folders </> "scripts" </> printf "%05d.dat" file
 
 -- | What the scan learns of each block of a block file of the node, by
 -- its number, for the rows of the blocks ("Haskoin.Store.Bootstrap.Blocks").

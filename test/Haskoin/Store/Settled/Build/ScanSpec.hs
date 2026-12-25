@@ -30,6 +30,7 @@ import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (openRegtest)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.RecordCases (loadAsked, referenceRecords)
+import System.Directory (getFileSize)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -78,7 +79,7 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
           `shouldReturn` BS.concat
             [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
   it
-    "writes to totals.dat, at 52 times its height, what chain.json gives each block: its transactions, its weight, \
+    "writes to totals.dat, at 56 times its height, what chain.json gives each block: its transactions, its weight, \
     \its fees, the amount of its outputs, its inputs and its outputs"
     $ \reference ->
       scanned plain blocksFolder $ \folders _ -> do
@@ -110,13 +111,13 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
         recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
   it
     "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 20,064 bytes of spend \
-    \records and 21,012 of flat files"
+    \records and 21,976 of flat files"
     $ \_ ->
       scanned plain blocksFolder $ \_ done ->
         -- Spend records: 836 × 24 = 20,064. Flat files: 2 ×
-        -- 530 × 8 + 241 × 52 = 8,480 + 12,532.
+        -- 530 × 8 + 241 × 56 = 8,480 + 13,496.
         fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-          `shouldBe` Just (239090, 39525, 20064, 21012)
+          `shouldBe` Just (239090, 39525, 20064, 21976)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -157,6 +158,12 @@ bucketsSpec = describe "the files of records of scanWithPlan" $ do
       scanned plain blocksFolder $ \folders _ -> do
         fundings <- forM [0 .. 4 :: Int] (\file -> recordsOf (fundingsFile folders file) :: IO [AddressRecord])
         inFixedOrder (concat fundings) `shouldBe` snd (recordsOfReference reference)
+  it "writes the kept outputs of the blocks of each block file in the file of its number, and none of their scripts" $
+    \reference ->
+      scanned plain blocksFolder $ \folders _ -> do
+        kept <- forM [0 .. 4 :: Int] (\file -> recordsOf (keptFile folders file) :: IO [KeptOutput])
+        inFixedOrder (concat kept) `shouldBe` inFixedOrder (concatMap (VS.toList . (.kept)) reference.records)
+        forM [0 .. 4] (getFileSize . scriptsFile folders) `shouldReturn` [0, 0, 0, 0, 0]
   it "writes the records of the reference, and no other, with one range of heights" $ \reference ->
     scanned (planWith [0] 4096) blocksFolder $ \folders done -> do
       VU.toList done.marker.spendCounts `shouldBe` [836]
@@ -311,6 +318,8 @@ doubtSpec = describe "a block of a doubt" $ do
           `shouldBe` sort
             ( ["build/scan/facts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
+                <> ["build/scan/kept/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
+                <> ["build/scan/scripts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> [ "build/scan/settled.dat",
                      "build/scan/spends/00000.dat",
                      "build/scan/totals.dat",

@@ -246,13 +246,14 @@ data KernelBlock = KernelBlock
     outputCount :: !Word32,
     spendCount :: !Word32,
     addressCount :: !Word32,
+    keptCount :: !Word32,
     status :: !Word32,
     stoppedAt :: !Word32
   }
 
 -- | The layout of the C structure, which the C compiler checks against
 -- the same numbers. Only the kernel writes one, so nothing is written
--- here. The last 4 bytes are always 0, and not read.
+-- here.
 instance Storable KernelBlock where
   sizeOf _ = 96
   alignment _ = 8
@@ -271,6 +272,7 @@ instance Storable KernelBlock where
       <*> peekByteOff p 80
       <*> peekByteOff p 84
       <*> peekByteOff p 88
+      <*> peekByteOff p 92
   poke _ _ = pure ()
 
 -- | The true bytes, from bytes as they are in a block or undo file: byte

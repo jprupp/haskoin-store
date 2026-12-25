@@ -50,7 +50,7 @@
  *
  * haskoin_store_scan_records is the scan of the bootstrap: it reads each
  * block with its undo record, which has the outputs that the block
- * spends, and fills six arrays with what the database is built from. See
+ * spends, and fills seven arrays with what the database is built from. See
  * "The scan with records" below. haskoin_store_scan_tx_id and
  * haskoin_store_scan_tx_size step over one transaction, for the answers of
  * the store.
@@ -190,6 +190,8 @@ struct haskoin_store_scan_block {
      * has one input in a block of a chain. */
     uint32_t spend_count;
     uint32_t address_count;
+    /* the kept outputs of the block: struct haskoin_store_scan_kept */
+    uint32_t kept_count;
     /* enum haskoin_store_scan_status */
     uint32_t status;
     /* When the block is refused: the offset of what is wrong, in the
@@ -205,9 +207,6 @@ struct haskoin_store_scan_block {
      * no block of this size has, numbers of transactions above 32 bits,
      * and a wrong checksum. */
     uint32_t stopped_at;
-    /* Always 0. It keeps the structure without a gap at its end, where
-     * the alignment of its numbers of 64 bits would put one. */
-    uint32_t reserved;
 };
 
 /* ---- The scan with records ---- */
@@ -222,6 +221,8 @@ struct haskoin_store_scan_block {
  *     coins start in the undo data (struct haskoin_store_scan_undo_offset);
  *   - for each input but the one of the coinbase, a spend record;
  *   - for each output whose script has an address, an address record;
+ *   - for each output that its address record does not say all of, or
+ *     that has none and can be spent, a kept output;
  *   - the totals of the block, with its fees.
  *
  * The undo data has the outputs that a block spends, in the order of its
@@ -525,16 +526,46 @@ struct haskoin_store_scan_address {
     uint8_t output[HASKOIN_STORE_SCAN_NUMBER];
 };
 
+/*
+ * What the unspent outputs of the database need of an output besides its
+ * address record. 28 bytes, with no gap between the fields, and each
+ * number with its most significant byte first. An output is kept when:
+ *
+ *   - it has no address, and the node counts it among its unspent outputs
+ *     until it is spent (IsUnspendable of Bitcoin Core: its script does
+ *     not start with OP_RETURN and has 10,000 bytes at most, a token
+ *     prefix left out). It counts in the check of the unspent outputs
+ *     with those of the node, and the size of its script is 0 here;
+ *   - it has an address and a token prefix: its script is not the one
+ *     that is made again from its address, so the record says where the
+ *     whole field of the script is, with its prefix.
+ */
+struct haskoin_store_scan_kept {
+    uint8_t height[HASKOIN_STORE_SCAN_NUMBER];
+    /* the position of its transaction in the block */
+    uint8_t position[HASKOIN_STORE_SCAN_NUMBER];
+    /* the amount in satoshis, a number of 64 bits */
+    uint8_t amount[8];
+    /* the position of the output among the outputs of its block, as in
+     * struct haskoin_store_scan_address */
+    uint8_t output[HASKOIN_STORE_SCAN_NUMBER];
+    /* where the script starts in the block, and its bytes: both 0 for an
+     * output with no address */
+    uint8_t script_offset[HASKOIN_STORE_SCAN_NUMBER];
+    uint8_t script_size[HASKOIN_STORE_SCAN_NUMBER];
+};
+
 /* A count of records for each array of a scan with records. */
 struct haskoin_store_scan_counts {
     /* the records of the transactions: in each of the four arrays */
     size_t txs;
     size_t spends;
     size_t addresses;
+    size_t kept;
 };
 
 /*
- * The arrays that a scan with records fills. 12 fields of the size of a
+ * The arrays that a scan with records fills. 15 fields of the size of a
  * pointer, with no gap between them. tx_places, tx_ids, txs and
  * undo_offsets all have room for capacity.txs records. A pointer may be
  * NULL when its capacity is 0.
@@ -546,6 +577,7 @@ struct haskoin_store_scan_records {
     struct haskoin_store_scan_undo_offset *undo_offsets;
     struct haskoin_store_scan_spend *spends;
     struct haskoin_store_scan_address *addresses;
+    struct haskoin_store_scan_kept *kept;
     /* the room of each array, from the caller */
     struct haskoin_store_scan_counts capacity;
     /* the records that the call wrote to each array */
@@ -557,7 +589,8 @@ struct haskoin_store_scan_records {
  * have: the room that haskoin_store_scan_records wants before it scans
  * such a block. A transaction takes 60 bytes or more, an input 41, and an
  * output that pays to an address 13: 8 of amount, 1 of size, and a script
- * of 4 bytes or more.
+ * of 4 bytes or more. A kept output takes 9 bytes or more, as its script
+ * can be empty.
  */
 void haskoin_store_scan_room(uint32_t block_size,
                                struct haskoin_store_scan_counts *room);

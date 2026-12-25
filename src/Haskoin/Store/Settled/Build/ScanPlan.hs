@@ -258,7 +258,7 @@ reservedFiles processors = 4 * processors + 64
 
 -- | The memory, in bytes, that step 2 holds with a plan: for each scan
 -- its two files, the arrays of the scanner and its buffers, for each
--- other file in memory its two files, and what is held once: 56 bytes
+-- other file in memory its two files, and what is held once: 60 bytes
 -- for each block, and 256 MiB for the collector of the runtime.
 planMemory :: Plan -> ChainSize -> Int
 planMemory plan size =
@@ -266,11 +266,11 @@ planMemory plan size =
     + plan.scanners * (size.largestScan + VU.length plan.heightRanges * plan.bufferBytes)
     + (plan.filesInMemory - plan.scanners) * size.largestFile
 
--- | What step 2 holds once, in bytes: for each block, 52 bytes of totals
+-- | What step 2 holds once, in bytes: for each block, 56 bytes of totals
 -- and the 4 bytes of the table of the ranges of heights, and
 -- 'collectorMemory'.
 fixedMemory :: ChainSize -> Int
-fixedMemory size = 56 * size.blocks + collectorMemory
+fixedMemory size = 60 * size.blocks + collectorMemory
 
 -- | What the collector of the runtime holds during step 2 beside the
 -- map, in bytes: 256 MiB. The large arrays of the step are memory of the

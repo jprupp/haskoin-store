@@ -47,7 +47,7 @@ spec = describe "the spread of the fundings" $ do
         fundings = [Funding {output = 0, address = B.replicate 44 3, amount = 9}]
         refused why (FileError _ given) = given == why
     spread chain (1, [Nothing]) 1 fundings
-      `shouldThrow` refused "a funding is outside the part of the join that was given"
+      `shouldThrow` refused "an output is outside the part of the join that was given"
     spread chain (0, [Just (4, 0)]) 1 fundings `shouldThrow` refused "a spender is past the transactions of the chain"
     spread chain (0, [Nothing]) 1 [Funding {output = 0, address = B.replicate 44 9, amount = 9}]
       `shouldThrow` refused "a funding has a tag that no script has"
@@ -57,7 +57,7 @@ spec = describe "the spread of the fundings" $ do
         record place = fundingOf (B.replicate 44 3) place 9 0
         refused why (FileError _ given) = given == why
         at place = spreadRecords chain (0, [Nothing]) 1 [record place]
-    at (3, 0) `shouldThrow` refused "a funding has a height past the chain"
+    at (3, 0) `shouldThrow` refused "an output has a height past the chain"
     at (0, 1) `shouldThrow` refused "a place outside its block"
 
 -- | A chain: for each height, the count of outputs of each of its
@@ -186,25 +186,25 @@ spread chain part buckets fundings =
 spreadRecords :: Chain -> (Word64, [Maybe (Word32, Word32)]) -> Int -> [ByteString] -> IO ([Int], [ByteString])
 spreadRecords chain (partFirst, part) buckets records =
   unsafeUseAsCString (B.concat records) $ \fp -> unsafeUseAsCString partBytes $ \pp ->
-    allocaBytes (max 1 (count * addressRecordSize)) $ \out -> do
-      counts <-
-        spreadFundings
-          Spread
-            { partFirst,
-              part = castPtr pp,
-              partOutputs = fromIntegral (length part),
-              firstOutputs = VS.fromList (init (outputStarts chain)),
-              firstTxs = VS.fromList (txStarts chain),
-              keyed = hash,
-              buckets
-            }
-          (castPtr fp)
-          count
-          out
+    allocaBytes room $ \made -> allocaBytes room $ \out -> do
+      addressRecords
+        Spread
+          { partFirst,
+            part = castPtr pp,
+            partOutputs = fromIntegral (length part),
+            firstOutputs = VS.fromList (init (outputStarts chain)),
+            firstTxs = VS.fromList (txStarts chain),
+            keyed = hash
+          }
+        (castPtr fp)
+        count
+        made
+      counts <- bucketRecords buckets made count out
       bytes <- B.packCStringLen (castPtr out, VS.sum counts * addressRecordSize)
       return (VS.toList counts, chunks bytes)
   where
     count = length records
+    room = max 1 (count * addressRecordSize)
     partBytes = runPut . forM_ part $ \case
       Nothing -> putLE @Word32 maxBound >> putLE @Word32 maxBound
       Just (s, input) -> putLE s >> putLE input

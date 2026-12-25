@@ -95,7 +95,8 @@ spec = do
                       inputCount = 2,
                       outputCount = 2,
                       spendCount = 1,
-                      addressCount = 1
+                      addressCount = 1,
+                      keptCount = 1
                     },
                 -- The first transaction has 60 bytes and one output
                 txPlaces = VS.fromList [TxPlace 81 0, TxPlace 141 1],
@@ -117,7 +118,10 @@ spec = do
                 -- The script hash bb...bb, in the class of script hashes
                 -- of Bitcoin. The first transaction has the output at
                 -- position 0 of the block, so this one is at position 1.
-                addresses = VS.fromList [AddressRecord 1918418687 bbAddress 5 1 3000000000 1]
+                addresses = VS.fromList [AddressRecord 1918418687 bbAddress 5 1 3000000000 1],
+                -- The first output has an empty script, which has no
+                -- address and which anyone can spend
+                kept = VS.fromList [KeptOutput 5 0 5000000000 0 0 0]
               }
       it "writes the place of each transaction as two numbers of 4 bytes, least significant byte first" $
         -- Offsets 81 and 141 are 51 and 8d in hex, and the first outputs
@@ -138,6 +142,15 @@ spec = do
                     <> "fffffffe"
                 )
             )
+      it
+        "writes a kept output as 28 bytes: the height, the position, the amount, the output, and where its script is, \
+        \each number most significant byte first"
+        $
+        -- Height 5, position 0, 5,000,000,000 satoshis, output 0, and no
+        -- script
+        fmap (bytesOf . (.kept)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right
+            (hex ("00000005" <> "00000000" <> "000000012a05f200" <> "00000000" <> "00000000" <> "00000000"))
       it "writes the offsets of the undo data as 4 bytes each, least significant byte first" $
         fmap (bytesOf . (.undoOffsets)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("01000000" <> "01000000"))
@@ -392,14 +405,14 @@ spec = do
     it
       "gives each block of the main chain in each regtest file, scanned with its whole files, the records of the \
       \block scanned alone"
-      $ forEachFile_ (Capacity 0 0 0)
+      $ forEachFile_ (Capacity 0 0 0 0)
       $ \_ expected batches ->
         concat batches `shouldBe` expected
     it
       "scans the 128 blocks of blk00000.dat in several calls when the arrays have the room of its largest block only, \
       \and in one call when they have the room of a block of 4,000,000 bytes"
       $ do
-        few <- forEachFile (Capacity 0 0 0) (\file _ batches -> pure (file, length batches))
+        few <- forEachFile (Capacity 0 0 0 0) (\file _ batches -> pure (file, length batches))
         many <- forEachFile (roomFor 4000000) (\file _ batches -> pure (file, length batches))
         (lookup 0 few > Just 1, lookup 0 many) `shouldBe` (True, Just 1)
     it "leaves no record of a block that it refuses, and scans the blocks after it" $ do
@@ -419,7 +432,7 @@ spec = do
             concat
               <$> withRecordScans
                 (addressKinds btcRegTest)
-                (Capacity 0 0 0)
+                (Capacity 0 0 0 0)
                 blockBytes
                 undoBytes
                 these
@@ -444,25 +457,26 @@ spec = do
           $ \batch ->
             pure
               ( [VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.txs, VS.length batch.undoOffsets]
-                  <> [VS.length batch.spends, VS.length batch.addresses],
+                  <> [VS.length batch.spends, VS.length batch.addresses, VS.length batch.kept],
                 let totals = [one | Right one <- batch.blocks]
                     txs = sum (map (.txCount) totals)
-                 in [txs, txs, txs, txs, sum (map (.spendCount) totals), sum (map (.addressCount) totals)]
+                 in [txs, txs, txs, txs]
+                      <> [sum (map count totals) | count <- [(.spendCount), (.addressCount), (.keptCount)]]
               )
       map fst sizes `shouldBe` map snd sizes
 
   describe "roomFor" $ do
     it
-      "gives a block of 4,000,000 bytes room for 66,666 transactions of 60 bytes, 97,560 inputs of 41 bytes and \
-      \307,692 outputs of 13 bytes"
-      $ roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692}
+      "gives a block of 4,000,000 bytes room for 66,666 transactions of 60 bytes, 97,560 inputs of 41 bytes, \
+      \307,692 outputs of 13 bytes and 444,444 of 9"
+      $ roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692, kept = 444444}
     it "gives a block of 59 bytes room for no transaction" $
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 60 bytes for a transaction, 24 for a spend record and 68 for an address record" $
-      -- 60 × 1 + 24 × 10 + 68 × 100 = 60 + 240 + 6,800
-      capacityBytes (Capacity 1 10 100) `shouldBe` 7100
+    it "counts 60 bytes for a transaction, 24 for a spend record, 68 for an address record and 28 for a kept output" $
+      -- 60 × 1 + 24 × 10 + 68 × 100 + 28 × 1,000 = 60 + 240 + 6,800 + 28,000
+      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 35100
 
   describe "compactAddress" $ do
     compactsOfExamples (compactAddress . addressKinds)

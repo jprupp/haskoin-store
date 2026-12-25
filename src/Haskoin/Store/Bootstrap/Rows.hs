@@ -20,18 +20,19 @@
 -- the rows need of its output, so a bucket is complete: its task reads the one file, from start to end, and nothing
 -- at a random place.
 --
--- The buckets rise with the keys. So the records that the tasks make,
--- taken in the order of the buckets, are in the order of the run, and go
--- to it with no other file and no other sort between.
+-- The buckets rise with the keys. So the records that the buckets give,
+-- in the order of the buckets, are in the order of the run: each bucket is a
+-- part of it ('addressParts'), and the parts are made and written by
+-- several tasks at once (@Sediment.Build.addRunParts@), with no other file
+-- and no other sort between.
 --
 -- = Memory
 --
 -- A task reads its bucket, makes the entries of the history from it in the
--- same memory, sorts them, and writes the records of the run to a buffer,
--- which waits for the records of the buckets before it. It takes its
--- memory from what the tasks share, by the true size of its bucket
--- ('addressTaskBytes'), and keeps what its buffer holds until the run has
--- it.
+-- same memory, sorts them, and writes the records of the run to a buffer
+-- of a few MiB, which goes to the run each time that it is full. The run
+-- keeps them compressed until the part is written. The part names the
+-- memory of all of it, by the true size of its bucket ('addressTaskBytes').
 module Haskoin.Store.Bootstrap.Rows
   ( -- * The spread
     spreadFile,
@@ -40,32 +41,30 @@ module Haskoin.Store.Bootstrap.Rows
     addressBucketsFor,
     addressBucketBytes,
     addressTaskBytes,
-    addressRecordsOf,
+    addressParts,
   )
 where
 
 import Control.Concurrent.MVar (MVar, withMVar)
-import Control.Exception (bracketOnError, throwIO)
-import Control.Monad (forM_, unless, when)
+import Control.Exception (throwIO)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, newForeignPtr, withForeignPtr)
-import Foreign.Marshal.Alloc (finalizerFree, free, mallocBytes, reallocBytes)
-import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Marshal.Utils (copyBytes, moveBytes)
 import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
-import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, fundingSize, spreadFundings)
+import Haskoin.Store.Bootstrap.Spread (Spread, addressRecordSize, addressRecords, bucketRecords, fundingSize)
 import Haskoin.Store.Database.Records (BalVal (..), Entry (..), addressKeySize, pokeBalance, pokeEntry, spanOf)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
-import Haskoin.Store.Settled.Build.Tasks (giveRoom, inOrder, newRoom, takeRoom)
 import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
+import Sediment.Build (RunPart (..))
+import Sediment.Vlq (pokeVlq, vlqSize)
 import System.Directory (doesFileExist, getFileSize, removeFile)
 import System.IO (Handle, hPutBuf)
 import System.Posix.IO (OpenMode (ReadOnly))
@@ -74,21 +73,29 @@ import System.Posix.IO (OpenMode (ReadOnly))
 -- addresses, and deletes the file: the spread is told the part of the
 -- join that the outputs of the file are in. Each bucket is a handle with
 -- a lock, which the tasks of other files share.
-spreadFile :: Spread -> [MVar Handle] -> FilePath -> IO ()
-spreadFile spread buckets path = do
+--
+-- Gives what an action gives that reads the fundings and their address
+-- records, both in the order of the scan, and their count.
+spreadFile :: Spread -> [MVar Handle] -> FilePath -> (Ptr Word8 -> Ptr Word8 -> Int -> IO a) -> IO a
+spreadFile spread buckets path also = do
   size <- fromIntegral <$> getFileSize path
   let count = size `div` fundingSize
   unless (size `mod` fundingSize == 0) $
     throwIO (FileError path "a file of fundings does not hold whole records")
-  withMemory (count * addressRecordSize) $ \out -> do
-    counts <- withMemory size $ \fundings -> do
-      withFd path ReadOnly $ \fd -> readAt path fd 0 fundings size
-      spreadFundings spread fundings count out
+  given <- withMemory (count * addressRecordSize) $ \out -> do
+    (given, counts) <- withMemory (count * addressRecordSize) $ \records -> do
+      given <- withMemory size $ \fundings -> do
+        withFd path ReadOnly $ \fd -> readAt path fd 0 fundings size
+        addressRecords spread fundings count records
+        also fundings records count
+      (,) given <$> bucketRecords (length buckets) records count out
     let starts = VS.prescanl' (+) 0 counts
     forM_ (zip3 buckets (VS.toList starts) (VS.toList counts)) $ \(bucket, start, n) ->
       unless (n == 0) . withMVar bucket $ \h ->
         hPutBuf h (out `plusPtr` (start * addressRecordSize)) (n * addressRecordSize)
+    pure given
   removeFile path
+  pure given
 
 -- | How many buckets the fundings of a chain are spread to, for address
 -- records of so many bytes in all: about 'addressBucketBytes' each, and
@@ -106,96 +113,74 @@ addressBucketsFor files bytes = max 1 (min files ((bytes + addressBucketBytes - 
 addressBucketBytes :: Int
 addressBucketBytes = 32 * 1024 * 1024
 
--- | The memory, in bytes, of the task of a bucket of address records of
--- this size: two entries for each of its records, the records of the run
--- at their most (@recordsBound@), and 1 MiB for the spare of the sort.
-addressTaskBytes :: Int -> Int
-addressTaskBytes bucket = (2 * entrySize + recordsBound) * (bucket `div` addressRecordSize) + 1024 * 1024
+-- | The memory, in bytes, of a bucket of address records of this size,
+-- until its records are written: two entries for each of its records, the
+-- records of the run at their most (@recordsBound@), the buffer that they are
+-- made in, and 1 MiB for the spare of the sort.
+addressTaskBytes ::
+  -- | the bits of a span
+  Int ->
+  Int ->
+  Int
+addressTaskBytes bits bucket = (2 * entrySize + recordsBound) * count + bufferBytes bits count + 1024 * 1024
+  where
+    count = bucket `div` addressRecordSize
 
--- | The most bytes that an address record gives the buffer of a task: a
--- row of its own for the transaction that pays, and for the one that
--- spends, and a balance of its own. Each of the three has 20 bytes before
--- its value ('valueAt'); an entry is of 11 bytes, and the five
--- numbers of the balance of 10, 1, 5, 5 and 10.
+-- | The most bytes that an address record gives the run: a row of its own
+-- for the transaction that pays, and for the one that spends, and a balance
+-- of its own. Each of the three has a key of 16 bytes and the size of its
+-- value in 1; an entry is of 11 bytes, and the five numbers of the balance
+-- of 10, 1, 5, 5 and 10.
 recordsBound :: Int
-recordsBound = (20 + 11) + (20 + 11) + (20 + 31)
+recordsBound = (17 + 11) + (17 + 11) + (17 + 31)
 
--- | Gives an action the records of the run @addresses@, in the order of
--- the run, from the buckets of the address records of the spread, in the
+-- | The bytes of the buffer that the records of a bucket with so many
+-- address records are made in: 4 MiB that are filled, and room after them for
+-- the largest record, a row.
+bufferBytes :: Int -> Int -> Int
+bufferBytes bits count = bufferFilled + largestRow bits count
+
+bufferFilled :: Int
+bufferFilled = 4 * 1024 * 1024
+
+-- | The most bytes of a record of the run, for spans of so many bits and so
+-- many address records: a row with an entry for each number of its span, or
+-- for the two of each address record, or a balance, which is smaller than
+-- 64 bytes.
+largestRow :: Int -> Int -> Int
+largestRow bits count = 64 + 11 * min (2 ^ bits) (2 * count)
+
+-- | The parts of the run @addresses@ (@Sediment.Build.addRunParts@), from
+-- the buckets of the address records of the spread, one of each, in the
 -- order of the buckets: for each address, its balance
 -- ('Haskoin.Store.Database.Records.balanceKey') and a row of each span of
 -- its history, the newest entry first
 -- ('Haskoin.Store.Database.Records.rowKey'), as the steps of every block
 -- leave them combined. An entry is a transaction of the address: what it
--- paid to it, and what it spent of it. Deletes the buckets.
---
--- A bucket is a task, on so many threads. The tasks take their memory in
--- the order of the buckets ('addressTaskBytes'), and one that needs more
--- than all of it runs alone.
-addressRecordsOf ::
-  -- | the threads
-  Int ->
-  -- | the memory of the tasks, in bytes
-  Int ->
+-- paid to it, and what it spent of it. A part deletes its bucket.
+addressParts ::
   -- | the bits of a span
   Int ->
   [FilePath] ->
-  -- | called by one thread, with a key and its value
-  (ByteString -> ByteString -> IO ()) ->
-  IO ()
-addressRecordsOf threads memory bits buckets put = do
-  room <- newRoom shared
-  sizes <- mapM sizeOf buckets
-  let share = min shared . addressTaskBytes
-      -- a task gives back what its buffer does not hold as soon as it ends
-      make (bucket, size) = do
-        records <- addressRows bucket bits size
-        let held = min (share size) records.size
-        giveRoom room (share size - held)
-        pure (records, held)
-      use (records, held) = do
-        eachRecord records put
-        finalizeForeignPtr records.bytes
-        giveRoom room held
-  inOrder threads (zip buckets sizes) (takeRoom room . share . snd) make use
+  IO [RunPart]
+addressParts bits buckets = forM buckets $ \bucket -> do
+  size <- sizeOf bucket
+  pure RunPart {memory = addressTaskBytes bits size, records = addressRows bucket bits size}
   where
-    shared = max 1 memory
     -- a bucket that is not there has no records
     sizeOf bucket =
       doesFileExist bucket >>= \case
         True -> fromIntegral <$> getFileSize bucket
         False -> pure 0
 
--- | Records of a run, one after the other: the key of 16 bytes, the size
--- of the value in 4, as the machine has it, and the value.
-data Records = Records
-  { bytes :: !(ForeignPtr Word8),
-    size :: !Int
-  }
-
 -- | Bytes of a key of the run @addresses@.
 keySize :: Int
 keySize = 16
 
--- | Where the value of a record of t'Records' starts.
+-- | Where the value of a record of the run starts, when its size takes one
+-- byte.
 valueAt :: Int
-valueAt = keySize + 4
-
--- | Gives an action each record. The key is a copy, which the run keeps
--- until the next one; the value is not, and the run must have written it
--- when the action ends.
-eachRecord :: Records -> (ByteString -> ByteString -> IO ()) -> IO ()
-eachRecord records put = withForeignPtr records.bytes (go 0)
-  where
-    go at from
-      | at >= records.size = pure ()
-      | otherwise = do
-          let record = from `plusPtr` at :: Ptr Word8
-          size <- fromIntegral <$> (peekByteOff record keySize :: IO Word32)
-          key <- B.packCStringLen (castPtr record, keySize)
-          value <- unsafePackCStringLen (castPtr (record `plusPtr` valueAt), size)
-          put key value
-          go (at + valueAt + size) from
+valueAt = keySize + 1
 
 -- | Bytes of an entry of 'addressRows'.
 --
@@ -220,10 +205,11 @@ unspent = 0
 spentLater = 1
 spend = 2
 
--- | The records of the run from a bucket file of this many bytes, which is
--- deleted.
-addressRows :: FilePath -> Int -> Int -> IO Records
-addressRows path bits size = do
+-- | Gives an action the records of the run from a bucket file of this many
+-- bytes, in strings of whole records ("Sediment.RunRecord"), then deletes
+-- the file. The memory of a string is used again when the action returns.
+addressRows :: FilePath -> Int -> Int -> (ByteString -> IO ()) -> IO ()
+addressRows path bits size give = do
   unless (size `mod` addressRecordSize == 0) $ refuse "a bucket file does not hold whole records"
   withMemory (2 * entrySize * count) $ \entries -> do
     -- The records are in the second half, and the entries of each go before
@@ -232,15 +218,20 @@ addressRows path bits size = do
     when (size > 0) . withFd path ReadOnly $ \fd -> readAt path fd 0 records size
     end <- fill records entries 0
     sortBuffer (Layout entrySize 0 keySize) entries (end `minusPtr` entries) >>= either (refuse . show) pure
-    given <- bracketOnError (mallocBytes (max 1 (recordsBound * count))) free $ \out -> do
-      written <- (`minusPtr` out) <$> addresses entries end out
-      -- only the bytes that are used stay taken
-      kept <- reallocBytes out (max 1 written)
-      pure (kept, written)
-    bytes <- newForeignPtr finalizerFree (fst given)
-    when (size > 0) $ removeFile path
-    pure Records {bytes, size = snd given}
+    withMemory (bufferBytes bits count) $ \buffer -> addresses buffer entries end buffer >>= full buffer
+  when (size > 0) $ removeFile path
   where
+    -- Gives the records of the buffer, which end at a place
+    full :: Ptr Word8 -> Ptr Word8 -> IO ()
+    full buffer end = when (end > buffer) $ unsafePackCStringLen (castPtr buffer, end `minusPtr` buffer) >>= give
+
+    -- Where the next record goes, after one that ended at a place: there, or
+    -- at the start of the buffer, once it is filled and its records are given
+    nextRecord :: Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+    nextRecord buffer end
+      | end `minusPtr` buffer < bufferFilled = pure end
+      | otherwise = buffer <$ full buffer end
+
     count = size `div` addressRecordSize
     refuse :: String -> IO a
     refuse = throwIO . FileError path
@@ -270,9 +261,9 @@ addressRows path bits size = do
               fill records (to `plusPtr` (2 * entrySize)) (i + 1)
 
     -- Writes the records of the addresses whose entries are from a place
-    -- to the end, and gives the end of the records
-    addresses :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
-    addresses !at !end !out
+    -- to the end, and gives the end of the records in the buffer
+    addresses :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+    addresses buffer !at !end !out
       | at >= end = pure out
       | otherwise = do
           key <- peekByteOff at 0
@@ -280,9 +271,11 @@ addressRows path bits size = do
           (balance, next) <- totals key keyEnd at end
           copyBytes out at addressKeySize
           pokeBE32 out addressKeySize 0
-          afterBalance <- pokeBalance balance (out `plusPtr` valueAt)
-          closeRecord out afterBalance
-          rows at next afterBalance >>= addresses next end
+          pokeBalance balance (out `plusPtr` valueAt)
+            >>= closeRecord out
+            >>= nextRecord buffer
+            >>= rows buffer at next
+            >>= addresses buffer next end
 
     -- The balance of the address of this key, whose entries start at a
     -- place, and the end of its entries
@@ -312,8 +305,8 @@ addressRows path bits size = do
           pure (here == key && hereEnd == keyEnd)
 
     -- Writes the rows of an address, whose entries are between two places
-    rows :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
-    rows !at !end !out
+    rows :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+    rows buffer !at !end !out
       | at >= end = pure out
       | otherwise = do
           number <- numberAt at
@@ -321,8 +314,7 @@ addressRows path bits size = do
           copyBytes out at addressKeySize
           pokeBE32 out addressKeySize (complement sp)
           (next, after) <- row sp at end (out `plusPtr` valueAt)
-          closeRecord out after
-          rows next end after
+          closeRecord out after >>= nextRecord buffer >>= rows buffer next end
 
     -- Writes the entries of a span, and gives the end of what it read and
     -- of what it wrote
@@ -356,6 +348,13 @@ addressRows path bits size = do
     numberAt at = fromIntegral . complement <$> peekBE32 at 12
 
 -- | Writes the size of the value of the record at a place, by the place
--- where the value ends.
-closeRecord :: Ptr Word8 -> Ptr Word8 -> IO ()
-closeRecord record end = pokeByteOff record keySize (fromIntegral (end `minusPtr` record - valueAt) :: Word32)
+-- where the value ends, and gives the end of the record. The value is moved
+-- when its size takes more than the one byte left for it.
+closeRecord :: Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+closeRecord record end = do
+  when (sizeBytes > 1) $ moveBytes (record `plusPtr` (keySize + sizeBytes)) (record `plusPtr` valueAt) size
+  value <- pokeVlq (record `plusPtr` keySize) (fromIntegral size)
+  pure (value `plusPtr` size)
+  where
+    size = end `minusPtr` record - valueAt
+    sizeBytes = vlqSize (fromIntegral size)

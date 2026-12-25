@@ -7,11 +7,11 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (putBE, runPut)
 import Data.Function (on)
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (groupBy, partition, sort)
 import Data.Map.Strict qualified as M
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
+import Haskoin.Store.Bootstrap.PartRecords (partRecords)
 import Haskoin.Store.Bootstrap.Rows
 import Haskoin.Store.Bootstrap.Spread (addressRecordSize)
 import Haskoin.Store.Database.Records
@@ -39,36 +39,34 @@ genRecords = listOf $ do
   amount <- oneof [pure 0, choose (1, 1000), choose (1, 2_100_000_000_000_000)]
   record key payer amount <$> oneof [pure Nothing, Just <$> choose (0, 39)]
 
--- | What the code gives for the records of some buckets, with this memory.
-rowsOf :: Int -> [[ByteString]] -> IO [(ByteString, ByteString)]
-rowsOf memory buckets =
+-- | What the code gives for the records of some buckets.
+rowsOf :: [[ByteString]] -> IO [(ByteString, ByteString)]
+rowsOf buckets =
   withSystemTempDirectory "haskoin-store-rows" $ \dir -> do
     let paths = [dir </> "spread-" <> show n | n <- [1 .. length buckets]]
     sequence_ (zipWith (\path -> B.writeFile path . B.concat) paths buckets)
-    given <- newIORef []
     -- the last bucket has no file
-    addressRecordsOf 2 memory 3 (paths <> [dir </> "none"]) $ \key value -> modifyIORef' given ((key, value) :)
-    reverse <$> readIORef given
+    addressParts 3 (paths <> [dir </> "none"]) >>= partRecords (addressKeySize + 4)
 
 spec :: Spec
 spec = describe "the records of the addresses" $ do
   modifyMaxSuccess (const 10)
-    . prop "are those of the plain version, in their order, with memory for one bucket at a time and for all"
+    . prop "are those of the plain version, in their order"
     $ forAll genRecords
-    $ \records -> forAll (elements [1, 2 ^ (30 :: Int)]) $ \memory -> ioProperty $ do
+    $ \records -> ioProperty $ do
       -- an address is in one bucket, and the buckets are in the order of the keys
       let (some, others) = partition ((< keyOf 3) . B.take addressKeySize) records
-      (=== sort (plainRows 3 records)) <$> rowsOf memory [some, others]
+      (=== sort (plainRows 3 records)) <$> rowsOf [some, others]
   it "join the outputs and the spends of one transaction" $ do
     let key = keyOf 2
         records = [record key 4 10 (Just 7), record key 7 5 Nothing, record key 7 1 (Just 21)]
-    rows <- rowsOf 1 [records]
+    rows <- rowsOf [records]
     rows `shouldBe` sort (plainRows 3 records)
     -- the numbers 4, 7 and 21, of the spans of 8 numbers 0 and 2; one balance
     length rows `shouldBe` 3
   it "refuse a cut bucket" $ do
     let refusal why (FileError _ given) = given == why
-    rowsOf 1 [[B.drop 1 (record (keyOf 2) 4 10 Nothing)]]
+    rowsOf [[B.drop 1 (record (keyOf 2) 4 10 Nothing)]]
       `shouldThrow` refusal "a bucket file does not hold whole records"
   it "are planned in buckets of a size, within the files that may be open, and in the memory of a bucket" $ do
     let size = addressBucketBytes
@@ -80,7 +78,7 @@ spec = describe "the records of the addresses" $ do
       ]
       `shouldBe` [1, 1, 2, 100, 1]
     -- the bucket and its sorted copy, and room for what a record gives
-    addressTaskBytes (addressRecordSize * 1000) `shouldSatisfy` (>= (2 * addressRecordSize + 113) * 1000)
+    addressTaskBytes 3 (addressRecordSize * 1000) `shouldSatisfy` (>= (2 * addressRecordSize + 104) * 1000)
 
 -- | The records of the run of some address records, with a list of them all
 -- and a map for each address.

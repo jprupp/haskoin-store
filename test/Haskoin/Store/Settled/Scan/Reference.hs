@@ -90,9 +90,10 @@ import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Constants (KnownNetwork)
-import Haskoin.Network.Data (KnownChain, Net, Network)
+import Haskoin.Network.Data (ChainFamily (..), KnownChain, Net (..), Network)
+import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo, undoListOffsets)
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..), isCoin)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxIn (..), TxOut (..), txHash)
 import Haskoin.Util (eitherToMaybe)
@@ -243,6 +244,19 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         | (rank, (position, output)) <- zip [0 ..] outputs,
           Just address <- [compactOf network output.script]
         ]
+      -- What the unspent outputs need of the others: an output with no
+      -- address that can be spent, and the script of one that has an
+      -- address and a token prefix, which is the script that is not the
+      -- one that is left after it
+      kept =
+        [ KeptOutput height position output.value.get rank offset size
+        | (rank, (position, output), start) <- zip3 [0 ..] outputs scriptStarts,
+          let prefixed = BitcoinCash == network.chain && either (const False) (const True) (splitTokenData output.script),
+          (offset, size) <- case compactOf network output.script of
+            Nothing -> [(0, 0) | isCoin network output.script]
+            Just _ -> [(fromIntegral start, fromIntegral (BS.length output.script)) | prefixed]
+        ]
+      scriptStarts = concat (zipWith (\tx at -> scriptOffsets tx at.offset) block.txs block.records)
   pure
     BlockRecords
       { totals =
@@ -256,7 +270,8 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
               inputCount = sum (map (.inputCount) block.records),
               outputCount = sum (map (.outputCount) block.records),
               spendCount = length spends,
-              addressCount = length addresses
+              addressCount = length addresses,
+              keptCount = length kept
             },
         txPlaces =
           VS.fromList
@@ -267,8 +282,27 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         txs = VS.fromList [TxRow at.txid height position | (position, at) <- zip positions block.records],
         undoOffsets = VS.fromList (map (UndoOffset . fromIntegral) undoOffsets),
         spends = VS.fromList spends,
-        addresses = VS.fromList addresses
+        addresses = VS.fromList addresses,
+        kept = VS.fromList kept
       }
+
+-- | Where the script of each output of a transaction starts, for a
+-- transaction that starts at an offset and has no witness data: Bitcoin
+-- Cash, whose token prefixes this serves, has none.
+scriptOffsets :: Tx n -> Int -> [Int]
+scriptOffsets tx start = zipWith3 (\at size script -> at + 8 + size - BS.length script) starts sizes scripts
+  where
+    scripts = [output.script | output <- tx.outputs]
+    -- the bytes of each script and of its length before it
+    sizes = [BS.length (encode (VarInt (fromIntegral (BS.length script)))) + BS.length script | script <- scripts]
+    starts = scanl (\at size -> at + 8 + size) firstOutput sizes
+    counted n = BS.length (encode (VarInt (fromIntegral n)))
+    firstOutput =
+      start
+        + 4
+        + counted (length tx.inputs)
+        + sum [36 + counted (BS.length input.script) + BS.length input.script + 4 | input <- tx.inputs]
+        + counted (length tx.outputs)
 
 -- | What a transaction that is not a coinbase spends.
 data Entry = Entry

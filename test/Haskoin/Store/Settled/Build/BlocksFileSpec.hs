@@ -78,7 +78,8 @@ spec = do
           inputCount = 0,
           outputCount,
           spendCount = 0,
-          addressCount = 0
+          addressCount = 0,
+          keptCount = 0
         }
     -- The map of the regtest chain, and the totals that step 2 wrote
     -- for it
