@@ -201,7 +201,7 @@ import Haskoin.Store.Common
     unspentKey,
     xPubTooLarge,
   )
-import Haskoin.Store.Cores (onAllCores)
+import Haskoin.Store.Cores (Grain (..), onAllCores, shared)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -1883,7 +1883,12 @@ xpubTrees m pin r p touch loose xs =
       if m.config.xpubCache
         then T.treeWallet m.redis m.keys.prefix pin p touch ids loose
         else return [Right T.Found {written = [], keyRead = Nothing} | _ <- xs]
-    forM (zip3 xs ids found) $ \case
+    -- the trees that the cache does not have are made together, on the
+    -- cores that are free
+    let missed = length [() | Right T.Found {keyRead = Nothing} <- found]
+    concat <$> shared r.fan Grain {least = if missed > 1 then 1 else maxBound, size = 1} (mapM one) (zip3 xs ids found)
+  where
+    one = \case
       (_, _, Right T.Found {keyRead = Just k}) -> tally m (.hits) 1 >> return k
       (x, i, Right T.Found {written}) -> do
         tally m (.misses) 1
@@ -1898,7 +1903,6 @@ xpubTrees m pin r p touch loose xs =
                 xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m pin p touch loose)
               other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
       (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
-  where
     ids = map (layerId r.initGap r.maxGap) xs
     sized k
       | r.maxAddrs > 0

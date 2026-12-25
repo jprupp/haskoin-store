@@ -38,6 +38,9 @@ module Haskoin.Store.Cores
     manyReads,
     readsAtOnce,
 
+    -- * Pieces of a list
+    chunksOf,
+
     -- * Time
     stopwatch,
   )

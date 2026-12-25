@@ -224,6 +224,11 @@ A tree that read one does not find is made by the store that got the request.
 - **A miss**: the store derives the addresses (or takes them from its memory, or from `a0` and `a1`), reads their
   balances and heads, builds the whole tree, and puts it with both address lists. This is what follows a
   reorganisation, a long silence, and the first request.
+  - The cores that have nothing to do derive addresses ahead of the scan, 64 indices at a time.
+  - One read asks for the balances of both branches. The reads grow with what the scan went through, so a large
+    wallet takes a few of them, not one for each gap. What was read past a cut is dropped.
+  - The balances of a read, and the heads of the used addresses, are read with up to 32 reads at the drive at once.
+  - Several keys that miss are read together, on the cores that are free.
 
 **The put** is one script, which Redis runs alone.
 

@@ -12,15 +12,29 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntSet qualified as IntSet
 import Data.List (nub, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Word (Word32)
-import Haskoin (Address (..), Net (..), OutPoint (..), Satoshi (..), TxHash (..), ripemd160, sha256)
+import Haskoin
+  ( Address (..),
+    Net (..),
+    OutPoint (..),
+    Satoshi (..),
+    TxHash (..),
+    btcRegTest,
+    deriveXPubKey,
+    makeXPrvKey,
+    ripemd160,
+    sha256,
+  )
 import Haskoin.Store.Common
   ( Limit,
     Limits (..),
     applyLimitsC,
+    childKey,
     deOffset,
+    deriveAddresses,
+    deriveFunction,
     mergeDescBounded,
     mergeDescGroups,
     scanXPubBals,
@@ -30,6 +44,7 @@ import Haskoin.Store.Common
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
+    DeriveType (..),
     TxRef (..),
     Unspent (..),
     XPubBal (..),
@@ -87,14 +102,14 @@ spec = do
       property $ \(Wallet igap gap ext chg) ->
         let paths = map (.path) (scan igap gap ext chg)
          in paths === modelPaths igap gap ext chg
-    it "reads no address past the gap, beyond the initial block" $
+    it "reads past the gap at most half as many addresses as it answers with" $
       property $ \(Wallet igap gap ext chg) ->
         let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap 0 (chain 0) (chain 1)) []
-            limit m used
-              | m == 0 = max (fromIntegral igap - 1) (lastReached igap gap used + fromIntegral gap)
-              | otherwise = lastReached 0 gap used + fromIntegral gap
-            ok (m, n) = n <= limit m (if m == 0 then ext else chg)
-         in counterexample (show seen) (all ok seen)
+            kept = length (scan igap gap ext chg)
+         in counterexample (show seen) (length (nub seen) === length seen .&&. length seen <= kept + kept `div` 2)
+    it "reads a wallet of a thousand used addresses in a few reads" $
+      let counting as = modifyExplicit (+ 1) >> return (balancesOf [0 .. 999] [0 .. 999] as)
+       in execExplicit (scanXPubBals counting 20 32 0 (chain 0) (chain 1)) (0 :: Int) `shouldSatisfy` (<= 12)
     it "keeps exactly the gap after the last used address of each chain, in every small wallet" $
       sequence_
         [ map (.path) (scan igap gap ext chg) `shouldBe` modelPaths igap gap ext chg
@@ -110,10 +125,10 @@ spec = do
               [ fmap (map (.path)) (scanMost igap gap n ext chg) === Just (map (.path) (scan igap gap ext chg)),
                 n > 1 ==> scanMost igap gap (n - 1) ext chg === Nothing
               ]
-    it "reads no more than the most addresses when it refuses a wallet" $
+    it "reads at most half as many again as the most addresses when it refuses a wallet" $
       property $ \(Wallet igap gap ext chg) (Positive most) ->
         let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap most (chain 0) (chain 1)) []
-         in counterexample (show seen) (length seen <= fromIntegral most)
+         in counterexample (show seen) (length seen <= fromIntegral (most + most `div` 2))
     it "refuses at the edges of the most: every small wallet, most 1 to 6" $
       sequence_
         [ fmap length (scanMost igap gap most ext chg)
@@ -135,6 +150,12 @@ spec = do
       -- 32 and no further
       let paths = map (.path) (scan 20 32 [0] [])
        in maximum [n | [0, n] <- paths] `shouldBe` 32
+    it "derives the addresses of a key in order, each once, from any index" $
+      let key = deriveXPubKey (either error id (makeXPrvKey "the addresses of a key"))
+          derive = deriveFunction btcRegTest DeriveNormal
+          one i = (i,) <$> (childKey key i >>= derive)
+          from i = take 200 (deriveAddresses derive key i)
+       in map from [0, 5] `shouldBe` map (\i -> mapMaybe one [i .. i + 199]) [0, 5]
     it "does not see a payment 34 addresses past the last used one" $ do
       -- the wallet of the Blockchain.com comparison: receive indices 0 to 35
       -- used, then a payment to index 69

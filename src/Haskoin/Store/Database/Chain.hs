@@ -835,18 +835,19 @@ getTxHeads c n as = withPlaces c $ \places -> getEntryHeads c n as >>= mapM (map
 -- | The newest entries of the history of each address, at most so many,
 -- newest first, in the order of the addresses.
 getEntryHeads :: (KnownNetwork n) => Chain n -> Int -> [Address n] -> IO [[Entry]]
-getEntryHeads c n = mapM (\a -> runConduit (historyC c a Nothing .| takeC n .| sinkList))
+getEntryHeads c n = manyReads (\a -> runConduit (historyC c a Nothing .| takeC n .| sinkList))
 
 -- | The entries of the history of each address with a number at or above
 -- one, newest first, in the order of the addresses.
 getEntriesFrom :: (KnownNetwork n) => Chain n -> Word64 -> [Address n] -> IO [[Entry]]
-getEntriesFrom c lo = mapM (\a -> runConduit (historyC c a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList))
+getEntriesFrom c lo =
+  manyReads (\a -> runConduit (historyC c a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList))
 
 -- | The entries of each address in one span of numbers, in the order of
 -- the addresses, each given by its bytes ('Data.Bytewise.encode'): the
 -- row of each, none for an address without one.
 getSpanEntries :: forall n. (KnownNetwork n) => Chain n -> Word32 -> [ByteString] -> IO [[Entry]]
-getSpanEntries c sp = mapM entries
+getSpanEntries c sp = manyReads entries
   where
     entries bytes
       | sp == maxBound = return []
@@ -1189,7 +1190,11 @@ getBalances :: (KnownNetwork n) => Fan -> Chain n -> [Address n] -> IO [Balance 
 getBalances _ _ [] = return []
 getBalances fan c as = do
   count c $ \s -> incrementCounter s.dataBalanceCount (length as)
-  concat <$> shared fan Grain {least = 32, size = 8} (manyReads (\a -> fromMaybe (zeroBalance a) <$> balanceOf c a)) as
+  concat <$> shared fan Grain {least = 32, size} (manyReads (\a -> fromMaybe (zeroBalance a) <$> balanceOf c a)) as
+  where
+    -- a long list goes in larger chunks, for each of them has more reads
+    -- wait for the drive at once
+    size = max 8 (min 128 (length as `div` 16))
 
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
