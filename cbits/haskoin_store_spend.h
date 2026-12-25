@@ -41,11 +41,12 @@
  * lives in memory only, for the time of one range: its layout is no
  * format, and may differ from one processor to another.
  *
- * The join. haskoin_store_spend_join goes through spend records of
- * HASKOIN_STORE_SPEND_RECORD bytes, as the scanner writes them
- * (struct haskoin_store_scan_spend: the height, the 8 bytes of the id,
- * the index of the output, the number of the spender and the index of
- * its input, each number with its most significant byte first). For
+ * The join. haskoin_store_spend_join goes through the spend records of a
+ * packed block, as step 2 leaves them on the drive
+ * (Haskoin.Store.Settled.Build.Packed says how each is written): the
+ * height, the 8 bytes of the id, the index of the output, the number of
+ * the spender and the index of its input. It unpacks 16 at a time, so
+ * the records are never in memory whole. For
  * each, it finds the transaction with these 8 bytes whose first output
  * is one of the block of that height, and writes the spender at the rank
  * of the output in "part": HASKOIN_STORE_SPEND_PART bytes for each output
@@ -89,7 +90,9 @@
 /* Bytes of a slot of the index. */
 #define HASKOIN_STORE_SPEND_SLOT 16
 
-/* Bytes of a spend record. */
+/* Bytes of a spend record, as the scanner writes it
+ * (struct haskoin_store_scan_spend), each number with its most
+ * significant byte first. */
 #define HASKOIN_STORE_SPEND_RECORD 24
 
 /* Bytes of the spender of an output in the part of a range: the number of
@@ -119,6 +122,15 @@ enum haskoin_store_spend_index_status {
      * HASKOIN_STORE_SPEND_MOST_OUTPUTS, or its first output has a rank
      * of 2^40 or more. */
     HASKOIN_STORE_SPEND_TOO_LARGE = 3,
+};
+
+/* A place between two records of a packed block: where the next record
+ * starts, and the height and the spender of the record before it, which
+ * are 0 at the start of a block. */
+struct haskoin_store_spend_place {
+    const uint8_t *next;
+    uint32_t height;
+    uint32_t spender;
 };
 
 /* What haskoin_store_spend_join answers. The record at rank "done" is
@@ -164,8 +176,8 @@ int haskoin_store_spend_index(
     size_t *twins, size_t *failed);
 
 /*
- * Places the spenders of "count" spend records, one after the other at
- * "records", in the part of a range.
+ * Places the spenders of the next "count" spend records of a packed
+ * block, from "place" on, in the part of a range.
  *
  * "first_height" is the height of the first block of the range, and
  * "output_starts" and "block_count" are those that the table was filled
@@ -174,15 +186,17 @@ int haskoin_store_spend_index(
  * HASKOIN_STORE_SPEND_PART bytes for each output of the range.
  *
  * Sets "done" to the count of the records that were placed, which are
- * the first ones. "records" may be NULL when "count" is 0. The records
- * must not overlap the part.
+ * the first ones. When the join stops at a record, "stopped" is that
+ * record, of HASKOIN_STORE_SPEND_RECORD bytes, and "place" is the place
+ * after it: the caller can go on with the "count" - "done" - 1 records
+ * that follow. The records must be whole, and not overlap the part.
  */
 int haskoin_store_spend_join(
     uint32_t first_height, const uint64_t *output_starts, size_t block_count,
     uint32_t chain_txs,
     const uint8_t *table, size_t slots,
-    const uint8_t *records, size_t count,
+    struct haskoin_store_spend_place *place, size_t count,
     uint8_t *part,
-    size_t *done, uint32_t *earlier);
+    size_t *done, uint32_t *earlier, uint8_t *stopped);
 
 #endif

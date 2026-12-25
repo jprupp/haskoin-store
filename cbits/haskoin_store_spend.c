@@ -17,7 +17,6 @@
 #include "haskoin_store_spend.h"
 
 #define SLOT HASKOIN_STORE_SPEND_SLOT
-#define RECORD HASKOIN_STORE_SPEND_RECORD
 #define PART HASKOIN_STORE_SPEND_PART
 #define NONE HASKOIN_STORE_SPEND_NONE
 #define MOST_OUTPUTS ((uint64_t)HASKOIN_STORE_SPEND_MOST_OUTPUTS)
@@ -31,6 +30,7 @@
 /* The items that are worked on together. */
 #define BATCH 16
 
+_Static_assert(HASKOIN_STORE_SPEND_RECORD == 24, "a spend record is the 8 bytes of an id and four numbers");
 _Static_assert(SLOT == 2 * sizeof(uint64_t), "a slot is two numbers of 8 bytes");
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -41,11 +41,12 @@ _Static_assert(SLOT == 2 * sizeof(uint64_t), "a slot is two numbers of 8 bytes")
 #define FETCH_TO_WRITE(address) ((void)(address))
 #endif
 
-/* A number of 4 bytes, most significant byte first. */
-static inline uint32_t big32(const uint8_t *bytes)
+static inline void put_big32(uint8_t *bytes, uint32_t number)
 {
-    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
-           (uint32_t)bytes[2] << 8 | bytes[3];
+    bytes[0] = (uint8_t)(number >> 24);
+    bytes[1] = (uint8_t)(number >> 16);
+    bytes[2] = (uint8_t)(number >> 8);
+    bytes[3] = (uint8_t)number;
 }
 
 /* A number of 4 bytes, least significant byte first. */
@@ -69,6 +70,49 @@ static inline uint64_t key_of(const uint8_t *bytes)
     uint64_t key;
     memcpy(&key, bytes, 8);
     return key;
+}
+
+/* A number of a packed record, 7 bits in a byte, the least significant
+ * ones first. Moves the pointer after it. */
+static inline uint64_t packed_number(const uint8_t **from)
+{
+    uint64_t number = 0;
+    unsigned shift = 0;
+    uint8_t byte;
+    do {
+        byte = *(*from)++;
+        number |= (uint64_t)(byte & 0x7f) << (shift & 63);
+        shift += 7;
+    } while (byte & 0x80);
+    return number;
+}
+
+/* A number that is packed as a step from the one before: twice the
+ * difference, or for a negative one, twice its size less 1. */
+static inline uint32_t packed_step(const uint8_t **from, uint32_t before)
+{
+    const uint64_t step = packed_number(from);
+    const uint32_t half = (uint32_t)(step >> 1);
+    return step & 1 ? before + ~half : before + half;
+}
+
+/* A spend record in numbers. */
+struct spend {
+    uint64_t key;
+    uint32_t height, output, spender, input;
+};
+
+/* Unpacks the record at a place, and moves the place after it. */
+static inline struct spend next_spend(struct haskoin_store_spend_place *place)
+{
+    struct spend spend;
+    spend.height = place->height = packed_step(&place->next, place->height);
+    spend.key = key_of(place->next);
+    place->next += 8;
+    spend.output = (uint32_t)packed_number(&place->next);
+    spend.spender = place->spender = packed_step(&place->next, place->spender);
+    spend.input = (uint32_t)packed_number(&place->next);
+    return spend;
 }
 
 /* The slot where the search of a key starts: below "slots", as the high
@@ -193,9 +237,9 @@ int haskoin_store_spend_join(
     uint32_t first_height, const uint64_t *output_starts, size_t block_count,
     uint32_t chain_txs,
     const uint8_t *table, size_t slots,
-    const uint8_t *records, size_t count,
+    struct haskoin_store_spend_place *place, size_t count,
     uint8_t *part,
-    size_t *done, uint32_t *earlier)
+    size_t *done, uint32_t *earlier, uint8_t *stopped)
 {
     *done = 0;
     *earlier = 0;
@@ -212,13 +256,15 @@ int haskoin_store_spend_join(
     for (size_t from = 0; from < count; from += BATCH) {
         const size_t batch = count - from < BATCH ? count - from : BATCH;
 
+        const struct haskoin_store_spend_place start = *place;
+
         /* The fields of each record, and the slot of its search */
         for (size_t i = 0; i < batch; i++) {
-            const uint8_t *record = records + (from + i) * RECORD;
-            const uint32_t height = big32(record);
-            outputs[i] = big32(record + 12);
-            spenders[i] = big32(record + 16);
-            inputs[i] = big32(record + 20);
+            const struct spend spend = next_spend(place);
+            const uint32_t height = spend.height;
+            outputs[i] = spend.output;
+            spenders[i] = spend.spender;
+            inputs[i] = spend.input;
             if (height < first_height || height - first_height >= block_count) {
                 status[i] = HASKOIN_STORE_SPEND_HEIGHT_OUTSIDE;
                 continue;
@@ -228,7 +274,7 @@ int haskoin_store_spend_join(
                 continue;
             }
             status[i] = HASKOIN_STORE_SPEND_JOINED;
-            keys[i] = key_of(record + 4);
+            keys[i] = spend.key;
             lows[i] = output_starts[height - first_height];
             highs[i] = output_starts[height - first_height + 1];
             homes[i] = home_of(keys[i], slots);
@@ -274,6 +320,16 @@ int haskoin_store_spend_join(
                 *earlier = held;
                 status[i] = HASKOIN_STORE_SPEND_SPENT_TWICE;
             }
+            /* The record again, for the caller, and the place after it */
+            *place = start;
+            struct spend spend = next_spend(place);
+            for (size_t before = 0; before < i; before++)
+                spend = next_spend(place);
+            put_big32(stopped, spend.height);
+            memcpy(stopped + 4, &spend.key, 8);
+            put_big32(stopped + 12, spend.output);
+            put_big32(stopped + 16, spend.spender);
+            put_big32(stopped + 20, spend.input);
             *done = from + i;
             return status[i];
         }

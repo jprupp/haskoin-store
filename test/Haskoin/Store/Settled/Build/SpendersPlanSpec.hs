@@ -131,21 +131,21 @@ spec = do
 
   describe "rangeMemory" $ do
     it
-      "counts the index, the part of the file of spenders with one piece of records and of their packed file, \
+      "counts the index, the part of the file of spenders with the packed records, \
       \and the arrays of the blocks: \
-      \7,388,224 bytes for 1,000 transactions with 3,000 outputs in 10 blocks"
+      \4,242,496 bytes for 1,000 transactions with 3,000 outputs in 10 blocks"
       $
-      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and piece: 8 ×
-      -- 3,000 + 24 × 131,072 + 4,194,304 = 7,364,032, above the 16 ×
-      -- 1,000 of the ids and the places. Blocks: 16 × 11 = 176.
-      rangeMemory (work 10 1000 3000) `shouldBe` 7388224
+      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and packed
+      -- records: 8 × 3,000 + 4,194,304 = 4,218,304, above the 60,000 of the
+      -- ids, the places and the rows. Blocks: 16 × 11 = 176.
+      rangeMemory (work 10 1000 3000) `shouldBe` 4242496
     it
-      "counts the ids, the places and the rows when they are larger than the part and the piece: 41,050,196 bytes for 1,000,000 \
-      \transactions with 1,000,000 outputs in 100 blocks"
+      "counts the ids, the places and the rows when they are larger than the part and the packed records: \
+      \41,050,196 bytes for 1,000,000 transactions with 1,000,000 outputs in 100 blocks"
       $
       -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 16 ×
-      -- 1,000,000, and 23,831 rows of 44, 1,048,564, above 8 × 1,000,000 + 7,340,032. Blocks: 16 × 101 =
-      -- 1,616.
+      -- 1,000,000, and 23,831 rows of 44, 1,048,564, above 8 × 1,000,000 +
+      -- 4,194,304. Blocks: 16 × 101 = 1,616.
       rangeMemory (work 100 1000000 1000000) `shouldBe` 41050196
 
   describe "heldOnce"
@@ -166,7 +166,7 @@ spec = do
 
   describe "taskShare" $ do
     it "is the memory of the task when the shared memory holds it" $
-      taskShare 8000000 (work 10 1000 3000) `shouldBe` 7388224
+      taskShare 12000000 (work 10 1000 3000) `shouldBe` 4242496
     it "is the whole shared memory for a task that needs more, which then runs alone" $
       taskShare 3000000 (work 10 1000 3000) `shouldBe` 3000000
   where

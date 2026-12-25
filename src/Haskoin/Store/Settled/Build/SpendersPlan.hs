@@ -42,7 +42,6 @@ module Haskoin.Store.Settled.Build.SpendersPlan
     blocksOfRange,
 
     -- * Memory
-    pieceRecords,
     packedBytes,
     rowsRead,
     rangeMemory,
@@ -62,7 +61,7 @@ import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (unspentBytes)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
-import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize, spendSize)
+import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
 data RangeWork = RangeWork
@@ -147,18 +146,11 @@ blocksOfRange firstTxs firstOutputs work =
     from = fromIntegral work.firstHeight
     starts numbers first = VS.generate (work.blocks + 1) (\block -> fromIntegral (numbers VU.! (from + block) - first))
 
--- | The spend records that a task reads from its file at once: 131,072,
--- which are 3.1 MB. The file of a range is hundreds of MB and is never
--- in memory whole: the join takes the records in the order of the file,
--- so a piece is all that it needs. A piece of this size is a read that
--- the drive serves in one go, and stays in the cache of the processor
--- while it is joined.
-pieceRecords :: Int
-pieceRecords = 131072
-
 -- | The most bytes of the files of spend records that a task holds at
--- once: they are packed, and a piece of them is smaller
--- ("Haskoin.Store.Settled.Build.Packed").
+-- once, 4 MiB: the whole records of a range are hundreds of MB, and the
+-- join takes them in their order, still packed
+-- ("Haskoin.Store.Settled.Build.Packed"), so a part is all that it needs. A
+-- piece that a task of step 2 wrote is smaller.
 packedBytes :: Int
 packedBytes = 4 * packBufferBytes
 
@@ -174,13 +166,12 @@ rowsRead = packBufferBytes `div` txRecordSize
 -- ids and the places of the transactions, 16 bytes for each, and the rows
 -- that it takes them from, some at a time. After
 -- that, it holds its part of the file of spenders, 8 bytes for each
--- output, one piece of spend records, and the packed bytes that they are
--- read from. The arrays of the blocks are
--- 16 bytes for each block.
+-- output, and the packed spend records that it joins, some at a time. The
+-- arrays of the blocks are 16 bytes for each block.
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (16 * work.txs + txRecordSize * min rowsRead work.txs) (spenderSize * work.outputs + spendSize * pieceRecords + packedBytes)
+    + max (16 * work.txs + txRecordSize * min rowsRead work.txs) (spenderSize * work.outputs + packedBytes)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

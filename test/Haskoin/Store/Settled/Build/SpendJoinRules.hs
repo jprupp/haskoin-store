@@ -24,9 +24,10 @@ import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Word (Word32, Word64)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (castPtr)
+import Haskoin.Store.Settled.Build.Packed (Form (..), spendForm)
 import Haskoin.Store.Settled.Build.SpendJoin
 import Haskoin.Store.Settled.Files.Spenders (Spender (..), noSpender)
-import Haskoin.Store.Settled.Kernel.Spend (indexTxs, joinSpends, slotCount, slotSize)
+import Haskoin.Store.Settled.Kernel.Spend (indexTxs, joinSpends, slotCount, slotSize, withPackedPlace)
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix, SpendRecord (..), TxPlace (..))
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -116,8 +117,8 @@ rangeSpenders blocks chainTxs ids places spends = do
         _ -> stop Twins
 
 -- | The spender of each output of a range, by the kernel: the same
--- arguments and the same answer as 'rangeSpenders'. It copies nothing
--- but the part, and holds the table beside the vectors.
+-- arguments and the same answer as 'rangeSpenders'. It packs the spend
+-- records first.
 kernelSpenders ::
   RangeBlocks ->
   Word32 ->
@@ -135,9 +136,14 @@ kernelSpenders blocks chainTxs ids places spends
           Right _ -> do
             part <- VSM.replicate (rangeOutputs blocks) unspent
             stopped <- VS.unsafeWith spends $ \records ->
-              VSM.unsafeWith part (joinSpends blocks chainTxs table slots (castPtr records) (VS.length spends))
+              bracket (mallocBytes (max 1 (spendForm.mostPacked * VS.length spends))) free $ \body -> do
+                _ <- spendForm.pack (castPtr records) (VS.length spends) body
+                withPackedPlace body $ \place ->
+                  VSM.unsafeWith part (joinSpends blocks chainTxs table slots place (VS.length spends))
             case stopped of
-              (rank, Just stop) -> pure (Left (Stopped rank stop))
+              (rank, Just (spend, stop))
+                | spend == spends VS.! rank -> pure (Left (Stopped rank stop))
+                | otherwise -> fail ("the kernel hands over " <> show spend <> " as record " <> show rank)
               (_, Nothing) -> Right <$> VS.freeze part
   where
     slots = slotCount (rangeTxs blocks)

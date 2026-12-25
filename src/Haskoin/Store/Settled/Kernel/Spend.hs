@@ -31,7 +31,8 @@
 --
 -- 'indexTxs' fills the index of the transactions of a range, in memory
 -- that the caller gives: 'slotCount' slots of 'slotSize' bytes. Then
--- 'joinSpends' takes spend records, as many as the caller has read, and
+-- 'joinSpends' takes the spend records of a packed block
+-- ("Haskoin.Store.Settled.Build.Packed"), unpacks them as it goes, and
 -- writes the spenders, each a t'Spender' of 8 bytes with its input, to
 -- the part of the file of spenders of the range,
 -- which the caller holds in memory too. It stops at the first record
@@ -51,6 +52,8 @@ module Haskoin.Store.Settled.Kernel.Spend
 
     -- * The join
     spendSize,
+    PackedPlace,
+    withPackedPlace,
     joinSpends,
     placeSpender,
     spenderAt,
@@ -60,11 +63,12 @@ where
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Marshal.Alloc (alloca)
+import Foreign.Marshal.Alloc (alloca, allocaBytesAligned)
 import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peek, peekElemOff, pokeElemOff)
+import Foreign.Storable (peek, peekElemOff, poke, pokeElemOff)
 import Haskoin.Store.Settled.Build.SpendJoin
 import Haskoin.Store.Settled.Files.Spenders (Spender (..), noSpender)
+import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord)
 
 -- | Bytes of a slot of the index: @HASKOIN_STORE_SPEND_SLOT@ of the C
 -- header.
@@ -120,25 +124,40 @@ indexTxs blocks ids places slots table
             3 -> pure (Left (TooLarge at))
             _ -> pure (Left BadLayout)
 
+-- | A place between two records of a packed block of spend records, which
+-- 'joinSpends' moves: @struct haskoin_store_spend_place@ of the C header,
+-- the pointer to the next record and two numbers of 4 bytes.
+newtype PackedPlace = PackedPlace (Ptr Word64)
+
+-- | Runs an action with the place of the first record, from the pointer
+-- to the records of a packed block.
+withPackedPlace :: Ptr Word8 -> (PackedPlace -> IO a) -> IO a
+withPackedPlace body action =
+  allocaBytesAligned 16 8 $ \place -> do
+    poke (castPtr place) body
+    pokeElemOff place 1 0
+    action (PackedPlace place)
+
 -- | Goes through spend records and writes the number of each spender at
 -- the place of the output that it spends, in the part of the file of
 -- spenders of a range.
 --
 -- The arguments after the blocks of the range, which are those that the
 -- table was filled for: the count of the transactions of the whole
--- chain, the table of 'indexTxs' and the count of its slots, the
--- records, of 'spendSize' bytes each, and their count, and the part,
+-- chain, the table of 'indexTxs' and the count of its slots, the place
+-- of the first record and the count of the records from there, and the part,
 -- with a t'Spender' for each output of the range, whose transaction is
 -- 'Haskoin.Store.Settled.Files.Spenders.noSpender' for an output that no
 -- record spent yet.
 --
 -- Gives the count of the records that were placed, which are the first
--- ones, and why it stopped when that is not all of them: the record at
--- that rank was not placed.
-joinSpends :: RangeBlocks -> Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> Int -> Ptr Spender -> IO (Int, Maybe Stop)
-joinSpends blocks chainTxs table slots records count part =
+-- ones, and the record that it stopped at, with the reason, when that is not
+-- all of them: that record was not placed, and the place is after it.
+joinSpends ::
+  RangeBlocks -> Word32 -> Ptr Word8 -> Int -> PackedPlace -> Int -> Ptr Spender -> IO (Int, Maybe (SpendRecord, Stop))
+joinSpends blocks chainTxs table slots (PackedPlace place) count part =
   VS.unsafeWith blocks.outputStarts $ \outputStarts ->
-    alloca $ \done -> alloca $ \earlier -> do
+    alloca $ \done -> alloca $ \earlier -> alloca $ \stopped -> do
       status <-
         c_join
           blocks.firstHeight
@@ -147,23 +166,24 @@ joinSpends blocks chainTxs table slots records count part =
           chainTxs
           table
           (fromIntegral slots)
-          records
+          place
           (fromIntegral (max 0 count))
           (castPtr part)
           done
           earlier
+          stopped
       placed <- fromIntegral <$> peek done
       spender <- peek earlier
-      pure . (placed,) $ case status of
-        0 -> Nothing
-        1 -> Just Twins
-        2 -> Just (Refused HeightOutside)
-        3 -> Just (Refused UnknownSpender)
-        5 -> Just (Refused NoOutput)
-        6 -> Just (Refused (SpentTwice spender))
-        -- A status that is added to the header and not here still stops
-        -- the build
-        _ -> Just (Refused NoTransaction)
+      let stop = case status of
+            1 -> Twins
+            2 -> Refused HeightOutside
+            3 -> Refused UnknownSpender
+            5 -> Refused NoOutput
+            6 -> Refused (SpentTwice spender)
+            -- A status that is added to the header and not here still stops
+            -- the build
+            _ -> Refused NoTransaction
+      if status == 0 then pure (placed, Nothing) else (\spend -> (placed, Just (spend, stop))) <$> peek stopped
 
 -- | Writes a spender at the place of an output of the part of a range,
 -- by the rank of the output in the range, as the kernel does. An output
@@ -210,9 +230,10 @@ foreign import ccall safe "haskoin_store_spend_join"
     Word32 ->
     Ptr Word8 ->
     CSize ->
-    Ptr Word8 ->
+    Ptr Word64 ->
     CSize ->
     Ptr Word8 ->
     Ptr CSize ->
     Ptr Word32 ->
+    Ptr SpendRecord ->
     IO CInt

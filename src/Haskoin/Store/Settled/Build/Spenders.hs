@@ -110,7 +110,6 @@ import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Network.Kind (KnownChain, Net)
 import Haskoin.Store.BlockFiles (BlockReader, Kind (..), notHeld, readBlockBytes)
@@ -126,7 +125,7 @@ import Haskoin.Store.Settled.Build.Drive
     writeAt,
   )
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, pokeLE32, turnNumbers)
-import Haskoin.Store.Settled.Build.Packed (PackedBlock (..), blockAt, spendForm, unpackBlock)
+import Haskoin.Store.Settled.Build.Packed (PackedBlock (..), blockAt)
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
     Piece (..),
@@ -145,7 +144,6 @@ import Haskoin.Store.Settled.Build.SpendersPlan
   ( RangeWork (..),
     blocksOfRange,
     packedBytes,
-    pieceRecords,
     rangeMemory,
     rangeWorks,
     rowsRead,
@@ -157,13 +155,14 @@ import Haskoin.Store.Settled.Build.Twins (Twin (..), hasOutput, spentTwin, twins
 import Haskoin.Store.Settled.Build.UnspentBits (markUnspent, packUnspent)
 import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
 import Haskoin.Store.Settled.Kernel.Spend
-  ( indexTxs,
+  ( PackedPlace,
+    indexTxs,
     joinSpends,
     placeSpender,
     slotCount,
     slotSize,
-    spendSize,
     spenderAt,
+    withPackedPlace,
   )
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
 import Haskoin.Util (encodeHex)
@@ -549,8 +548,7 @@ takeRows rows count ids places = go 0
       go (i + 1)
 
 -- | Reads the spend records of a range, as many pieces at a time as the
--- memory for them holds, unpacks them, and joins them with the index of the
--- range.
+-- memory for them holds, and joins them with the index of the range.
 joinRange ::
   (KnownChain n) =>
   Run n ->
@@ -562,37 +560,19 @@ joinRange ::
   IORef SpendersCost ->
   IO ()
 joinRange run work blocks table slots part cost =
-  withMemory (min packedBytes (sum (map (.size) pieces))) $ \packed ->
-    withMemory (spendSize * pieceRecords) $ \records -> do
-      let -- Reads and joins these pieces, with this count of records in
-          -- memory, and gives the count of all of them
-          readFrom [] waiting joined = joinNow waiting >> pure (joined + waiting)
-          readFrom left waiting joined = do
-            ((count, later), reading) <- timed (load packed 0 left)
-            modifyIORef' cost (<> mempty {bytesRead = count, reading})
-            (waiting', joined') <- unpackFrom packed count 0 waiting joined
-            readFrom later waiting' joined'
-          -- Unpacks the blocks of what was read, from an offset on
-          unpackFrom from count used waiting joined
-            | used == count = pure (waiting, joined)
-            | otherwise =
-                blockAt (from `plusPtr` used) (count - used) >>= \case
-                  Nothing -> differ "a piece of the spend records is not a whole block"
-                  Just block
-                    | waiting > 0 && waiting + block.records > pieceRecords -> do
-                        joinNow waiting
-                        unpackFrom from count used 0 (joined + waiting)
-                    | otherwise -> do
-                        ((), unpacking) <-
-                          timed (unpackBlock spendForm block (records `plusPtr` (spendSize * waiting)))
-                        modifyIORef' cost (<> mempty {joining = unpacking})
-                        unpackFrom from count (used + block.bytes) (waiting + block.records) joined
-          joinNow count = do
-            (twinSpends, joining) <- timed (joinPiece records count 0 0)
-            modifyIORef' cost (<> mempty {joining, twinSpends})
-      found <- readFrom pieces 0 0
-      unless (found == work.spends) . differ $
-        printf "the pieces of the range of heights %d have %d spend records, not %d" work.range found work.spends
+  withMemory (min packedBytes (sum (map (.size) pieces))) $ \packed -> do
+    let -- Reads and joins these pieces, and gives the count of all the
+        -- records
+        readFrom [] joined = pure joined
+        readFrom left joined = do
+          ((count, later), reading) <- timed (load packed 0 left)
+          modifyIORef' cost (<> mempty {bytesRead = count, reading})
+          ((joined', twinSpends), joining) <- timed (joinFrom packed count joined 0)
+          modifyIORef' cost (<> mempty {joining, twinSpends})
+          readFrom later joined'
+    found <- readFrom pieces 0
+    unless (found == work.spends) . differ $
+      printf "the pieces of the range of heights %d have %d spend records, not %d" work.range found work.spends
   where
     differ :: String -> IO a
     differ = throwIO . ScanFilesDiffer
@@ -608,21 +588,25 @@ joinRange run work blocks table slots part cost =
           withFd path ReadOnly $ \descriptor -> readAt path descriptor piece.offset (packed `plusPtr` held) piece.size
           load packed (held + piece.size) later
     load _ held left = pure (held, left)
-    -- Joins the records of a piece from a rank, and gives the count of
-    -- those that the whole ids settled
-    joinPiece :: Ptr Word8 -> Int -> Int -> Int -> IO Int
-    joinPiece piece count from settled = do
-      (placed, stop) <-
-        joinSpends blocks run.chainTxs table slots (piece `plusPtr` (spendSize * from)) (count - from) part
-      case stop of
-        Nothing -> pure settled
-        Just stopped -> do
-          spend <- peekByteOff piece (spendSize * (from + placed)) :: IO SpendRecord
-          case stopped of
-            Refused refusal -> refuse run spend refusal
-            Twins -> do
-              settleTwins run blocks part spend
-              joinPiece piece count (from + placed + 1) (settled + 1)
+    -- Joins the blocks in these bytes, and gives the count of all the
+    -- records and of those that the whole ids settled, from those before
+    joinFrom :: Ptr Word8 -> Int -> Int -> Int -> IO (Int, Int)
+    joinFrom _ 0 joined settled = pure (joined, settled)
+    joinFrom from left joined settled =
+      blockAt from left >>= \case
+        Nothing -> differ "a piece of the spend records is not a whole block"
+        Just block -> do
+          twins <- withPackedPlace block.body (joinBlock block.records 0)
+          joinFrom (from `plusPtr` block.bytes) (left - block.bytes) (joined + block.records) (settled + twins)
+    -- Joins this many records of a block, from a place on
+    joinBlock :: Int -> Int -> PackedPlace -> IO Int
+    joinBlock count settled place =
+      joinSpends blocks run.chainTxs table slots place count part >>= \case
+        (_, Nothing) -> pure settled
+        (_, Just (spend, Refused refusal)) -> refuse run spend refusal
+        (placed, Just (spend, Twins)) -> do
+          settleTwins run blocks part spend
+          joinBlock (count - placed - 1) (settled + 1) place
 
 -- | Places the spender of a record that names twins: reads the block
 -- that made the output and the block of the spender in the node's
