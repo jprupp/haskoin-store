@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **The first build of the database is faster.** The history of the addresses
+  was most of it: each spend read its spender and its fee at a random place of
+  the drive. Both now travel with the outputs, and every step reads its files
+  from start to end. The first 389,396 blocks of Bitcoin took 12 minutes in
+  place of 21, on two processors
+  ([docs/bootstrap.md](docs/bootstrap.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
   in memory: `/transactions` and `/transactions/raw`, `/blocks`,
   `/block/latest`, `/block/heights`, `/block/height/:height`,
@@ -40,6 +46,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `/blockchain/multiaddr`, `/blockchain/rawaddr` and `/blockchain/unspent` send
   the list in their object the same way, after the rest of the object: `txs` is
   now the last field of `/blockchain/multiaddr`.
+  `/blockchain/unconfirmed-transactions` sends its list so too.
   The full transactions of addresses and of an xpub are read a page at a
   time too, ids and all, and the first page of any list has at most 100
   items. The balances of an xpub are read at once and sent in pages.
@@ -48,6 +55,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   transaction's outputs, the transactions of a list, balances, unspent
   outputs and blocks. A hundred transactions of 3,000 outputs each, none of
   them in memory, now begin after about 40 ms, not 580 ms.
+- **`/transaction/:txid/after/:height` reads the ancestors of a transaction a
+  generation at a time**, up to 32 reads at once, not one after another. It
+  gives up, with `null`, after 10,000 transactions, as documented: before, it
+  could go past that number and read on.
+- **`/block/time/:time` and `/block/mtp/:time` search the times of the blocks
+  in memory**, and read from disk only the block that they answer with.
 - **The first request for a wallet is answered sooner**, before its balances
   are kept in Redis. Idle cores derive its addresses ahead, balances of both
   chains are read together in batches that grow with the wallet, and the newest

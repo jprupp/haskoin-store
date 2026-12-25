@@ -90,14 +90,12 @@ library:
     - cbits/haskoin_store_probe.c
     - cbits/haskoin_store_read.c
     - cbits/haskoin_store_coins.c
-    - cbits/haskoin_store_map.c
     - cbits/haskoin_store_memory.c
     - cbits/haskoin_store_refs.c
     - cbits/haskoin_store_route.c
     - cbits/haskoin_store_scan.c
     - cbits/haskoin_store_sort.c
     - cbits/haskoin_store_spend.c
-    - cbits/haskoin_store_spread.c
   include-dirs: cbits
   cc-options: -Wall -Wextra -O2
   dependencies:

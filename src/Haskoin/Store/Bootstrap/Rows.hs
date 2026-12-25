@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- |
 -- Module      : Haskoin.Store.Bootstrap.Rows
 -- Copyright   : (c) Haskoin Developers
@@ -13,18 +15,24 @@
 --
 -- = The buckets
 --
--- A bucket file holds address records of a fixed size, in no order. A
--- record goes to the bucket of the route of its address
--- ("Haskoin.Store.Settled.Kernel.ScanRecords"), so an address is in one
--- bucket. A bucket is sorted where it is, in memory
--- ("Haskoin.Store.Settled.Kernel.Sort").
+-- A bucket file holds the address records of a share of the address keys,
+-- in no order ("Haskoin.Store.Bootstrap.Spread"). A record has all that
+-- the rows need of its output, the fee of its spender too, so a bucket is
+-- complete: its task reads the one file, from start to end, and nothing
+-- at a random place.
+--
+-- The buckets rise with the keys. So the records that the tasks make,
+-- taken in the order of the buckets, are in the order of the run, and go
+-- to it with no other file and no other sort between.
 --
 -- = Memory
 --
--- A task holds one bucket, the spare of the sort, and a flat array of the
--- entries of the bucket. It takes its memory from what the tasks share, by
--- the true size of its bucket ('addressTaskBytes'), so a few large buckets
--- run with fewer others.
+-- A task reads its bucket, makes the entries of the history from it in the
+-- same memory, sorts them, and writes the records of the run to a buffer,
+-- which waits for the records of the buckets before it. It takes its
+-- memory from what the tasks share, by the true size of its bucket
+-- ('addressTaskBytes'), and keeps what its buffer holds until the run has
+-- it.
 module Haskoin.Store.Bootstrap.Rows
   ( -- * The spread
     spreadFile,
@@ -33,84 +41,55 @@ module Haskoin.Store.Bootstrap.Rows
     addressBucketsFor,
     addressBucketBytes,
     addressTaskBytes,
-    bytesPerFunding,
     addressRecordsOf,
-    expandAddress,
   )
 where
 
 import Control.Concurrent.MVar (MVar, withMVar)
-import Control.Exception (bracket, throwIO)
+import Control.Exception (bracketOnError, throwIO)
 import Control.Monad (forM_, unless, when)
-import Data.Bits (Bits, complement, shiftL, shiftR, (.|.))
+import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Foreign.C.String (CString, withCString)
-import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
+import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, newForeignPtr, withForeignPtr)
+import Foreign.Marshal.Alloc (finalizerFree, free, mallocBytes, reallocBytes)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
-import Haskoin.Store.Bootstrap.KeyBuckets (KeyBuckets, withKeyWriter, writerBuffer)
-import Haskoin.Store.Bootstrap.Numbers (placeNumber)
-import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, spreadFundings)
-import Haskoin.Store.Database.Records
-  ( BalVal (..),
-    Entry (..),
-    addressKeyFrom,
-    addressKeySize,
-    balanceKey,
-    encodeBalance,
-    encodeEntries,
-    entryOf,
-    rowKey,
-    spanOf,
-  )
+import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, fundingSize, spreadFundings)
+import Haskoin.Store.Database.Records (BalVal (..), addressKeySize, entryOf, pokeBalance, pokeEntry, spanOf)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
 import Haskoin.Store.Settled.Build.ScanFiles (LargeFees, feeFrom)
-import Haskoin.Store.Settled.Build.Tasks (inThreads, newRoom, withRoom)
+import Haskoin.Store.Settled.Build.Tasks (giveRoom, inOrder, newRoom, takeRoom)
+import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
-import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
 import System.Directory (doesFileExist, getFileSize, removeFile)
 import System.IO (Handle, hPutBuf)
 import System.Posix.IO (OpenMode (ReadOnly))
 
--- | A bucket file read whole into memory of the C heap, sorted by a key,
--- then given to a writer, and deleted. A bucket that is not there, which
--- no record reached, gives the writer no record.
-withSortedBucket :: Layout -> FilePath -> (Ptr a -> Int -> IO b) -> IO b
-withSortedBucket layout path write = do
-  there <- doesFileExist path
-  size <- if there then fromIntegral <$> getFileSize path else pure 0
-  when (size `mod` layout.recordSize /= 0) $
-    throwIO (FileError path "a bucket file does not hold whole records")
-  withMemory size $ \memory -> do
-    when (size > 0) $ withFd path ReadOnly $ \fd -> readAt path fd 0 memory size
-    sortBuffer layout memory size >>= either (\e -> throwIO (FileError path (show e))) pure
-    result <- write (castPtr memory) (size `div` layout.recordSize)
-    when there (removeFile path)
-    pure result
-
 -- | Spreads the fundings of a file of the scan into the buckets of the
--- addresses, with the place of their spenders, and deletes the file: the
--- spread is told the part of the join that the outputs of the file are
--- in. Each bucket is a handle with a lock, which the tasks of other files
--- share.
+-- addresses, and deletes the file: the spread is told the part of the
+-- join that the outputs of the file are in. Each bucket is a handle with
+-- a lock, which the tasks of other files share.
 spreadFile :: Spread -> [MVar Handle] -> FilePath -> IO ()
 spreadFile spread buckets path = do
-  bytes <- B.readFile path
-  let count = B.length bytes `div` addressRecordSize
-  unless (B.length bytes `mod` addressRecordSize == 0) $
+  size <- fromIntegral <$> getFileSize path
+  let count = size `div` fundingSize
+  unless (size `mod` fundingSize == 0) $
     throwIO (FileError path "a file of fundings does not hold whole records")
-  unsafeUseAsCStringLen bytes $ \(fundings, _) ->
-    withMemory (count * addressRecordSize) $ \out -> do
-      counts <- spreadFundings spread {buckets = fromIntegral (length buckets)} (castPtr fundings) count out
-      let starts = VS.prescanl' (+) 0 counts
-      forM_ (zip3 buckets (VS.toList starts) (VS.toList counts)) $ \(bucket, start, n) ->
-        unless (n == 0) . withMVar bucket $ \h ->
-          hPutBuf h (out `plusPtr` (fromIntegral start * addressRecordSize)) (fromIntegral n * addressRecordSize)
+  withMemory (count * addressRecordSize) $ \out -> do
+    counts <- withMemory size $ \fundings -> do
+      withFd path ReadOnly $ \fd -> readAt path fd 0 fundings size
+      spreadFundings spread fundings count out
+    let starts = VS.prescanl' (+) 0 counts
+    forM_ (zip3 buckets (VS.toList starts) (VS.toList counts)) $ \(bucket, start, n) ->
+      unless (n == 0) . withMVar bucket $ \h ->
+        hPutBuf h (out `plusPtr` (start * addressRecordSize)) (n * addressRecordSize)
   removeFile path
 
 -- | How many buckets the fundings of a chain are spread to, for address
@@ -130,278 +109,269 @@ addressBucketBytes :: Int
 addressBucketBytes = 32 * 1024 * 1024
 
 -- | The memory, in bytes, of the task of a bucket of address records of
--- this size: the bucket; two entries of 24 bytes for each of its records
--- of 68; the two buffers of its writer; and 8 MiB for the spare of the
--- sort and the entries of one row.
+-- this size: two entries for each of its records, the records of the run
+-- at their most (@recordsBound@), and 1 MiB for the spare of the sort.
 addressTaskBytes :: Int -> Int
-addressTaskBytes bucket =
-  bucket + 2 * entrySize * (bucket `div` addressRecordSize) + 2 * writerBuffer + 8 * 1024 * 1024
+addressTaskBytes bucket = (2 * entrySize + recordsBound) * (bucket `div` addressRecordSize) + 1024 * 1024
 
--- | The most bytes that an address record gives the run @addresses@, with
--- the sizes that a bucket keeps: a row of its own for the transaction
--- that pays and for the one that spends (8 of sizes, 16 of key, 11 and 20
--- of entry), and a balance of its own (8 of sizes, 16 of key and 29 of
--- numbers).
-bytesPerFunding :: Int
-bytesPerFunding = 35 + 44 + 53
+-- | The most bytes that an address record gives the buffer of a task: a
+-- row of its own for the transaction that pays, and for the one that
+-- spends, and a balance of its own. Each of the three has 20 bytes before
+-- its value ('valueAt'); the entries are of 11 and 20 bytes, and the five
+-- numbers of the balance of 10, 1, 5, 5 and 10.
+recordsBound :: Int
+recordsBound = (20 + 11) + (20 + 20) + (20 + 31)
 
--- | The records of the run @addresses@ from the buckets of the address
--- records of the spread, into key buckets: for each address, its balance
+-- | Gives an action the records of the run @addresses@, in the order of
+-- the run, from the buckets of the address records of the spread, in the
+-- order of the buckets: for each address, its balance
 -- ('Haskoin.Store.Database.Records.balanceKey') and a row of each span of
 -- its history, the newest entry first
 -- ('Haskoin.Store.Database.Records.rowKey'), as the steps of every block
 -- leave them combined. An entry is a transaction of the address: what it
--- paid to it, and what it spent of it, with its fee. Deletes the buckets
--- of the spread.
+-- paid to it, and what it spent of it, with its fee. Deletes the buckets.
 --
--- A bucket is a task, on so many threads. A task waits until the memory
--- given has room for it ('addressTaskBytes'), and one that needs more
--- than all of it runs alone. The fee of a spend is read from its place
--- in a read-only map of the file of the fees: its pages are the page
--- cache's, which the system may reclaim, and are not counted in the memory
--- given.
+-- A bucket is a task, on so many threads. The tasks take their memory in
+-- the order of the buckets ('addressTaskBytes'), and one that needs more
+-- than all of it runs alone.
 addressRecordsOf ::
   -- | the threads
   Int ->
   -- | the memory of the tasks, in bytes
   Int ->
-  -- | the keyed hash of the folder's seed
-  (ByteString -> ByteString) ->
-  -- | the file of the fees of the transactions, 4 bytes each by number
-  -- ('Haskoin.Store.Settled.Build.ScanFiles.shortFees')
-  FilePath ->
-  -- | whether the page cache can hold that file, beside the memory of the
-  -- build: it decides how the system is asked to read it
-  Bool ->
-  -- | the fees that the file does not hold
+  -- | the fees that 4 bytes do not hold
   LargeFees ->
-  -- | the number of the first transaction of each height, then the count
-  -- of the chain
-  VS.Vector Word64 ->
   -- | the bits of a span
   Int ->
-  KeyBuckets ->
   [FilePath] ->
-  IO ()
-addressRecordsOf threads memory keyed feesPath fits large firsts bits out buckets = do
-  feesSize <- getFileSize feesPath
-  when (fromIntegral feesSize < 4 * VS.last firsts) $
-    throwIO (FileError feesPath "a transaction has no fee in the file of the fees")
-  let shared = max 1 memory
-  room <- newRoom shared
-  withFees feesPath (fromIntegral feesSize) fits large $ \feeOf ->
-    inThreads threads buckets (const (pure ())) ($ feeOf) $ \fee bucket -> do
-      there <- doesFileExist bucket
-      size <- if there then fromIntegral <$> getFileSize bucket else pure 0
-      withRoom room (min shared (addressTaskBytes size)) $
-        withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
-          withKeyWriter out (addressRowsOf bucket keyed fee firsts bits records count)
-
--- | Gives the use the fee of a transaction by its number, from a read-only
--- map of the file of the fees (@size@ bytes). Every thread reads the same
--- map. The pages belong to the page cache: the system can reclaim them
--- and takes them from the file again when they are needed. A number
--- outside the file is an error, and so is a large fee that is not in the
--- list of them. The map is undone on every exit.
-withFees :: FilePath -> Int -> Bool -> LargeFees -> ((Word32 -> IO Word64) -> IO a) -> IO a
-withFees path size fits large use
-  | size <= 0 = use (outside path size)
-  | otherwise = bracket open (`c_unmap_file` fromIntegral size) $ \bytes -> use $ \number ->
-      if 4 * (fromIntegral number + 1) > size
-        then outside path size number
-        else do
-          record <- peekByteOff bytes (4 * fromIntegral number)
-          maybe (unlisted number) pure (feeFrom large (fromIntegral number) record)
-  where
-    open = withCString path $ \cpath -> do
-      bytes <- c_map_file cpath (fromIntegral size) (if fits then 1 else 0)
-      when (bytes == nullPtr) . throwIO $
-        FileError path "the file of the fees cannot be mapped, or is not of the size that it was given"
-      pure bytes
-    unlisted number =
-      throwIO . FileError path $
-        "the fee of transaction " <> show number <> " is not in the file of the large fees"
-
-outside :: FilePath -> Int -> Word32 -> IO a
-outside path size number =
-  throwIO . FileError path $
-    "the fee of transaction " <> show number <> " is outside the file of the fees, of " <> show size <> " bytes"
-
-foreign import ccall unsafe "haskoin_store_map.h haskoin_store_map_file"
-  c_map_file :: CString -> CSize -> CInt -> IO (Ptr Word8)
-
-foreign import ccall unsafe "haskoin_store_map.h haskoin_store_unmap_file"
-  c_unmap_file :: Ptr Word8 -> CSize -> IO ()
-
--- | The bytes of an entry of 'addressRowsOf': which address of the bucket
--- (the index of its first record, 4 bytes) and the tx number (4), most
--- significant byte first, then the amounts paid and spent, 8 bytes each
--- as the machine has them.
-entrySize :: Int
-entrySize = 24
-
--- | Gives a writer the records of @addresses@ of so many address records,
--- sorted by address: see 'addressRecordsOf'. The path is the bucket's,
--- for the t'FileError' of a record that is refused.
-addressRowsOf ::
-  FilePath ->
-  (ByteString -> ByteString) ->
-  -- | the fee of a transaction, by its number
-  (Word32 -> IO Word64) ->
-  VS.Vector Word64 ->
-  Int ->
-  Ptr Word8 ->
-  Int ->
+  -- | called by one thread, with a key and its value
   (ByteString -> ByteString -> IO ()) ->
   IO ()
-addressRowsOf path keyed feeOf firsts bits records count put =
-  withMemory (2 * entrySize * count) $ \entries -> do
-    size <- (entrySize *) <$> fill entries 0 0 0
-    sortBuffer (Layout entrySize 0 8) entries size >>= either (refuse . show) pure
-    addresses entries size 0 0
+addressRecordsOf threads memory large bits buckets put = do
+  room <- newRoom shared
+  sizes <- mapM sizeOf buckets
+  let share = min shared . addressTaskBytes
+      -- a task gives back what its buffer does not hold as soon as it ends
+      make (bucket, size) = do
+        records <- addressRows bucket large bits size
+        let held = min (share size) records.size
+        giveRoom room (share size - held)
+        pure (records, held)
+      use (records, held) = do
+        eachRecord records put
+        finalizeForeignPtr records.bytes
+        giveRoom room held
+  inOrder threads (zip buckets sizes) (takeRoom room . share . snd) make use
   where
+    shared = max 1 memory
+    -- a bucket that is not there has no records
+    sizeOf bucket =
+      doesFileExist bucket >>= \case
+        True -> fromIntegral <$> getFileSize bucket
+        False -> pure 0
+
+-- | Records of a run, one after the other: the key of 16 bytes, the size
+-- of the value in 4, as the machine has it, and the value.
+data Records = Records
+  { bytes :: !(ForeignPtr Word8),
+    size :: !Int
+  }
+
+-- | Bytes of a key of the run @addresses@.
+keySize :: Int
+keySize = 16
+
+-- | Where the value of a record of t'Records' starts.
+valueAt :: Int
+valueAt = keySize + 4
+
+-- | Gives an action each record. The key is a copy, which the run keeps
+-- until the next one; the value is not, and the run must have written it
+-- when the action ends.
+eachRecord :: Records -> (ByteString -> ByteString -> IO ()) -> IO ()
+eachRecord records put = withForeignPtr records.bytes (go 0)
+  where
+    go at from
+      | at >= records.size = pure ()
+      | otherwise = do
+          let record = from `plusPtr` at :: Ptr Word8
+          size <- fromIntegral <$> (peekByteOff record keySize :: IO Word32)
+          key <- B.packCStringLen (castPtr record, keySize)
+          value <- unsafePackCStringLen (castPtr (record `plusPtr` valueAt), size)
+          put key value
+          go (at + valueAt + size) from
+
+-- | Bytes of an entry of 'addressRows'.
+--
+-- +------+------+-----------------------------------------------------+
+-- | Byte | Size | Field                                               |
+-- +======+======+=====================================================+
+-- | 0    | 12   | the address key                                     |
+-- +------+------+-----------------------------------------------------+
+-- | 12   | 4    | the tx number, inverted: the newest sorts first     |
+-- +------+------+-----------------------------------------------------+
+-- | 16   | 8    | the amount                                          |
+-- +------+------+-----------------------------------------------------+
+-- | 24   | 4    | for a spend, the fee as the address record has it   |
+-- +------+------+-----------------------------------------------------+
+-- | 28   | 4    | what the entry is: 'unspent', 'spentLater', 'spend' |
+-- +------+------+-----------------------------------------------------+
+entrySize :: Int
+entrySize = 32
+
+-- | The kinds of an entry: an output paid to the address, that nothing
+-- spends or that a transaction spends, and a spend of an output of it.
+unspent, spentLater, spend :: Word32
+unspent = 0
+spentLater = 1
+spend = 2
+
+-- | The records of the run from a bucket file of this many bytes, which is
+-- deleted.
+addressRows :: FilePath -> LargeFees -> Int -> Int -> IO Records
+addressRows path large bits size = do
+  unless (size `mod` addressRecordSize == 0) $ refuse "a bucket file does not hold whole records"
+  withMemory (2 * entrySize * count) $ \entries -> do
+    -- The records are in the second half, and the entries of each go before
+    -- the first byte of the next record
+    let records = entries `plusPtr` ((2 * entrySize - addressRecordSize) * count)
+    when (size > 0) . withFd path ReadOnly $ \fd -> readAt path fd 0 records size
+    end <- fill records entries 0
+    sortBuffer (Layout entrySize 0 keySize) entries (end `minusPtr` entries) >>= either (refuse . show) pure
+    given <- bracketOnError (mallocBytes (max 1 (recordsBound * count))) free $ \out -> do
+      written <- (`minusPtr` out) <$> addresses entries end out
+      -- only the bytes that are used stay taken
+      kept <- reallocBytes out (max 1 written)
+      pure (kept, written)
+    bytes <- newForeignPtr finalizerFree (fst given)
+    when (size > 0) $ removeFile path
+    pure Records {bytes, size = snd given}
+  where
+    count = size `div` addressRecordSize
     refuse :: String -> IO a
     refuse = throwIO . FileError path
-    recordAt i = records `plusPtr` (i * addressRecordSize) :: Ptr Word8
-    amountAt i = be64At (recordAt i) (compactAddressSize + 8)
-    unspentAt i = (== maxBound) <$> be64At (recordAt i) (compactAddressSize + 16)
-    sameAddress a b
-      | a == b = pure True
-      | otherwise = (== 0) <$> memcmp (recordAt a) (recordAt b) (fromIntegral compactAddressSize)
-    numberAt i offset = do
-      height <- complement <$> be32At (recordAt i) offset
-      position <- complement <$> be32At (recordAt i) (offset + 4)
-      either refuse pure (placeNumber firsts height position)
-    -- Writes the entries of the records from the ith on, after n of them.
-    -- The start is the first record of the address of the record before.
-    -- Gives the count of the entries.
-    fill :: Ptr Word8 -> Int -> Int -> Int -> IO Int
-    fill entries !n !start !i
-      | i >= count = pure n
+
+    -- Writes the entries of the records from the ith on, and gives their end
+    fill :: Ptr Word8 -> Ptr Word8 -> Int -> IO (Ptr Word8)
+    fill records !to !i
+      | i >= count = pure to
       | otherwise = do
-          same <- sameAddress start i
-          let first = if same then start else i
-          amount <- amountAt i
-          paid <- numberAt i compactAddressSize
-          pokeEntry (entries `plusPtr` (n * entrySize)) first paid amount 0
-          unspent <- unspentAt i
-          if unspent
-            then fill entries (n + 1) first (i + 1)
+          let record = records `plusPtr` (i * addressRecordSize) :: Ptr Word8
+          key <- peekByteOff record 0 :: IO Word64
+          keyEnd <- peekByteOff record 8 :: IO Word32
+          payer <- peekBE32 record 12
+          amount <- peekByteOff record 16 :: IO Word64
+          spender <- peekBE32 record 24
+          fee <- peekByteOff record 28 :: IO Word32
+          let entry at number paid kind = do
+                pokeByteOff at 0 key
+                pokeByteOff at 8 keyEnd
+                pokeBE32 at 12 (complement number)
+                pokeByteOff at 16 amount
+                pokeByteOff at 24 (paid :: Word32)
+                pokeByteOff at 28 (kind :: Word32)
+          if spender == noSpender
+            then entry to payer 0 unspent >> fill records (to `plusPtr` entrySize) (i + 1)
             else do
-              spender <- numberAt i (compactAddressSize + 16)
-              pokeEntry (entries `plusPtr` ((n + 1) * entrySize)) first spender 0 amount
-              fill entries (n + 2) first (i + 1)
-    pokeEntry :: Ptr Word8 -> Int -> Word32 -> Word64 -> Word64 -> IO ()
-    pokeEntry to first number paid spent = do
-      pokeBe32 to 0 (fromIntegral first)
-      pokeBe32 to 4 number
-      pokeByteOff to 8 paid
-      pokeByteOff to 16 spent
-    -- The addresses from the one whose first record is the ith, and whose
-    -- first entry is at a byte of the entries
-    addresses :: Ptr Word8 -> Int -> Int -> Int -> IO ()
-    addresses entries size !i !at
-      | i >= count = pure ()
+              entry to payer 0 spentLater
+              entry (to `plusPtr` entrySize) spender fee spend
+              fill records (to `plusPtr` (2 * entrySize)) (i + 1)
+
+    -- Writes the records of the addresses whose entries are from a place
+    -- to the end, and gives the end of the records
+    addresses :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+    addresses !at !end !out
+      | at >= end = pure out
       | otherwise = do
-          compact <- B.packCStringLen (castPtr (recordAt i), compactAddressSize)
-          address <- maybe (refuse "an address record has a tag that no script has") pure (expandAddress compact)
-          key <- either refuse pure (addressKeyFrom (B.take addressKeySize (keyed address)))
-          (txs, next) <- history entries size key (fromIntegral i) at
-          (balance, after) <- outputs i i BalVal {confirmed = 0, unconfirmed = 0, utxo = 0, txs, received = 0}
-          put (balanceKey key) (encodeBalance balance)
-          addresses entries size after next
-    -- What the outputs of an address add to its balance, and the first
-    -- record of the next address
-    outputs :: Int -> Int -> BalVal -> IO (BalVal, Int)
-    outputs first !i !balance
-      | i >= count = pure (balance, i)
-      | otherwise =
-          sameAddress first i >>= \case
-            False -> pure (balance, i)
-            True -> do
-              amount <- amountAt i
-              unspent <- unspentAt i
-              let received = balance.received + amount
-              outputs first (i + 1) $
-                if unspent
-                  then balance {confirmed = balance.confirmed + amount, utxo = balance.utxo + 1, received}
-                  else balance {received}
-    -- Writes the rows of an address, and gives the count of its
-    -- transactions and where the entries of the next address start. The
-    -- entries of one row are in memory, the newest first.
-    history entries size key ordinal = go 0 []
+          key <- peekByteOff at 0
+          keyEnd <- peekByteOff at 8
+          (balance, next) <- totals key keyEnd at end
+          copyBytes out at addressKeySize
+          pokeBE32 out addressKeySize 0
+          afterBalance <- pokeBalance balance (out `plusPtr` valueAt)
+          closeRecord out afterBalance
+          rows at next afterBalance >>= addresses next end
+
+    -- The balance of the address of this key, whose entries start at a
+    -- place, and the end of its entries
+    totals :: Word64 -> Word32 -> Ptr Word8 -> Ptr Word8 -> IO (BalVal, Ptr Word8)
+    totals key keyEnd start end = go start 0 0 0 0 0
       where
-        go !txs row !at = do
-          mine <- if at < size then (== ordinal) <$> be32At (entries `plusPtr` at) 0 else pure False
+        go :: Ptr Word8 -> Word64 -> Word64 -> Word64 -> Word64 -> Word64 -> IO (BalVal, Ptr Word8)
+        go !at !before !confirmed !utxo !txs !received = do
+          mine <- if at < end then sameKey at else pure False
           if not mine
-            then (txs, at) <$ writeRow row
+            then pure (BalVal {confirmed, unconfirmed = 0, utxo, txs, received}, at)
             else do
-              number <- be32At (entries `plusPtr` at) 4
-              (paid, spent, next) <- amounts number 0 0 at
-              fee <- if spent > 0 then feeOf number else pure 0
-              let !entry = entryOf (fromIntegral number) paid spent fee
-              case row of
-                newest : _
-                  | spanOf bits newest.number /= spanOf bits entry.number ->
-                      writeRow row >> go (txs + 1) [entry] next
-                _ -> go (txs + 1) (entry : row) next
-        writeRow = \case
-          [] -> pure ()
-          row@(newest : _) -> put (rowKey key (spanOf bits newest.number)) (encodeEntries bits row)
-        -- the entries of one transaction, added up
-        amounts :: Word32 -> Word64 -> Word64 -> Int -> IO (Word64, Word64, Int)
-        amounts number !paid !spent !at
-          | at >= size = pure (paid, spent, at)
-          | otherwise = do
-              let entry = entries `plusPtr` at
-              first <- be32At entry 0
-              this <- be32At entry 4
-              if first /= ordinal || this /= number
-                then pure (paid, spent, at)
-                else do
-                  p <- peekByteOff entry 8
-                  s <- peekByteOff entry 16
-                  amounts number (paid + p) (spent + s) (at + entrySize)
+              -- above every inverted number of 4 bytes, so never 'before'
+              -- the first one
+              number <- (+ 1) . fromIntegral <$> peekBE32 at 12
+              amount <- peekBE64 at 16
+              kind <- peekByteOff at 28 :: IO Word32
+              let next = at `plusPtr` entrySize
+                  seen = if number == before then txs else txs + 1
+              if
+                | kind == unspent -> go next number (confirmed + amount) (utxo + 1) seen (received + amount)
+                | kind == spentLater -> go next number confirmed utxo seen (received + amount)
+                | otherwise -> go next number confirmed utxo seen received
+        sameKey at = do
+          here <- peekByteOff at 0
+          hereEnd <- peekByteOff at 8
+          pure (here == key && hereEnd == keyEnd)
 
--- | The bytes of an address ('Haskoin.Store.Database.Records.addressBytes')
--- from its compact form ("Haskoin.Store.Settled.Scan.BuildRecord"):
--- 'Nothing' for a tag that no script has.
-expandAddress :: ByteString -> Maybe ByteString
-expandAddress compact = case B.uncons compact of
-  Just (t, rest)
-    | t <= 2 -> Just (B.cons t (B.take 20 rest))
-    | t == 3 || t == 5 -> Just (B.cons t (B.take 32 rest))
-    | t == 4 -> case B.unpack (B.take 2 rest) of
-        [version, len]
-          | len >= 2 && len <= 40 ->
-              Just
-                ( B.concat
-                    [B.pack [t, version], B.replicate 7 0, B.singleton len, B.take (fromIntegral len) (B.drop 2 rest)]
-                )
-        _ -> Nothing
-  _ -> Nothing
+    -- Writes the rows of an address, whose entries are between two places
+    rows :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8)
+    rows !at !end !out
+      | at >= end = pure out
+      | otherwise = do
+          number <- numberAt at
+          let sp = spanOf bits number
+          copyBytes out at addressKeySize
+          pokeBE32 out addressKeySize (complement sp)
+          (next, after) <- row sp at end (out `plusPtr` valueAt)
+          closeRecord out after
+          rows next end after
 
--- | Numbers of bytes at a place, most significant byte first.
-be32At :: Ptr Word8 -> Int -> IO Word32
-be32At = beAt 4
+    -- Writes the entries of a span, and gives the end of what it read and
+    -- of what it wrote
+    row :: Word32 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8, Ptr Word8)
+    row sp !at !end !out
+      | at >= end = pure (at, out)
+      | otherwise = do
+          number <- numberAt at
+          if spanOf bits number /= sp
+            then pure (at, out)
+            else do
+              (entry, next) <- transaction number at end
+              pokeEntry bits entry out >>= row sp next end
 
-be64At :: Ptr Word8 -> Int -> IO Word64
-be64At = beAt 8
+    -- The entries of one transaction, added up
+    transaction number start end = go start 0 0 Nothing
+      where
+        go !at !paid !spent !record = do
+          same <- if at < end then (== number) <$> numberAt at else pure False
+          if not same
+            then do
+              fee <- if spent > 0 then maybe (pure 0) (feeOf number) record else pure 0
+              pure (entryOf number paid spent fee, at)
+            else do
+              amount <- peekBE64 at 16
+              kind <- peekByteOff at 28 :: IO Word32
+              let next = at `plusPtr` entrySize
+              if kind == spend
+                then peekByteOff at 24 >>= go next paid (spent + amount) . Just
+                else go next (paid + amount) spent record
 
-beAt :: (Num a, Bits a) => Int -> Ptr Word8 -> Int -> IO a
-beAt size from offset = go 0 0
-  where
-    go !n i
-      | i >= size = pure n
-      | otherwise =
-          peekByteOff from (offset + i) >>= \byte ->
-            go (n `shiftL` 8 .|. fromIntegral (byte :: Word8)) (i + 1)
-{-# INLINE beAt #-}
+    numberAt :: Ptr Word8 -> IO Word64
+    numberAt at = fromIntegral . complement <$> peekBE32 at 12
 
-pokeBe32 :: Ptr Word8 -> Int -> Word32 -> IO ()
-pokeBe32 to offset n = forM_ [0 .. 3] $ \i ->
-  pokeByteOff to (offset + i) (fromIntegral (n `shiftR` (24 - 8 * i)) :: Word8)
+    feeOf number record =
+      maybe
+        (refuse ("the fee of transaction " <> show number <> " is not in the file of the large fees"))
+        pure
+        (feeFrom large (fromIntegral number) record)
 
--- | Compares bytes: 0 when they are the same. The one of the C library.
-foreign import ccall unsafe "string.h memcmp"
-  memcmp :: Ptr Word8 -> Ptr Word8 -> CSize -> IO CInt
+-- | Writes the size of the value of the record at a place, by the place
+-- where the value ends.
+closeRecord :: Ptr Word8 -> Ptr Word8 -> IO ()
+closeRecord record end = pokeByteOff record keySize (fromIntegral (end `minusPtr` record - valueAt) :: Word32)

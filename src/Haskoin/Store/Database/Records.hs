@@ -68,6 +68,7 @@
 module Haskoin.Store.Database.Records
   ( -- * Numbers in few bytes
     vlq,
+    pokeVlq,
     Number (..),
     vlqAt,
 
@@ -96,6 +97,7 @@ module Haskoin.Store.Database.Records
     encodeTxId,
     txidKey,
     txidKeyOfIndex,
+    pokeTxidKey,
     decodeTxId,
     txNumber32,
     encodeTxNumber,
@@ -127,6 +129,7 @@ module Haskoin.Store.Database.Records
 
     -- * Values of the runs
     encodeBalance,
+    pokeBalance,
     decodeBalance,
     encodeCoin,
     decodeCoin,
@@ -148,6 +151,7 @@ module Haskoin.Store.Database.Records
     spanOf,
     encodeEntries,
     putEntries,
+    pokeEntry,
     decodeEntries,
     newestEntries,
     rowNumbers,
@@ -202,6 +206,7 @@ import Data.Hashable (Hashable)
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Data.Word (Word32, Word64, Word8, byteSwap64)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
@@ -233,13 +238,28 @@ import System.IO.Unsafe (unsafeDupablePerformIO)
 -- last. The variable-length quantity of MIDI files, as @Sediment.Vlq@ has
 -- it: 127 is @7f@, 128 is @8100@, 300 is @822c@. One to ten bytes.
 vlq :: Word64 -> ByteString
-vlq n = BS.pack (go (size - 1))
+vlq n = BS.pack (go (vlqSize n - 1))
   where
-    size = (70 - countLeadingZeros (n .|. 1)) `div` 7
     go :: Int -> [Word8]
-    go 0 = [group 0]
-    go rank = (0x80 .|. group rank) : go (rank - 1)
-    group rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
+    go 0 = [vlqGroup n 0]
+    go rank = (0x80 .|. vlqGroup n rank) : go (rank - 1)
+
+-- | Bytes of a number as 'vlq' writes it.
+vlqSize :: Word64 -> Int
+vlqSize n = (70 - countLeadingZeros (n .|. 1)) `div` 7
+
+-- | The 7 bits of a number of a rank, 0 the least significant.
+vlqGroup :: Word64 -> Int -> Word8
+vlqGroup n rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
+
+-- | Writes a number as 'vlq' does, at a place with room for ten bytes;
+-- the place after it.
+pokeVlq :: Word64 -> Ptr Word8 -> IO (Ptr Word8)
+pokeVlq n = go (vlqSize n - 1)
+  where
+    go !rank !at
+      | rank == 0 = at `plusPtr` 1 <$ pokeByteOff at 0 (vlqGroup n 0)
+      | otherwise = pokeByteOff at 0 (0x80 .|. vlqGroup n rank) >> go (rank - 1) (at `plusPtr` 1)
 
 -- | What 'vlqAt' finds at an offset: a number and the offset after it, or
 -- why it refuses the bytes, and then the other two say nothing. A record of
@@ -525,6 +545,15 @@ txidKey h =
   let bytes = encodeTxId h
    in BS.snoc (BS.take 6 bytes) (BS.index bytes 6 .&. 0xf8)
 
+-- | Writes the key of a txid as 'txidKey' gives it, from the 32 bytes of
+-- the txid at the second place, 7 bytes. The bootstrap writes one for each
+-- transaction of the chain.
+pokeTxidKey :: Ptr Word8 -> Ptr Word8 -> IO ()
+pokeTxidKey to id32 = do
+  copyBytes to id32 6
+  end <- peekByteOff id32 6 :: IO Word8
+  pokeByteOff to 6 (end .&. 0xf8)
+
 -- | The key in @txids@ of the transactions with a numeric identifier, of
 -- which the low 53 bits count.
 txidKeyOfIndex :: Word64 -> ByteString
@@ -756,6 +785,13 @@ catOutPrefix c = BS.cons 0x16 (encode c)
 -- from a number is its two's complement, ten bytes.
 encodeBalance :: BalVal -> ByteString
 encodeBalance v = BS.concat (map vlq [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received])
+
+-- | Writes a balance as 'encodeBalance' does, at a place with room for 50
+-- bytes; the place after it. The bootstrap writes one for each address of
+-- the chain.
+pokeBalance :: BalVal -> Ptr Word8 -> IO (Ptr Word8)
+pokeBalance v at =
+  pokeVlq v.confirmed at >>= pokeVlq v.unconfirmed >>= pokeVlq v.utxo >>= pokeVlq v.txs >>= pokeVlq v.received
 
 -- | A balance from its bytes: five numbers, nothing after.
 decodeBalance :: ByteString -> Either String BalVal

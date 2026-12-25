@@ -24,18 +24,18 @@ spec = do
       map (spendsFile folders) [0, 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/spends/12345.dat"]
 
-  describe "the files of the fees" $ do
+  describe "the fees" $ do
     let most = 2 ^ (32 :: Int) - 1
         given = [0, 1, 0x01020304, most - 1, most, most + 1, 2_100_000_000_000_000, maxBound]
         (short, large) = shortFees 100 (VS.fromList (map TxFee given))
-    it "are in the folder scan of the build folder" $
-      map ($ folders) [feesFile, largeFeesFile] `shouldBe` ["/build/scan/fees.dat", "/build/scan/fees-large.dat"]
-    it "hold a fee in 4 bytes, least significant byte first, and ffffffff for one of 2^32 - 1 or more" $
+    it "that are large are in a file of the folder scan of the build folder" $
+      largeFeesFile folders `shouldBe` "/build/scan/fees-large.dat"
+    it "are written in 4 bytes, least significant byte first, and ffffffff for one of 2^32 - 1 or more" $
       BS.pack (VS.toList (VS.unsafeCast short))
         `shouldBe` hex "00000000" <> hex "01000000" <> hex "04030201" <> hex "feffffff" <> BS.replicate 16 0xff
-    it "list the fees of 2^32 - 1 or more by the numbers of their transactions" $
+    it "of 2^32 - 1 or more are listed by the numbers of their transactions" $
       large `shouldBe` IntMap.fromList (zip [104 ..] (drop 4 given))
-    it "give back every fee, and none for a large one that is not listed" $ do
+    it "are all given back, but a large one that is not listed" $ do
       zipWith (feeFrom large) [100 ..] (VS.toList short) `shouldBe` map Just given
       zipWith (feeFrom mempty) [100 ..] (VS.toList short) `shouldBe` map Just (take 4 given) <> replicate 4 Nothing
     it "hold the list as the name and the version of the file, then 12 bytes for each fee: the number and the fee" $

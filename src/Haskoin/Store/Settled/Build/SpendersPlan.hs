@@ -54,11 +54,12 @@ import Control.Monad (unless)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Store.Settled.Build.ScanFiles (paidSpendSize)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (unspentBytes)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
-import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize, spendSize)
+import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
 data RangeWork = RangeWork
@@ -144,7 +145,7 @@ blocksOfRange firstTxs firstOutputs work =
     starts numbers first = VS.generate (work.blocks + 1) (\block -> fromIntegral (numbers VU.! (from + block) - first))
 
 -- | The spend records that a task reads from its file at once: 131,072,
--- which are 3.1 MB. The file of a range is hundreds of MB and is never
+-- which are 3.7 MB. The file of a range is hundreds of MB and is never
 -- in memory whole: the join takes the records in the order of the file,
 -- so a piece is all that it needs. A piece of this size is a read that
 -- the drive serves in one go, and stays in the cache of the processor
@@ -163,7 +164,7 @@ pieceRecords = 131072
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (16 * work.txs) (spenderSize * work.outputs + spendSize * pieceRecords)
+    + max (16 * work.txs) (spenderSize * work.outputs + paidSpendSize * pieceRecords)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

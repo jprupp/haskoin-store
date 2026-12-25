@@ -834,7 +834,7 @@ getNumTransaction r i = map toTransaction <$> r.getNumTxData i
 -- A reader without a best block, or whose best block it does not have,
 -- is a corrupt database, and the search fails with what is missing.
 chainOf :: StoreRead n -> ChainView
-chainOf r = headerChainView top headerAt
+chainOf r = headerChainView top headerAt r.getBlockTime
   where
     top =
       r.getBestBlock >>= \case
@@ -862,17 +862,9 @@ blockAtOrBefore r q = (chainOf r).lastAtOrBefore q >>= maybe (return Nothing) r.
 -- | First block in the main chain of the reader whose median time past is
 -- at or after the given time, or 'Nothing' if there is none.
 --
--- The median time past of a block is read from the eleven blocks up to it,
--- and the search reads the blocks it halves on ('firstMtpAtOrAfter'). A
--- block missing there means a corrupt chain, and this raises an error that
--- names the missing block, rather than count the block as before or after
--- the time: an answer from such a chain could be any block.
+-- The median time past of a block is that of the eleven blocks up to it.
 blockAtOrAfterMTP :: StoreRead n -> UnixTime -> IO (Maybe (BlockData n))
-blockAtOrAfterMTP r q =
-  (chainOf r).firstMtpAtOrAfter q >>= \case
-    Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
-    Right Nothing -> return Nothing
-    Right (Just h) -> r.getBlock h
+blockAtOrAfterMTP r q = (chainOf r).firstMtpAtOrAfter q >>= maybe (return Nothing) r.getBlock
 
 -- | A reader whose blocks list no transaction but their coinbase, if the
 -- flag is 'True' (the parameter @notx@ of the API): it reads the row of a

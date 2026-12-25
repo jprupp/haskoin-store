@@ -29,7 +29,6 @@ tested-with:
     GHC == 9.12.4
 extra-source-files:
     cbits/haskoin_store_coins.h
-    cbits/haskoin_store_map.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_read.h
     cbits/haskoin_store_refs.h
@@ -37,7 +36,6 @@ extra-source-files:
     cbits/haskoin_store_scan.h
     cbits/haskoin_store_sort.h
     cbits/haskoin_store_spend.h
-    cbits/haskoin_store_spread.h
     test/data/regtest/README.md
     test/data/regtest/generate.py
     test/data/regtest/chain.json
@@ -185,6 +183,7 @@ library
       Haskoin.Store.Settled.Build.Doubt
       Haskoin.Store.Settled.Build.Drive
       Haskoin.Store.Settled.Build.Machine
+      Haskoin.Store.Settled.Build.Numbers
       Haskoin.Store.Settled.Build.Scan
       Haskoin.Store.Settled.Build.ScanFiles
       Haskoin.Store.Settled.Build.ScanPlan
@@ -253,14 +252,12 @@ library
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_read.c
       cbits/haskoin_store_coins.c
-      cbits/haskoin_store_map.c
       cbits/haskoin_store_memory.c
       cbits/haskoin_store_refs.c
       cbits/haskoin_store_route.c
       cbits/haskoin_store_scan.c
       cbits/haskoin_store_sort.c
       cbits/haskoin_store_spend.c
-      cbits/haskoin_store_spread.c
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22

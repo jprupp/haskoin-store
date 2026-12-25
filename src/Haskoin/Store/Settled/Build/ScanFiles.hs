@@ -16,7 +16,6 @@
 --
 -- > INDEX/txs.dat                 the place of each transaction
 -- > BUILD/scan/txids.dat          the start of the id of each transaction
--- > BUILD/scan/fees.dat           the fee of each transaction, in 4 bytes
 -- > BUILD/scan/fees-large.dat     the fees that 4 bytes do not hold
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
@@ -28,16 +27,18 @@
 --   at 8 times its number. A record of @txs.dat@ is a
 --   t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace', and one of
 --   @txids.dat@ the first 8 bytes of an id.
--- * @fees.dat@ is flat too, with 4 bytes for each transaction
---   ('shortFees'): the step of the addresses reads it in no order, so it
---   should fit in the page cache. A fee of 2^32 - 1 satoshis or more
---   (some 42.9 coins) is in @fees-large.dat@ ('LargeFees'), which is
---   always there, and is empty but for its first line on most chains.
 -- * @totals.dat@ is flat too: the record of a block is at 52 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A file of spends holds whole spend records, in no order: 24 bytes
---   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out,
---   every number with its most significant byte first.
+-- * A file of spends holds whole records, in no order, 28 bytes each
+--   ('paidSpendSize'): a spend record of 24 bytes, as
+--   "Haskoin.Store.Settled.Scan.BuildRecord" lays it out, every number
+--   with its most significant byte first, then the fee of the transaction
+--   that spends, in 4 bytes ('shortFees'). The history of an address
+--   needs that fee with the spend, and carrying it here saves a read of
+--   it at a random place for each spend of the chain.
+-- * A fee of 2^32 - 1 satoshis or more (some 42.9 coins) does not fit in
+--   its 4 bytes, and is in @fees-large.dat@ ('LargeFees'), which is
+--   always there, and is empty but for its first line on most chains.
 -- * A file of fundings holds the 68-byte address records of the outputs
 --   of one block file ('fundingsFile'), and a file of facts the
 --   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
@@ -65,13 +66,13 @@ module Haskoin.Store.Settled.Build.ScanFiles
     scanFolder,
     txsFile,
     txIdsFile,
-    feesFile,
     largeFeesFile,
     totalsFile,
     fundingsFile,
     factsFile,
     spendsFolder,
     spendsFile,
+    paidSpendSize,
 
     -- * The fees
     LargeFees,
@@ -115,7 +116,7 @@ import Foreign.Storable (Storable (..))
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine)
-import Haskoin.Store.Settled.Scan.BuildRecord (TxFee (..))
+import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord, TxFee (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
@@ -154,18 +155,14 @@ txsFile folders = folders.index </> "txs.dat"
 txIdsFile :: ScanFolders -> FilePath
 txIdsFile folders = scanFolder folders </> "txids.dat"
 
--- | The fees of the transactions, by transaction number.
-feesFile :: ScanFolders -> FilePath
-feesFile folders = scanFolder folders </> "fees.dat"
-
--- | The fees that do not fit in a record of 'feesFile'.
+-- | The fees that do not fit in the 4 bytes of 'shortFees'.
 largeFeesFile :: ScanFolders -> FilePath
 largeFeesFile folders = scanFolder folders </> "fees-large.dat"
 
 -- | The fees that 4 bytes do not hold, by transaction number.
 type LargeFees = IntMap Word64
 
--- | The records in 'feesFile' of the fees of transactions that follow
+-- | The fees in 4 bytes of transactions that follow
 -- each other, from the number of the first, and those of them that are
 -- large. A record is the fee, least significant byte first, or 2^32 - 1
 -- for a fee of that or more.
@@ -316,7 +313,13 @@ factsFile folders file = scanFolder folders </> "facts" </> printf "%05d.dat" fi
 spendsFolder :: ScanFolders -> FilePath
 spendsFolder folders = scanFolder folders </> "spends"
 
--- | The spend records of a range of heights, by its rank, from 0.
+-- | Bytes of a record of a file of spends: a spend record, then the fee
+-- of its spender ('shortFees').
+paidSpendSize :: Int
+paidSpendSize = sizeOf (undefined :: SpendRecord) + 4
+
+-- | The spend records of a range of heights, by its rank, from 0, each
+-- with the fee of its spender.
 spendsFile :: ScanFolders -> Int -> FilePath
 spendsFile folders range = spendsFolder folders </> printf "%05d.dat" range
 
@@ -327,8 +330,8 @@ data Marker = Marker
     -- | The hash of that block: the chain that the files describe. A
     -- later step works on the chain that ends there, and on no other.
     tipHash :: !BlockHash,
-    -- | the transactions of the chain: the records of @txs.dat@, of
-    -- @txids.dat@ and of @fees.dat@
+    -- | the transactions of the chain: the records of @txs.dat@ and of
+    -- @txids.dat@
     transactions :: !Int,
     -- | the inputs of the chain, those of the coinbases too
     inputs :: !Int,
