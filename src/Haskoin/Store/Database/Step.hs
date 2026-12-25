@@ -62,16 +62,21 @@ where
 
 import Control.Monad (foldM)
 import Data.Bifunctor qualified as Bifunctor
+import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
-import Data.List (zip4)
+import Data.HashMap.Strict qualified as HashMap
+import Data.List (sortBy, zip4)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (isJust)
+import Data.Ord (Down (..), comparing)
 import Data.Set qualified as S
 import Data.Vector.Unboxed qualified as U
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, byteSwap32)
 import Haskoin
   ( Address,
     KnownNetwork,
@@ -104,6 +109,7 @@ import Haskoin.Store.Database.Records
     addTokBalVal,
     addressBytes,
     addressKey,
+    addressKeyBytes,
     balanceKey,
     catTxMarker,
     coinKey,
@@ -207,9 +213,9 @@ blockStep inp pb node = do
       outCountV = U.fromList outCounts
       firstOutV = U.fromList firstOuts
       numberV = U.fromList numbers
-      ours = M.fromList [(p.txid, i) | (i, p) <- zip [0 :: Int ..] txs]
+      ours = HashMap.fromList [(p.txid, i) | (i, p) <- zip [0 :: Int ..] txs]
       local o = do
-        i <- M.lookup o.hash ours
+        i <- HashMap.lookup o.hash ours
         outs <- outCountV U.!? i
         firstOut <- firstOutV U.!? i
         number <- numberV U.!? i
@@ -262,6 +268,8 @@ blockStep inp pb node = do
       Right
       (mapM (txPlace places) [0 .. count - 1])
   let effects = foldl' (addTx inp) noEffects placed
+      touches = concatMap (txTouches inp) placed
+      spentHere position = M.member (inp.firstOutput + fromIntegral position) filled
       fees = sum (map fee placed)
       record =
         BlockRecord
@@ -296,7 +304,7 @@ blockStep inp pb node = do
         bounds = [(spendersName, inp.first + fromIntegral count)],
         entries = [(txidsName, [(txidKey t.prepared.txid, encodeTxNumber t.number) | t <- placed])],
         records =
-          [(addressesName, addressRecords inp effects), (coinsName, coinRecords inp effects)]
+          [(addressesName, addressRecords inp touches), (coinsName, coinRecords inp spentHere touches)]
             <> [(tokensName, tokenRecords inp effects) | hasTokens effects],
         tags = []
       }
@@ -340,46 +348,82 @@ fee t
 -- What the transactions of a block do
 -------------------------------------------------------------------------------
 
--- | What the transactions of a block do to the runs, by key: summed as
+-- | An output with an address, as one transaction of the block makes it or
+-- spends it. A block has thousands: each is made once, with the key of its
+-- address, and the records come from one sort of them all.
+data Touch n = Touch
+  { place :: {-# UNPACK #-} !KeyOrder,
+    key :: !AddressKey,
+    address :: !(Address n),
+    -- | the transaction of the block, with what this output adds to its
+    -- entry in the history of the address
+    entry :: {-# UNPACK #-} !Entry,
+    -- | what it does to the balance, without the count of transactions
+    change :: !BalVal,
+    coin :: !Coin
+  }
+
+-- | The order of address keys, in numbers: the 12 bytes, most significant
+-- first.
+data KeyOrder = KeyOrder !Word64 !Word32
+  deriving stock (Eq, Ord)
+
+-- | What a transaction does to an unspent output of an address.
+data Coin
+  = -- | makes it: its tx number and index, its position among the outputs
+    -- of the block, its txid, amount and script
+    Made !Word32 !Word32 !Word32 !TxHash !Word64 !ByteString
+  | -- | spends it: its tx number and index
+    Taken !Word32 !Word32
+
+-- | The outputs with an address that a transaction makes and spends.
+txTouches :: (KnownNetwork n) => StepInput n -> Placed n -> [Touch n]
+txTouches inp t =
+  [ touch a (entryOf number v 0 txFee) (balance v 1 0 v) (Made t.number i (t.firstOut + i) p.txid v o.script)
+  | (i, o, Just a) <- zip3 [0 ..] p.tx.outputs p.paid,
+    let v = o.value.get
+  ]
+    <> [ touch a (entryOf number 0 v txFee) (balance (negate v) (negate 1) 0 0) (Taken s.number o.index)
+       | (o, s, out) <- t.spent,
+         Right a <- [scriptToAddressBS out.script],
+         let v = out.value.get
+       ]
+  where
+    p = t.prepared
+    number = fromIntegral t.number
+    txFee = fee t
+    touch a = let k = addressKey inp.keyed a in Touch (keyOrder k) k a
+
+-- | Where an address key comes among all.
+keyOrder :: AddressKey -> KeyOrder
+keyOrder k = KeyOrder (number (B.take 8 bytes)) (number (B.drop 8 bytes))
+  where
+    bytes = addressKeyBytes k
+    number :: (Num a) => ByteString -> a
+    number = B.foldl' (\n b -> n * 256 + fromIntegral b) 0
+
+-- | What the transactions of a block do to the tokens, by key: summed as
 -- the combines of the runs sum them.
 data Effects n = Effects
-  { balances :: !(Map (Address n) BalVal),
-    -- | entries of each address and span, by tx number
-    rows :: !(Map (Address n, Word32) (Map Word64 Entry)),
-    -- | unspent outputs made: (address, tx number, index) to txid, amount
-    -- and script
-    made :: !(Map (Address n, Word32, Word32) (TxHash, Word64, ByteString)),
-    -- | unspent outputs spent: (address, tx number, index)
-    taken :: !(S.Set (Address n, Word32, Word32)),
-    tokBals :: !(Map (Address n, TxHash) TokBalVal),
+  { tokBals :: !(Map (Address n, TxHash) TokBalVal),
     catTxs :: !(S.Set (TxHash, Word32)),
     catMade :: !(Map (TxHash, Word32, Word32) OutVal),
     catTaken :: !(S.Set (TxHash, Word32, Word32))
   }
 
--- | A block that does nothing.
+-- | A block that does nothing to the tokens.
 noEffects :: Effects n
-noEffects = Effects M.empty M.empty M.empty S.empty M.empty S.empty M.empty S.empty
+noEffects = Effects M.empty S.empty M.empty S.empty
 
 -- | Whether a block touches the tokens.
 hasTokens :: Effects n -> Bool
 hasTokens e = not (M.null e.tokBals && S.null e.catTxs && M.null e.catMade && S.null e.catTaken)
 
--- | Add what one transaction does.
-addTx :: forall n. (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
+-- | Add what one transaction does to the tokens.
+addTx :: (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
 addTx inp e t =
   Effects
-    { balances = foldl' (\m (a, v) -> M.insertWith (flip addBalVal) a v m) e.balances balanceChanges,
-      rows =
-        foldl'
-          ( \m (a, en) ->
-              M.insertWith (M.unionWith plusEntry) (a, spanOf inp.spanBits en.number) (M.singleton en.number en) m
-          )
-          e.rows
-          entries,
-      made = foldl' (\m (k, v) -> M.insert k v m) e.made coinsMade,
-      taken = foldl' (flip S.insert) e.taken coinsTaken,
-      tokBals = foldl' (\m (k, v) -> M.insertWith (flip addTokBalVal) k v m) e.tokBals tokenChanges,
+    { tokBals = foldl' (\m (k, v) -> M.insertWith (flip addTokBalVal) k v m) e.tokBals tokenChanges,
       catTxs = foldl' (\s c -> S.insert (c, n) s) e.catTxs categories,
       catMade = foldl' (\m (k, v) -> M.insert k v m) e.catMade catOutsMade,
       catTaken = foldl' (flip S.insert) e.catTaken catOutsTaken
@@ -387,27 +431,10 @@ addTx inp e t =
   where
     p = t.prepared
     n = t.number
-    number = fromIntegral n :: Word64
-    txFee = fee t
     addressOf script = eitherToMaybe (scriptToAddressBS script)
     tokensOf = scriptTokens inp.net
     outs = zip3 [0 :: Word32 ..] p.tx.outputs p.paid
     ins = [(o, s, out, addressOf out.script) | (o, s, out) <- t.spent]
-    -- what it pays to and spends from each of its addresses
-    amounts =
-      M.fromListWith
-        (\(p1, s1) (p2, s2) -> (p1 + p2, s1 + s2))
-        ( [(a, (o.value.get, 0)) | (_, o, Just a) <- outs]
-            <> [(a, (0, out.value.get)) | (_, _, out, Just a) <- ins]
-        )
-    entries :: [(Address n, Entry)]
-    entries = [(a, entryOf number paid out txFee) | (a, (paid, out)) <- M.toList amounts]
-    balanceChanges =
-      [(a, balance 0 0 1 0) | a <- M.keys amounts]
-        <> [(a, balance o.value.get 1 0 o.value.get) | (_, o, Just a) <- outs]
-        <> [(a, balance (negate out.value.get) (negate 1) 0 0) | (_, _, out, Just a) <- ins]
-    coinsMade = [((a, n, i), (p.txid, o.value.get, o.script)) | (i, o, Just a) <- outs]
-    coinsTaken = [(a, s.number, o.index) | (o, s, _, Just a) <- ins]
     spentTokens = [(a, tk, o, s) | (o, s, out, a) <- ins, Just tk <- [tokensOf out.script]]
     madeTokens = [(a, tk, i, o) | ((i, o, a), Just tk) <- zip outs p.tokens]
     categories =
@@ -454,25 +481,52 @@ tokensOut tk = TokBalVal (negate i.amount) (negate i.nfts) (negate i.outputs) 0 
 -- Records
 -------------------------------------------------------------------------------
 
--- | The records of @addresses@, in the order of their keys.
-addressRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
-addressRecords inp e =
-  M.toList . M.fromList $
-    [(balanceKey (key inp a), encodeBalance v) | (a, v) <- M.toList e.balances]
-      <> [ (rowKey (key inp a) sp, encodeEntries inp.spanBits (map snd (M.toDescList es)))
-         | ((a, sp), es) <- M.toList e.rows
-         ]
+-- | The records of @addresses@, in the order of their keys: for each
+-- address its balance, then its rows, the newest first.
+addressRecords :: StepInput n -> [Touch n] -> [(ByteString, ByteString)]
+addressRecords inp touches =
+  concatMap ofAddress . NE.groupBy (same (.place)) $
+    sortBy (comparing (.place) <> comparing (Down . (.entry.number))) touches
+  where
+    same f a b = f a == f b
+    ofAddress ts@(t :| _) =
+      (balanceKey t.key, encodeBalance total)
+        : [ (rowKey t.key (rowSpan e), encodeEntries inp.spanBits (NE.toList es))
+          | es@(e :| _) <- NE.groupBy (same rowSpan) entries
+          ]
+      where
+        -- one a transaction
+        entries = map (foldl1 plusEntry) (NE.groupBy (same (.number)) (NE.map (.entry) ts))
+        total = foldl' (\v x -> addBalVal v x.change) (balance 0 0 (fromIntegral (length entries)) 0) ts
+    rowSpan e = spanOf inp.spanBits e.number
 
 -- | The records of @coins@, in the order of their keys: an output made and
--- spent in the block has none, as its key never was in the folder.
-coinRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
-coinRecords inp e =
-  M.toList . M.fromList $
-    [ (coinKey (key inp a) n i, encodeCoin a txid v script)
-    | (k@(a, n, i), (txid, v, script)) <- M.toList e.made,
-      not (S.member k e.taken)
-    ]
-      <> [(coinKey (key inp a) n i, B.empty) | k@(a, n, i) <- S.toList e.taken, not (M.member k e.made)]
+-- spent in the block has none, as its key never was in the folder. Given
+-- whether the block spends an output of its own.
+coinRecords :: StepInput n -> (Word32 -> Bool) -> [Touch n] -> [(ByteString, ByteString)]
+coinRecords inp spentHere touches =
+  map (.record) $
+    sortBy
+      (comparing (.order))
+      [ CoinRecord (CoinOrder t.place (complement n) (byteSwap32 i)) (coinKey t.key n i, bytes)
+      | t <- touches,
+        (n, i, bytes) <- case t.coin of
+          Made n i position txid v script
+            | not (spentHere position) -> [(n, i, encodeCoin t.address txid v script)]
+          Taken n i
+            | fromIntegral n < inp.first -> [(n, i, B.empty)]
+          _ -> []
+      ]
+
+-- | A record of @coins@ with its place among them.
+data CoinRecord = CoinRecord
+  { order :: {-# UNPACK #-} !CoinOrder,
+    record :: !(ByteString, ByteString)
+  }
+
+-- | The order of the keys of @coins@ ('coinKey'), in numbers.
+data CoinOrder = CoinOrder {-# UNPACK #-} !KeyOrder !Word32 !Word32
+  deriving stock (Eq, Ord)
 
 -- | The records of @tokens@, in the order of their keys.
 tokenRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
