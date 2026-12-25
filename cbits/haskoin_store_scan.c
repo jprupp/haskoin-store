@@ -26,7 +26,7 @@
 #define HASH HASKOIN_STORE_SCAN_HASH
 #define KEY HASKOIN_STORE_SCAN_KEY
 #define ID_PREFIX HASKOIN_STORE_SCAN_ID_PREFIX
-#define COMPACT HASKOIN_STORE_SCAN_COMPACT_ADDRESS
+#define ADDRESS_KEY HASKOIN_STORE_SCAN_ADDRESS_KEY
 
 /*
  * One transaction of a block, as the scan steps over it. The weight of
@@ -90,13 +90,11 @@ _Static_assert(sizeof(struct haskoin_store_scan_spend) == 24 &&
                    offsetof(struct haskoin_store_scan_spend, spender) == 16 &&
                    offsetof(struct haskoin_store_scan_spend, input) == 20,
                "a spend record is 24 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_store_scan_address) == 68 &&
-                   offsetof(struct haskoin_store_scan_address, address) == 4 &&
-                   offsetof(struct haskoin_store_scan_address, height_inv) == 48 &&
-                   offsetof(struct haskoin_store_scan_address, position_inv) == 52 &&
-                   offsetof(struct haskoin_store_scan_address, amount) == 56 &&
-                   offsetof(struct haskoin_store_scan_address, output) == 64,
-               "an address record is 68 bytes with no gap");
+_Static_assert(sizeof(struct haskoin_store_scan_address) == 28 &&
+                   offsetof(struct haskoin_store_scan_address, tx_inv) == 12 &&
+                   offsetof(struct haskoin_store_scan_address, amount) == 16 &&
+                   offsetof(struct haskoin_store_scan_address, output) == 24,
+               "an address record is 28 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_store_scan_kept) == 28 &&
                    offsetof(struct haskoin_store_scan_kept, position) == 4 &&
                    offsetof(struct haskoin_store_scan_kept, amount) == 8 &&
@@ -127,9 +125,10 @@ _Static_assert(sizeof(size_t) == sizeof(void *) &&
  * and a sequence number. 36 + 1 + 4. */
 #define SMALLEST_INPUT 41
 
-/* The fewest bytes of an output that has an address: an amount, a size
- * and the shortest witness program, of 4 bytes. 8 + 1 + 4. */
-#define SMALLEST_FUNDING 13
+/* The fewest bytes of a block for an address record: those of an output
+ * with an address, which are an amount, a size and the shortest witness
+ * program, of 4 bytes. 8 + 1 + 4. An input takes more. */
+#define SMALLEST_ADDRESS 13
 
 /* The fewest bytes of an output that is kept: an amount and the size of
  * an empty script. 8 + 1. */
@@ -413,144 +412,118 @@ static int address_script(const uint8_t **script, size_t *size, uint32_t kinds)
     return has_address(*script, *size, kinds);
 }
 
-/* Writes the compact address of a script that has an address: "script"
- * and "size" are the bytes that address_script gave, and has_address is
- * true of them. The header says what each tag holds. */
-static void compact_of(const uint8_t *script, size_t size, uint8_t out[COMPACT])
+/* The most bytes of an address, as haskoin-core writes it: a tag, the
+ * version of a witness program, 8 bytes of its length, and 40 bytes. */
+#define MAX_ADDRESS 50
+
+/* Writes the bytes of the address of a script that has one, and gives
+ * their count: "script" and "size" are the bytes that address_script
+ * gave. The header says what each tag holds. */
+static size_t address_of(const uint8_t *script, size_t size,
+                         uint8_t out[MAX_ADDRESS])
 {
-    memset(out, 0, COMPACT);
     switch (script[0]) {
     case 0x76: /* OP_DUP OP_HASH160, 20 bytes, ... */
         out[0] = 0x00;
         memcpy(out + 1, script + 3, 20);
-        break;
+        return 21;
     case 0xa9: /* OP_HASH160, 20 bytes, OP_EQUAL */
         out[0] = 0x01;
         memcpy(out + 1, script + 2, 20);
-        break;
+        return 21;
     case 0xaa: /* OP_HASH256, 32 bytes, OP_EQUAL */
         out[0] = 0x05;
         memcpy(out + 1, script + 2, 32);
-        break;
+        return 33;
     case 0x00: /* OP_0, 20 or 32 bytes */
         out[0] = size == 22 ? 0x02 : 0x03;
         memcpy(out + 1, script + 2, size - 2);
-        break;
+        return size - 1;
     default: /* OP_1 to OP_16, 2 to 40 bytes */
         out[0] = 0x04;
         out[1] = (uint8_t)(script[0] - 0x50);
-        out[2] = (uint8_t)(size - 2);
-        memcpy(out + 3, script + 2, size - 2);
-        break;
+        write_big_endian(out + 2, size - 2, 8);
+        memcpy(out + 10, script + 2, size - 2);
+        return size + 8;
     }
 }
 
-int haskoin_store_scan_compact_address(const uint8_t *script, size_t size,
-                                       uint32_t kinds, uint8_t out[COMPACT])
+/* ---- The key of an address ---- */
+
+/* The two words of the seed of the hash. */
+struct hash_seed {
+    uint64_t first;
+    uint64_t second;
+};
+
+static struct hash_seed seed_of(const uint8_t seed[HASKOIN_STORE_SCAN_SEED])
 {
+    return (struct hash_seed){little_endian(seed, 8), little_endian(seed + 8, 8)};
+}
+
+static inline uint64_t rotate(uint64_t x, unsigned bits)
+{
+    return x << bits | x >> (64 - bits);
+}
+
+/* So many rounds of SipHash on its state. */
+static inline void sip_rounds(uint64_t v[4], unsigned rounds)
+{
+    for (; rounds > 0; rounds--) {
+        v[0] += v[1];
+        v[2] += v[3];
+        v[1] = rotate(v[1], 13) ^ v[0];
+        v[3] = rotate(v[3], 16) ^ v[2];
+        v[0] = rotate(v[0], 32);
+        v[2] += v[1];
+        v[0] += v[3];
+        v[1] = rotate(v[1], 17) ^ v[2];
+        v[3] = rotate(v[3], 21) ^ v[0];
+        v[2] = rotate(v[2], 32);
+    }
+}
+
+/* The key of an address of "size" bytes: the first 12 bytes of its
+ * SipHash-2-4 of 128 bits, as Sediment.Seeded writes it, each word with
+ * its most significant byte first. */
+static void address_key(struct hash_seed seed, const uint8_t *address,
+                        size_t size, uint8_t key[ADDRESS_KEY])
+{
+    uint64_t v[4] = {seed.first ^ 0x736f6d6570736575,
+                     seed.second ^ 0x646f72616e646f6d ^ 0xee,
+                     seed.first ^ 0x6c7967656e657261,
+                     seed.second ^ 0x7465646279746573};
+    size_t at = 0;
+    for (;;) {
+        int last = size - at < 8;
+        uint64_t word = last ? little_endian(address + at, (unsigned)(size - at)) |
+                                   (uint64_t)size << 56
+                             : little_endian(address + at, 8);
+        v[3] ^= word;
+        sip_rounds(v, 2);
+        v[0] ^= word;
+        if (last)
+            break;
+        at += 8;
+    }
+    v[2] ^= 0xee;
+    sip_rounds(v, 4);
+    write_big_endian(key, v[0] ^ v[1] ^ v[2] ^ v[3], 8);
+    v[1] ^= 0xdd;
+    sip_rounds(v, 4);
+    write_big_endian(key + 8, (v[0] ^ v[1] ^ v[2] ^ v[3]) >> 32, 4);
+}
+
+int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
+                                   uint32_t kinds,
+                                   const uint8_t seed[HASKOIN_STORE_SCAN_SEED],
+                                   uint8_t key[ADDRESS_KEY])
+{
+    uint8_t address[MAX_ADDRESS];
     if (!address_script(&script, &size, kinds))
         return 0;
-    compact_of(script, size, out);
+    address_key(seed_of(seed), address, address_of(script, size, address), key);
     return 1;
-}
-
-/* ---- The route of an address ---- */
-
-/* The classes of the compact addresses, in the order of their bytes:
- * the header has their table. */
-enum {
-    CLASS_KEY_HASH,
-    CLASS_SCRIPT_HASH,
-    CLASS_WITNESS_20,
-    CLASS_WITNESS_32,
-    CLASS_BELOW_TAPROOT,
-    CLASS_TAPROOT,
-    CLASS_ABOVE_TAPROOT,
-    CLASS_SCRIPT_HASH_32,
-    CLASSES
-};
-
-/* The start of a range, for a share of the 2^32 numbers in thousandths
- * that the classes before it have together: a constant expression. */
-#define RANGE_START(thousandths) (((uint64_t)(thousandths) << 32) / 1000)
-
-/* The range of a class: its start, and its width, which is the start of
- * the next range less its own, the last range ending at 2^32. "spread"
- * is 0 for a rare class, whose addresses all have the start as route. */
-struct route_class {
-    uint32_t start;
-    uint32_t width;
-    int spread;
-};
-
-/* The range of a class whose share is "share" thousandths, after classes
- * of "before" thousandths. */
-#define RANGE(before, share, spread)                                    \
-    {(uint32_t)RANGE_START(before),                                     \
-     (uint32_t)(RANGE_START((before) + (share)) - RANGE_START(before)), \
-     spread}
-
-/* Bitcoin: key hashes 30 %, script hashes 20 %, witness programs of
- * version 0 of 20 bytes 22 % and of 32 bytes 6 %, Taproot 19 %, the two
- * rare classes of tag 04 and the script hashes of 256 bits 1 % each. */
-static const struct route_class bitcoin_classes[CLASSES] = {
-    RANGE(0, 300, 1), RANGE(300, 200, 1), RANGE(500, 220, 1), RANGE(720, 60, 1),
-    RANGE(780, 10, 0), RANGE(790, 190, 1), RANGE(980, 10, 0), RANGE(990, 10, 1),
-};
-
-/* Bitcoin Cash: key hashes 80 %, script hashes 15 %, script hashes of 256
- * bits 3 %, and 0.4 % for each class of a witness program, which has no
- * address there and keeps a range so that the table is one of the same
- * classes. */
-static const struct route_class bitcoin_cash_classes[CLASSES] = {
-    RANGE(0, 800, 1), RANGE(800, 150, 1), RANGE(950, 4, 1), RANGE(954, 4, 1),
-    RANGE(958, 4, 0), RANGE(962, 4, 1), RANGE(966, 4, 0), RANGE(970, 30, 1),
-};
-
-_Static_assert(RANGE_START(1000) == (uint64_t)1 << 32,
-               "the ranges of the classes end at 2^32");
-
-/* The class of a compact address. A witness program of tag 04 is in the
- * class of Taproot when its version is 1 and its length 32, and below
- * or above it by its version, then its length, which is the order of its
- * bytes. */
-static unsigned address_class(const uint8_t compact[COMPACT])
-{
-    switch (compact[0]) {
-    case 0x00:
-        return CLASS_KEY_HASH;
-    case 0x01:
-        return CLASS_SCRIPT_HASH;
-    case 0x02:
-        return CLASS_WITNESS_20;
-    case 0x03:
-        return CLASS_WITNESS_32;
-    case 0x04: {
-        unsigned program = (unsigned)compact[1] << 8 | compact[2];
-        return program < 0x0120 ? CLASS_BELOW_TAPROOT
-               : program == 0x0120 ? CLASS_TAPROOT
-                                   : CLASS_ABOVE_TAPROOT;
-    }
-    default:
-        return CLASS_SCRIPT_HASH_32;
-    }
-}
-
-uint32_t haskoin_store_scan_address_route(const uint8_t compact[COMPACT],
-                                          uint32_t kinds)
-{
-    const struct route_class *classes = (kinds & HASKOIN_STORE_SCAN_WITNESS)
-                                            ? bitcoin_classes
-                                            : bitcoin_cash_classes;
-    unsigned which = address_class(compact);
-    const struct route_class *range = &classes[which];
-    if (!range->spread)
-        return range->start;
-    /* The hash or the program: after the version and the length of a
-     * program of tag 04, else right after the tag */
-    const uint8_t *hash = compact + (which == CLASS_TAPROOT ? 3 : 1);
-    uint64_t prefix = (uint64_t)hash[0] << 16 | (uint64_t)hash[1] << 8 | hash[2];
-    return range->start + (uint32_t)(((uint64_t)range->width * prefix) >> 24);
 }
 
 /* ---- The ids that wait ---- */
@@ -622,32 +595,32 @@ static uint64_t decompress_amount(uint64_t compressed)
 }
 
 /*
- * Steps over the script of a spent output, as ScriptCompression of
- * Bitcoin Core wrote it: a VARINT that is its form, then its bytes.
+ * Reads the script of a spent output, as ScriptCompression of Bitcoin
+ * Core wrote it: a VARINT that is its form, then its bytes. Writes the
+ * bytes of its address and gives their count, or 0 when it has none.
  *
- * Forms 0 and 1 are the 20 bytes of a key hash and of a script hash, and
- * forms 2 to 5 the 32 bytes of the x of a public key. Any other form is
- * the size of the script plus 6, and the script follows as it is. The
- * script is not read: the records of an address are those of the
- * outputs that pay to it, which the block has.
+ * Forms 0 and 1 are the 20 bytes of a key hash and of a script hash, which
+ * are the tags of their addresses too. Forms 2 to 5 are the 32 bytes of
+ * the x of a bare public key, which has no address. Any other form is
+ * the size of the script plus 6, and the script follows as it is.
  */
-static void skip_spent_script(struct cursor *c)
+static size_t spent_address(struct cursor *c, uint32_t kinds,
+                            uint8_t out[MAX_ADDRESS])
 {
     uint32_t form = (uint32_t)read_varint(c, UINT32_MAX);
-    switch (form) {
-    case 0:
-    case 1:
-        take(c, 20);
-        break;
-    case 2:
-    case 3:
-    case 4:
-    case 5:
-        take(c, 32);
-        break;
-    default:
-        take(c, form - 6);
+    if (form < 6) {
+        const uint8_t *hash = take(c, form < 2 ? 20 : 32);
+        if (hash == NULL || form >= 2)
+            return 0;
+        out[0] = (uint8_t)form;
+        memcpy(out + 1, hash, 20);
+        return 21;
     }
+    size_t size = form - 6;
+    const uint8_t *script = take(c, size);
+    if (script == NULL || !address_script(&script, &size, kinds))
+        return 0;
+    return address_of(script, size, out);
 }
 
 /* ---- The records ---- */
@@ -667,6 +640,8 @@ struct emitter {
     struct haskoin_store_scan_records *out;
     /* enum haskoin_store_scan_address_kinds */
     uint32_t kinds;
+    /* the seed of the keys of the addresses */
+    struct hash_seed seed;
     /* the height of the block */
     uint32_t height;
     /* the number of the transaction at the cursor */
@@ -724,6 +699,25 @@ static void keep_output(struct cursor *c, struct emitter *e, uint32_t index,
     write_big_endian(kept->script_size, script_size, sizeof kept->script_size);
 }
 
+/* Writes the address record of what the transaction at the cursor "e"
+ * pays to an address or spends from it: "address" is the bytes of the
+ * address, and "output" the position of the output that it makes in its
+ * block, or HASKOIN_STORE_SCAN_SPENT. "c" is the cursor that read it. */
+static void emit_address(struct cursor *c, struct emitter *e,
+                         const uint8_t *address, size_t size, uint64_t amount,
+                         uint32_t output)
+{
+    struct haskoin_store_scan_records *out = e->out;
+    if (!has_room(c, out->count.addresses, out->capacity.addresses))
+        return;
+    struct haskoin_store_scan_address *record =
+        &out->addresses[out->count.addresses++];
+    address_key(e->seed, address, size, record->key);
+    write_big_endian(record->tx_inv, UINT32_MAX - e->tx, sizeof record->tx_inv);
+    write_big_endian(record->amount, amount, sizeof record->amount);
+    write_big_endian(record->output, output, sizeof record->output);
+}
+
 /* Writes the address record of output "index" of the transaction at the
  * cursor, when its script has an address, and keeps the output when the
  * header says so. The position of the output in its block fits in 32
@@ -731,7 +725,6 @@ static void keep_output(struct cursor *c, struct emitter *e, uint32_t index,
 static void emit_output(struct cursor *c, struct emitter *e, uint32_t index,
                         uint64_t amount, const uint8_t *script, uint32_t size)
 {
-    struct haskoin_store_scan_records *out = e->out;
     const uint8_t *field = script;
     size_t address_size = size;
     /* Moves both past a token prefix, also when there is no address */
@@ -744,26 +737,16 @@ static void emit_output(struct cursor *c, struct emitter *e, uint32_t index,
     }
     if (address_size != size)
         keep_output(c, e, index, amount, distance(c->start, field), size);
-    if (!has_room(c, out->count.addresses, out->capacity.addresses))
-        return;
-    struct haskoin_store_scan_address *record =
-        &out->addresses[out->count.addresses++];
-    compact_of(script, address_size, record->address);
-    write_big_endian(record->route,
-                     haskoin_store_scan_address_route(record->address, e->kinds),
-                     sizeof record->route);
-    write_place_inverted(record->height_inv, record->position_inv, e->height,
-                         e->position);
-    write_big_endian(record->amount, amount, sizeof record->amount);
-    write_big_endian(record->output, e->first_output + index,
-                     sizeof record->output);
+    uint8_t address[MAX_ADDRESS];
+    emit_address(c, e, address, address_of(script, address_size, address), amount,
+                 e->first_output + index);
 }
 
 /*
  * Reads from the undo data the output that input "input", at "outpoint",
  * spends: TxInUndoFormatter of Bitcoin Core. Adds its amount to the
  * amounts that the transaction spends, and writes the spend record of the
- * input.
+ * input, and an address record when the output has an address.
  *
  * A spent output is its height times 2, plus 1 for an output of a
  * coinbase, as a VARINT. Then a VARINT that means nothing, when the height
@@ -780,7 +763,8 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint,
     if (height > 0)
         read_varint(c, UINT32_MAX);
     uint64_t amount = decompress_amount(read_varint(c, UINT64_MAX));
-    skip_spent_script(c);
+    uint8_t address[MAX_ADDRESS];
+    size_t address_size = spent_address(c, e->kinds, address);
 
     if (height == 0)
         refuse(c, HASKOIN_STORE_SCAN_UNDO_NO_HEIGHT, start);
@@ -799,6 +783,8 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint,
                      sizeof spend->output);
     write_big_endian(spend->spender, e->tx, sizeof spend->spender);
     write_big_endian(spend->input, input, sizeof spend->input);
+    if (address_size > 0)
+        emit_address(c, e, address, address_size, amount, HASKOIN_STORE_SCAN_SPENT);
 }
 
 /* Where the id of a transaction goes once it is hashed: its start in the
@@ -1353,7 +1339,7 @@ void haskoin_store_scan_room(uint32_t block_size,
 {
     room->txs = block_size / SMALLEST_TX;
     room->spends = block_size / SMALLEST_INPUT;
-    room->addresses = block_size / SMALLEST_FUNDING;
+    room->addresses = block_size / SMALLEST_ADDRESS;
     room->kept = block_size / SMALLEST_KEPT;
 }
 
@@ -1463,7 +1449,7 @@ static void check_ahead(const uint8_t *undo_data, size_t block_size,
  * counts of the arrays as they were. */
 static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                      const struct haskoin_store_scan_job *job,
-                     uint32_t kinds,
+                     uint32_t kinds, struct hash_seed seed,
                      struct haskoin_store_scan_records *records,
                      uint8_t checked,
                      struct haskoin_store_scan_block *result)
@@ -1492,6 +1478,7 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                         .has_undo = job->has_undo != 0,
                         .out = records,
                         .kinds = kinds,
+                        .seed = seed,
                         .height = job->height};
     scan_block(block, job->block.size, job->block.tx_count, &e, job->first_tx,
                result);
@@ -1511,11 +1498,12 @@ size_t haskoin_store_scan_records(
     const uint8_t *block_data, size_t block_size,
     const uint8_t *undo_data, size_t undo_size,
     const struct haskoin_store_scan_job *jobs, size_t job_count,
-    uint32_t kinds,
+    uint32_t kinds, const uint8_t seed[HASKOIN_STORE_SCAN_SEED],
     struct haskoin_store_scan_records *records,
     uint8_t *checked,
     struct haskoin_store_scan_block *results)
 {
+    const struct hash_seed words = seed_of(seed);
     memset(&records->count, 0, sizeof records->count);
     for (size_t i = 0; i < job_count; i++) {
         uint32_t status = job_status(&jobs[i], block_size, undo_size);
@@ -1526,7 +1514,7 @@ size_t haskoin_store_scan_records(
             check_ahead(undo_data, block_size, undo_size, jobs, i, job_count,
                         checked);
         if (status == HASKOIN_STORE_SCAN_OK)
-            scan_job(block_data, undo_data, &jobs[i], kinds, records,
+            scan_job(block_data, undo_data, &jobs[i], kinds, words, records,
                      checked != NULL ? checked[i] : UNDO_UNCHECKED,
                      &results[i]);
         else

@@ -34,6 +34,9 @@ module Haskoin.Store.Settled.Build.Drive
     Appender,
     withAppender,
     writeNext,
+    SharedAppenders,
+    withAppenders,
+    appendTo,
 
     -- * Memory
     withMemory,
@@ -47,9 +50,11 @@ module Haskoin.Store.Settled.Build.Drive
   )
 where
 
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (void, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Vector qualified as V
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
@@ -190,6 +195,21 @@ writeNext file bytes size = do
   pure at
   where
     pageBytes = 4096
+
+-- | New files that several threads write at the end of, each with a lock.
+newtype SharedAppenders = SharedAppenders (V.Vector (MVar Appender))
+
+-- | Runs an action with these new files, which stay open until it ends.
+withAppenders :: [FilePath] -> (SharedAppenders -> IO a) -> IO a
+withAppenders paths action = go paths []
+  where
+    go [] files = SharedAppenders . V.fromList <$> mapM newMVar (reverse files) >>= action
+    go (path : rest) files = withAppender path $ \file -> go rest (file : files)
+
+-- | Writes this count of bytes at the end of the file of this index.
+appendTo :: SharedAppenders -> Int -> Ptr Word8 -> Int -> IO ()
+appendTo (SharedAppenders files) index bytes size =
+  withMVar (files V.! index) $ \file -> void (writeNext file bytes size)
 
 -- | Has the system start to write the file to the drive up to a place.
 startUntil :: Appender -> Int -> IO ()

@@ -15,7 +15,7 @@
 --
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a scan
--- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
+-- > BUILD/scan/addresses/00000.dat the address records of a bucket
 -- > BUILD/scan/kept/00000.dat     what the coins of a block file need besides
 -- > BUILD/scan/scripts/00000.dat  the scripts with a token prefix of a block file
 -- > BUILD/scan/records.dat        the id and the place of each transaction, for the database
@@ -24,14 +24,15 @@
 --
 -- * @totals.dat@ is flat: the record of a block is at 56 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A file of spends holds spend records, and a file of fundings address
+-- * A file of spends holds spend records, and a file of a bucket address
 --   records, both packed: "Haskoin.Store.Settled.Build.Packed" says how, and
 --   "Haskoin.Store.Settled.Scan.BuildRecord" what a record holds.
 -- * The spend records are in no order. Each scan writes those that it finds
 --   to one file, a piece at a time, and a piece is of one range of heights:
---   the marker says with a t'Piece' where each piece of a range is. The
---   fundings are those of the outputs of one block file ('fundingsFile'):
---   the spread reads them by block file.
+--   the marker says with a t'Piece' where each piece of a range is.
+-- * The address records are in buckets, a file each ('addressesFile'): a
+--   bucket has all the records of an even part of the keys of the addresses,
+--   in no order, and the buckets rise with the keys.
 -- * @records.dat@ is the @txs@ table of the database, the record of a
 --   transaction at the place of its number, and @ids.dat@ has the records
 --   that its index of the ids is made of, in the same order
@@ -61,7 +62,7 @@ module Haskoin.Store.Settled.Build.ScanFiles
     ScanSettings (..),
     scanFolder,
     totalsFile,
-    fundingsFile,
+    addressesFile,
     keptFile,
     scriptsFile,
     txRecordsFile,
@@ -203,17 +204,14 @@ readSettled folders = do
   where
     path = settledFile folders
 
--- | The fundings of the blocks of a block file of the node, by its
--- number: the address records of the scan
--- (@struct haskoin_store_scan_address@), packed, in the order of the
--- heights of their blocks. The spread reads them with the spenders of the same
--- outputs ("Haskoin.Store.Bootstrap.Rows").
-fundingsFile :: ScanFolders -> Int -> FilePath
-fundingsFile folders file = scanFolder folders </> "fundings" </> printf "%05d.dat" file
+-- | The address records of a bucket, by its number, from 0: packed blocks
+-- ("Haskoin.Store.Settled.Build.Packed"), in no order.
+addressesFile :: ScanFolders -> Int -> FilePath
+addressesFile folders bucket = scanFolder folders </> "addresses" </> printf "%05d.dat" bucket
 
 -- | The outputs of the blocks of a block file that the scan keeps for the
 -- unspent outputs ("Haskoin.Store.Bootstrap.Coins"), in the order of the
--- fundings of the same blocks.
+-- blocks and of their outputs.
 keptFile :: ScanFolders -> Int -> FilePath
 keptFile folders file = scanFolder folders </> "kept" </> printf "%05d.dat" file
 
@@ -267,8 +265,8 @@ data Marker = Marker
     -- | the outputs of the chain: the records that @spenders.dat@ will
     -- have
     outputs :: !Int,
-    -- | the outputs with an address: the records of the files of fundings
-    fundings :: !Int,
+    -- | the address records of each bucket
+    addressCounts :: !(VU.Vector Int),
     -- | The first height of each range of heights, rising, from 0. A
     -- range ends before the next one starts, and the last one at the
     -- tip.

@@ -6,11 +6,11 @@
 -- Portability : POSIX
 --
 -- The form in which the scan of a first build writes its two large kinds
--- of record, the spends and the fundings
+-- of record, the spends and the address records
 -- ("Haskoin.Store.Settled.Build.ScanFiles"). They are written once and
 -- read once, and most of their bytes repeat what the record before them
 -- says. Without those bytes a spend takes about 14 bytes on the drive in
--- place of 24, and a funding about 32 in place of 68.
+-- place of 24, and an address record about 20 in place of 28.
 --
 -- == The form of a file
 --
@@ -29,16 +29,14 @@
 --
 -- * A spend ('spendForm') is the step of the height, the 8 bytes of the
 --   id, the index of the output, the step of the spender, and the input.
--- * A funding ('fundingForm') is the compact address without the zeros
---   that fill it up, the steps of the height, the position and the output,
---   as they are in the record, and the amount. The number of the bucket of
---   an address (its route) is not kept, as nothing reads it: it is 0 in a
---   record that was unpacked.
+-- * An address record ('addressForm') is the 12 bytes of the key, the step
+--   of the inverted number of the transaction, the amount, and one more
+--   than the position of the output, or 0 for a spend.
 module Haskoin.Store.Settled.Build.Packed
   ( -- * The kinds of record
     Form (..),
     spendForm,
-    fundingForm,
+    addressForm,
 
     -- * Writing
     packBlocks,
@@ -58,7 +56,7 @@ import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, minusPtr, plusPtr)
-import Foreign.Storable (peek, poke, pokeByteOff)
+import Foreign.Storable (peek, poke)
 import Haskoin.Store.Settled.Build.Numbers
 
 -- | A kind of record: its bytes in memory, the most bytes that it takes
@@ -79,8 +77,8 @@ spendForm :: Form
 spendForm = Form {recordBytes = 24, mostPacked = 28, pack = packSpends, unpack = unpackSpends}
 
 -- | The records of 'Haskoin.Store.Settled.Scan.BuildRecord.AddressRecord'.
-fundingForm :: Form
-fundingForm = Form {recordBytes = 68, mostPacked = 69, pack = packFundings, unpack = unpackFundings}
+addressForm :: Form
+addressForm = Form {recordBytes = 28, mostPacked = 32, pack = packAddresses, unpack = unpackAddresses}
 
 -- | The bytes of the memory that 'packBlocks' packs in: no block is
 -- larger.
@@ -185,65 +183,36 @@ unpackSpends = go 0 0
               pokeBE32 to 20 (fromIntegral input)
               go height spender next (left - 1) (to `plusPtr` 24)
 
-packFundings :: Ptr Word8 -> Int -> Ptr Word8 -> IO (Ptr Word8)
-packFundings = go 0 0 0
+packAddresses :: Ptr Word8 -> Int -> Ptr Word8 -> IO (Ptr Word8)
+packAddresses = go 0
   where
-    go :: Word32 -> Word32 -> Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> IO (Ptr Word8)
-    go !_ !_ !_ !_ 0 to = pure to
-    go lastHeight lastPosition lastOutput from left to = do
-      size <- addressSize (from `plusPtr` 4)
-      copyBytes to (from `plusPtr` 4) size
-      height <- peekBE32 from 48
-      position <- peekBE32 from 52
-      amount <- peekBE64 from 56
-      output <- peekBE32 from 64
-      next <-
-        pokeStep (to `plusPtr` size) lastHeight height
-          >>= \p ->
-            pokeStep p lastPosition position
-              >>= \q ->
-                pokeStep q lastOutput output
-                  >>= \r -> pokeNumber r amount
-      go height position output (from `plusPtr` 68) (left - 1) next
+    go :: Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> IO (Ptr Word8)
+    go !_ !_ 0 to = pure to
+    go lastTx from left to = do
+      copyBytes to from 12
+      tx <- peekBE32 from 12
+      amount <- peekBE64 from 16
+      output <- peekBE32 from 24
+      afterTx <- pokeStep (to `plusPtr` 12) lastTx tx
+      afterAmount <- pokeNumber afterTx amount
+      -- The position of a spend is the largest number: one more is 0
+      next <- pokeNumber afterAmount (fromIntegral (output + 1))
+      go tx (from `plusPtr` 28) (left - 1) next
 
-unpackFundings :: Ptr Word8 -> Int -> Ptr Word8 -> IO ()
-unpackFundings = go 0 0 0
+unpackAddresses :: Ptr Word8 -> Int -> Ptr Word8 -> IO ()
+unpackAddresses = go 0
   where
-    go :: Word32 -> Word32 -> Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> IO ()
-    go !_ !_ !_ !_ 0 !_ = pure ()
-    go lastHeight lastPosition lastOutput from left to = do
-      size <- addressSize from
-      -- the route and the address, all zeros before the bytes of the address
-      -- come: six stores, since a call of memset takes longer
-      zero 0 >> zero 8 >> zero 16 >> zero 24 >> zero 32 >> zero 40
-      copyBytes (to `plusPtr` 4) from size
-      peekStep (from `plusPtr` size) lastHeight $ \height afterHeight ->
-        peekStep afterHeight lastPosition $ \position afterPosition ->
-          peekStep afterPosition lastOutput $ \output afterOutput ->
-            peekNumber afterOutput $ \amount next -> do
-              pokeBE32 to 48 height
-              pokeBE32 to 52 position
-              pokeBE64 to 56 amount
-              pokeBE32 to 64 output
-              go height position output next (left - 1) (to `plusPtr` 68)
-      where
-        zero at = pokeByteOff to at (0 :: Word64)
-
--- | The bytes of a compact address before the zeros that fill it up, from
--- its tag and, for a witness program of a later version, its length
--- ('Haskoin.Store.Settled.Scan.BuildRecord.CompactAddress').
-addressSize :: Ptr Word8 -> IO Int
-addressSize address = do
-  tag <- peek address
-  case tag of
-    0 -> pure 21
-    1 -> pure 21
-    2 -> pure 21
-    3 -> pure 33
-    4 -> (\size -> 3 + fromIntegral size) <$> peek (address `plusPtr` 2 :: Ptr Word8)
-    5 -> pure 33
-    _ -> pure 44
-{-# INLINE addressSize #-}
+    go :: Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> IO ()
+    go !_ !_ 0 !_ = pure ()
+    go lastTx from left to = do
+      copyBytes to from 12
+      peekStep (from `plusPtr` 12) lastTx $ \tx afterTx ->
+        peekNumber afterTx $ \amount afterAmount ->
+          peekNumber afterAmount $ \output next -> do
+            pokeBE32 to 12 tx
+            pokeBE64 to 16 amount
+            pokeBE32 to 24 (fromIntegral output - 1)
+            go tx next (left - 1) (to `plusPtr` 28)
 
 pokeNumber :: Ptr Word8 -> Word64 -> IO (Ptr Word8)
 pokeNumber = go

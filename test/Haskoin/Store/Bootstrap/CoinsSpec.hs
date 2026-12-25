@@ -1,7 +1,10 @@
--- | The coins of a block file, and the answer of a node about its coins.
+{-# LANGUAGE TupleSections #-}
+
+-- | The coins of a chain, and the answer of a node about its coins.
 module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 
 import Data.Bifunctor (first)
+import Data.Bits (complement, setBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
@@ -9,10 +12,10 @@ import Data.Bytewise (putBE, putByteString, runPut)
 import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
+import Data.Monoid (Sum (..))
 import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (castPtr)
 import Haskoin
   ( Address,
@@ -29,20 +32,18 @@ import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (keyBucketParts, newKeyBuckets, withKeyWriter)
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
 import Haskoin.Store.Bootstrap.PartRecords (partRecords)
-import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, addressRecords)
 import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
-import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
 import Sediment.Seeded (Seed, keyed128, seedFromBytes)
-import System.Directory (doesFileExist)
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 
--- | An output to an address: the height of its block, the position of its
--- transaction there, its own among the outputs of the block, the last 20
--- bytes of its address, and its amount.
-type Paid = (Word32, Word32, Word32, ByteString, Word64)
+-- | An output to an address: the number of its transaction, its position
+-- among the outputs of its block, the last 20 bytes of its address, and its
+-- amount.
+type Paid = (Word32, Word32, ByteString, Word64)
 
 -- | An output that the scan kept: the height, the position of the
 -- transaction, that of the output, the amount, and its script when it has a
@@ -59,49 +60,51 @@ chainTxs = [(idOf 0, 0), (idOf 1, 0), (idOf 2, 1), (idOf 3, 0)]
 idOf :: Int -> ByteString
 idOf n = B.pack [fromIntegral (32 * n) .. fromIntegral (32 * n + 31)]
 
--- | What 'fileCoins' gives of a chain whose outputs are spent by these
--- transactions: the coins that it counts, and its records.
+-- | The outputs of that chain, spent by these transactions.
+outputsOf :: [Maybe Word32] -> Outputs
+outputsOf spenders =
+  Outputs
+    { unspent = B.pack [foldl' setBit 0 [bit | (bit, Nothing) <- zip [0 ..] byte] | byte <- eights spenders],
+      firstOutputs = VS.fromList [0, 1, 5, 7],
+      firstTxs = VS.fromList [0, 1, 3, 4]
+    }
+  where
+    eights some = case splitAt 8 some of
+      ([], _) -> []
+      (byte, rest) -> byte : eights rest
+
+-- | The coins of that chain with no address and those with one, in the order
+-- of the bootstrap: the kept outputs, the address records of these outputs
+-- and of an input, and the ranges of the transactions. Gives the coins, how
+-- many scripts were of one with an address, how many scripts there were, and
+-- the records of the run.
 coinsOf ::
-  (Word32 -> BlockHash) -> [Maybe Word32] -> [Paid] -> [Kept] -> IO (Coins, [(ByteString, ByteString)])
+  (Word32 -> BlockHash) -> [Maybe Word32] -> [Paid] -> [Kept] -> IO (Coins, Int, Int, [(ByteString, ByteString)])
 coinsOf hashAt spenders paid keptOutputs =
   withSystemTempDirectory "haskoin-store-coins" $ \dir -> do
-    let files =
-          CoinFiles
-            { txs = dir </> "txs",
-              kept = dir </> "kept",
-              scripts = dir </> "scripts",
-              largestBlock = 2,
-              hashOf = hashAt
-            }
-        part = runPut (mapM_ (\s -> putBE @Word32 (maybe maxBound id s) >> putBE @Word32 0) spenders)
-        count = length paid
-    B.writeFile files.txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
+    let outputs = outputsOf spenders
+        files = KeptFiles {kept = dir </> "kept", scripts = dir </> "scripts"}
+        txs = dir </> "txs"
+        -- an input has the largest number in the place of its position
+        records = runPut (mapM_ putRecord (concat [[p, (3, maxBound, to, amount)] | p@(_, _, to, amount) <- paid]))
+    B.writeFile txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
     B.writeFile files.kept . runPut $ mapM_ putKept keptOutputs
     B.writeFile files.scripts (B.concat [s | (_, _, _, _, s) <- keptOutputs])
+    (without, scripts) <- keptCoins outputs hashAt files
     buckets <- newKeyBuckets dir "coins" (20, plainCoinSize) 3
-    found <- unsafeUseAsCString (runPut (mapM_ putFunding paid)) $ \fundings ->
-      unsafeUseAsCString part $ \pp -> allocaBytes (addressRecordSize * count + 1) $ \records -> do
-        let sp =
-              Spread
-                { partFirst = 0,
-                  part = castPtr pp,
-                  partOutputs = fromIntegral (length spenders),
-                  firstOutputs = VS.fromList [0, 1, 5],
-                  firstTxs = VS.fromList [0, 1, 3, 4],
-                  seed = coinSeed
-                }
-        addressRecords sp (castPtr fundings) count records
-        withKeyWriter buckets $ \put -> fileCoins sp files put (castPtr fundings) records count
+    (with, Sum used) <- withStage dir 10 (length chainTxs) $ \stage -> do
+      unsafeUseAsCString records $ \bytes -> stageCoins outputs stage (castPtr bytes) (2 * length paid)
+      withKeyWriter buckets $ \put -> mconcat <$> mapM (rangeCoins txs scripts put) (stagedRanges stage)
     -- its files are not needed again
-    mapM doesFileExist [files.kept, files.scripts] `shouldReturn` [False, False]
-    (,) found <$> (keyBucketParts buckets >>= partRecords 20)
+    listDirectory dir >>= (`shouldNotContain` ["kept"])
+    listDirectory dir >>= (`shouldNotContain` ["staged-00000.dat"])
+    (without <> with,used,length scripts,) <$> (keyBucketParts buckets >>= partRecords 20)
   where
-    putFunding (height, position, output, address, amount) = do
-      putBE @Word32 7
-      putByteString (B.take compactAddressSize (B.cons 0 address <> B.replicate compactAddressSize 0))
-      mapM_ (putBE @Word32) [maxBound - height, maxBound - position]
+    putRecord (tx, position, address, amount) = do
+      putByteString (B.take R.addressKeySize (hashed (B.cons 0 address)))
+      putBE (complement tx)
       putBE amount
-      putBE output
+      putBE position
     putKept (height, position, output, amount, script) = do
       mapM_ (putBE @Word32) [height, position]
       putBE amount
@@ -117,7 +120,7 @@ coinSeed = fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcd
 
 spec :: Spec
 spec = do
-  describe "the coins of a block file" $ do
+  describe "the coins of a chain" $ do
     let to n = B.replicate 20 n
         paying n = "\x76\xa9\x14" <> to n <> "\x88\xac"
         address n = either error id (scriptToAddressBS (paying n)) :: Address 'BchRegTest
@@ -133,29 +136,53 @@ spec = do
       coinsOf
         (const noHash)
         (spentBy 2 3)
-        [(1, 0, 0, to 9, 70), (1, 1, 1, to 3, 5), (1, 1, 3, to 3, 6), (2, 0, 1, to 3, 8)]
+        [(1, 0, to 9, 70), (2, 1, to 3, 5), (2, 3, to 3, 6), (3, 1, to 3, 8)]
         []
         `shouldReturn` ( Coins {count = 3, amount = 84},
+                         0,
+                         0,
                          sortOn fst [coin 3 3 1 3 8 (paying 3), coin 3 2 2 2 6 (paying 3), coin 9 1 0 1 70 (paying 9)]
                        )
     it "count those with no address too, and nothing of the first block" $
       coinsOf
         (const noHash)
         (spentBy 5 3)
-        [(0, 0, 0, to 1, 50)]
+        []
         [(0, 0, 0, 50, ""), (1, 1, 2, 11, ""), (2, 0, 0, 12, "")]
-        `shouldReturn` (Coins {count = 1, amount = 11}, [])
-    it "have the script that the scan kept, spent or not, and are refused with one of no funding" $ do
+        `shouldReturn` (Coins {count = 1, amount = 11}, 0, 0, [])
+    it "have the script that the scan kept, and a script of an output that the addresses do not have is not used" $ do
       let script = "\xef" <> B.replicate 32 7 <> "\x10\x01" <> paying 3
           long = "\xef" <> B.replicate 32 7 <> "\x60\xfd\x2c\x01" <> B.replicate 300 5 <> "\x01" <> paying 4
-          paid = [(1, 0, 0, to 3, 1), (1, 1, 1, to 3, 2), (1, 1, 2, to 4, 3), (2, 0, 0, to 4, 4)]
+          paid = [(1, 0, to 3, 1), (2, 1, to 3, 2), (2, 2, to 4, 3), (3, 0, to 4, 4)]
           keptOutputs = [(1, 0, 0, 1, script), (1, 1, 1, 2, script), (1, 1, 2, 3, long)]
       coinsOf (const noHash) (spentBy 1 2) paid keptOutputs
         `shouldReturn` ( Coins {count = 3, amount = 9},
+                         2,
+                         2,
                          sortOn fst [coin 3 2 0 2 2 script, coin 4 3 0 3 4 (paying 4), coin 4 2 1 2 3 long]
                        )
-      coinsOf (const noHash) unspent paid (keptOutputs <> [(2, 0, 1, 9, script)])
-        `shouldThrow` refusal "a kept script is of no funding"
+      -- the caller sees that one more was kept than used
+      (_, used, scripts, _) <- coinsOf (const noHash) unspent paid (keptOutputs <> [(2, 0, 1, 9, script)])
+      (used, scripts) `shouldBe` (3, 4)
+    it "are refused when the chain has no such output, or no such transaction" $ do
+      coinsOf (const noHash) unspent [(3, 3, to 9, 70)] []
+        `shouldThrow` refusal "an output is past those of the chain"
+      coinsOf (const noHash) unspent [(4, 0, to 9, 70)] []
+        `shouldThrow` refusal "an output is of a transaction past those of the chain"
+    it "are filed by the range of 2,097,152 transactions of theirs, and in fewer ranges when fewer files may be open" $ do
+      -- a block of 2,097,151 transactions with one output, and one of two
+      -- transactions with an output each: the last transaction of a range
+      -- and the first of the next one
+      let outputs = Outputs {unspent = "\x07", firstOutputs = VS.fromList [0, 1, 3], firstTxs = VS.fromList [0, 2097151, 2097153]}
+          staged n (tx, position) = runPut (mapM_ (putBE @Word32) [tx, position] >> putBE @Word64 5 >> putByteString (B.replicate 12 n))
+          filed most = withSystemTempDirectory "haskoin-store-coins" $ \dir -> withStage dir most 2097153 $ \stage -> do
+            unsafeUseAsCString (foldMap record [(1, 2097152, 1), (2, 2097151, 0), (3, 7, 0)]) $ \bytes ->
+              stageCoins outputs stage (castPtr bytes) 3
+            mapM (\range -> (range.first,range.after,) <$> B.readFile range.path) (stagedRanges stage)
+          record (n, tx, position) = B.replicate 12 n <> runPut (putBE @Word32 (complement tx) >> putBE @Word64 5 >> putBE @Word32 position)
+          first' = staged 2 (2097151, 0) <> staged 3 (7, 0)
+      filed 2 `shouldReturn` [(0, 2097152, first'), (2097152, 2097153, staged 1 (2097152, 1))]
+      filed 1 `shouldReturn` [(0, 2097153, staged 1 (2097152, 1) <> first')]
     it "leave out the coinbases that later ones replaced, in those two blocks alone" $ do
       let replaced = "00000000000271a2dc26e7667f8419f2e15416dc6955e5a6c6cdf3f2574dd08e"
           other = "00000000000af0aed4792b1acee3d966af36cf5def14935db8de83d6f9306f2f"

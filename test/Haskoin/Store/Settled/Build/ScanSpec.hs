@@ -12,9 +12,10 @@ module Haskoin.Store.Settled.Build.ScanSpec (spec) where
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Short (toShort)
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (sort)
+import Data.List (nub, sort)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
@@ -22,7 +23,7 @@ import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
-import Haskoin.Store.Settled.Build.Packed (fundingForm)
+import Haskoin.Store.Settled.Build.Packed (addressForm)
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.Scan
 import Haskoin.Store.Settled.Build.ScanFiles
@@ -32,7 +33,7 @@ import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (openRegtest)
 import Haskoin.Store.Settled.Scan.BuildRecord
-import Haskoin.Store.Settled.Scan.RecordCases (loadAsked, referenceRecords)
+import Haskoin.Store.Settled.Scan.RecordCases (loadAsked, referenceRecords, testSeed)
 import System.Directory (getFileSize)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -125,6 +126,7 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
         scanWithPlan
           plain
           (foldersIn out)
+          testSeed
           folder
           (bestChain survey.tree survey.pairing)
           []
@@ -132,7 +134,7 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
       result `shouldSatisfy` isRight
       sort <$> readIORef told `shouldReturn` [0, 1, 2, 3, 4]
 
--- | The files of the spends and of the fundings.
+-- | The files of the spends and of the addresses.
 bucketsSpec :: SpecWith Reference
 bucketsSpec = describe "the files of records of scanWithPlan" $ do
   it
@@ -152,12 +154,22 @@ bucketsSpec = describe "the files of records of scanWithPlan" $ do
                 spend.height >= from,
                 spend.height <= to
               ]
-  it "writes the fundings of the blocks of each block file in the file of its number, in the order of their heights" $
-    \reference ->
+  it
+    "puts each address record in the bucket of its key, of three that cut the keys evenly, and counts those of each \
+    \bucket"
+    $ \reference ->
       scanned plain blocksFolder $ \folders done -> do
-        fundings <- forM [0 .. 4 :: Int] (fundingsIn folders)
-        inFixedOrder (concat fundings) `shouldBe` snd (recordsOfReference reference)
-        done.marker.fundings `shouldBe` length (concat fundings)
+        buckets <- forM [0 .. 2] (addressesIn folders)
+        -- A third of 2^32 is between 55555555 and 55555556 in hex
+        let bucketOf record
+              | record.key <= third = 0
+              | record.key <= twoThirds = 1
+              | otherwise = 2 :: Int
+            third = toShort (hex "55555555ffffffffffffffff")
+            twoThirds = toShort (hex "aaaaaaaaffffffffffffffff")
+        map (nub . map bucketOf) buckets `shouldBe` [[0], [1], [2]]
+        inFixedOrder (concat buckets) `shouldBe` snd (recordsOfReference reference)
+        VU.toList done.marker.addressCounts `shouldBe` map length buckets
   it "writes the kept outputs of the blocks of each block file in the file of its number, and none of their scripts" $
     \reference ->
       scanned plain blocksFolder $ \folders _ -> do
@@ -170,9 +182,9 @@ bucketsSpec = describe "the files of records of scanWithPlan" $ do
       everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "writes the same records with 25 ranges of 10 heights and buffers of one record" $
     \reference ->
-      -- A buffer of 24 bytes holds one spend record: each is a write of
-      -- its own
-      scanned (planWith [0, 10 .. 240] 24) blocksFolder $ \folders done -> do
+      -- A buffer of 28 bytes holds one address record or one spend record:
+      -- each is a write of its own
+      scanned (planWith [0, 10 .. 240] 28) blocksFolder $ \folders done -> do
         VU.length done.marker.spendCounts `shouldBe` 25
         everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "puts in each of 25 ranges of 10 heights only the spends of outputs of these heights" $ \_ ->
@@ -218,7 +230,7 @@ failureSpec = describe "a failed block" $ do
       changeByte (copy </> "rev00000.dat") 5020
       folder <- openRegtest copy
       withFolderOf [] $ \out -> do
-        result <- scanWithPlan plain (foldersIn out) folder (bestChain survey.tree survey.pairing) [] (\_ -> pure ())
+        result <- scanWithPlan plain (foldersIn out) testSeed folder (bestChain survey.tree survey.pairing) [] (\_ -> pure ())
         fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UndoChecksum 0)))
   it "names the block, its file and the refusal in the message of a refused block" $
     describeFailure (BlockFailed (failedBlock121 (ScanError WrongRoot 575)))
@@ -316,7 +328,7 @@ doubtSpec = describe "a block of a doubt" $ do
         written <- writtenFiles out
         map fst written
           `shouldBe` sort
-            ( ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
+            ( ["build/scan/addresses/00000.dat"]
                 <> ["build/scan/kept/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> ["build/scan/scripts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> [ "build/scan/ids.dat",
@@ -350,18 +362,17 @@ loadReference = do
   records <- mapM (either fail pure . referenceRecords btcRegTest . snd) asked
   pure (Reference (map fst asked) records)
 
--- | Every spend and funding of the reference, each kind in a fixed order.
--- The file of the fundings does not keep the route of the address: it is
--- 0 when it is read.
+-- | Every spend and address record of the reference, each kind in a fixed
+-- order.
 recordsOfReference :: Reference -> ([String], [String])
 recordsOfReference reference =
   ( inFixedOrder (concatMap (VS.toList . (.spends)) reference.records),
-    inFixedOrder (map withoutRoute (concatMap (VS.toList . (.addresses)) reference.records))
+    inFixedOrder (concatMap (VS.toList . (.addresses)) reference.records)
   )
 
--- | The fundings of the file that a scan wrote for this block file.
-fundingsIn :: ScanFolders -> Int -> IO [AddressRecord]
-fundingsIn folders file = packedRecordsOf fundingForm (fundingsFile folders file)
+-- | The address records that a scan wrote in this bucket.
+addressesIn :: ScanFolders -> Int -> IO [AddressRecord]
+addressesIn folders bucket = packedRecordsOf addressForm (addressesFile folders bucket)
 
 -- | The rows of the table of transactions that a scan wrote: the id, the
 -- offset in the block, and the first output.
@@ -373,15 +384,15 @@ rowsIn folders = go <$> BS.readFile (txRecordsFile folders)
       | otherwise = (BS.take 32 bytes, number 32 bytes, number 40 bytes) : go (BS.drop 44 bytes)
     number at = BS.foldl' (\high byte -> 256 * high + fromIntegral byte) 0 . BS.take 4 . BS.drop at
 
--- | Every spend and funding of the files of a scan, each kind in a fixed
--- order: the ranges of the spends are those that the marker counts.
+-- | Every spend and address record of the files of a scan, each kind in a
+-- fixed order: the ranges and the buckets are those that the marker counts.
 everyRecord :: ScanFolders -> Marker -> IO ([String], [String])
 everyRecord folders marker = do
   spends <- forM [0 .. VU.length marker.spendCounts - 1] (spendsOf folders marker)
-  fundings <- forM [0 .. 4 :: Int] (fundingsIn folders)
-  pure (inFixedOrder (concat spends), inFixedOrder (concat fundings))
+  addresses <- forM [0 .. VU.length marker.addressCounts - 1] (addressesIn folders)
+  pure (inFixedOrder (concat spends), inFixedOrder (concat addresses))
 
--- | Records as text, sorted: the order of the records of a file of spends
+-- | Records as text, sorted: the order of the records of a file
 -- depends on which scan wrote first.
 inFixedOrder :: (Show a) => [a] -> [String]
 inFixedOrder = sort . map show
@@ -390,8 +401,3 @@ inFixedOrder = sort . map show
 -- blk00000.dat (files.json).
 failedBlock121 :: ScanError -> FailedBlock
 failedBlock121 = FailedBlock 121 "31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac" (Place 0 33035 575)
-
--- | A funding as its file gives it back.
-withoutRoute :: AddressRecord -> AddressRecord
-withoutRoute (AddressRecord _ address height position amount output) =
-  AddressRecord 0 address height position amount output

@@ -103,16 +103,22 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    (`cbits/haskoin_store_scan.c`) steps over the fields of each transaction without building a value, computes its id,
    checks the merkle root of each block and the checksum of each undo record, and fills arrays of small records: the
    spends, by the height of the output they spend, each with the transaction that spends; the row of each transaction,
-   by its id; for each block file, the outputs that pay an address (the fundings); and the counts of each block
+   by its id; the address records, one for each output that pays an address and one for each input that spends such an
+   output, which the undo record gives; and the counts of each block
    (its size, fees and outputs). The map says how many transactions the chain has before each block, so the scan
    also writes the `txs` table of the database as it goes, the id and the place of each transaction at the place of
    its number, and the records that the index of the ids is made of. Each scan writes the spends that it finds to one file of
    its own, from start to end, in pieces of one range of heights each; where the pieces of a range are stays in memory
    for the join. Each task reads its own files, past the cache
    of the system where the file system allows it, so that they do not push the temporary files out of it.
-   No later step reads the blocks for the addresses or
-   the coins, so the scan also keeps what the fundings lack: the outputs that a node holds as coins and that pay no
-   address, and the scripts with a token prefix of Bitcoin Cash.
+   An address record has all that the history of its address needs, in 28 bytes: the key that stands for the address
+   in the database, which the kernel makes with the seed of the table, chosen before the scan; the tx number; the
+   amount; and, for an output, its position among the outputs of its block. The scans put the records in buckets of keys,
+   one file for each bucket, which all of them share. There is a bucket for each share of the memory that one task of
+   step 6 has, as far as the limit of open files allows.
+   No later step reads the blocks for the addresses or the coins, so the scan also keeps what the address records
+   lack: the outputs that a node holds as coins and that pay no address, and the scripts with a token prefix of
+   Bitcoin Cash.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`), one range of heights for each task: each spend is placed at its output, which gives the
    spender of every output in one flat file, 8 bytes an output, and one bit for each output that nothing spends. It
    refuses a spend of an output that does not exist, an output spent twice, and a spend before its output.
@@ -121,32 +127,28 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    files; the `txs` table, which is the file of the scan, moved to the folder of the database; the `txids` index,
    made on every core from the records that the scan wrote, at the same time as the `blocks` table; and the `spenders`
    table, which is the file of the join, moved too.
-6. **The addresses** (`Haskoin.Store.Bootstrap.Spread` and `Haskoin.Store.Bootstrap.Rows`): the fundings of each block
-   file are spread to the buckets of their addresses. A funding becomes a record of 28 bytes that has all that the
-   history of its address needs: the key that stands for the address in the database, the tx number and the amount of
-   the output, and the tx number of its spender. The spender comes from the `spenders` table, read in one piece
-   for each block file, since the outputs of a block file are close together in the chain. The number of the output's
-   transaction comes from its place: the step knows how many transactions the chain has before each block. There is a
-   bucket for each 32 MiB of records, as far as the limit of open files allows, and a bucket waits until the memory
-   that the tasks share has room for it. Each bucket is sorted in memory, and for each address the step sums what each
-   number paid and spent, and makes one balance record and one history row for each span of 65,536 numbers, the newest
-   span first, with the entries and their amounts ([architecture.md](architecture.md#the-number-of-a-transaction)).
+6. **The addresses** (`Haskoin.Store.Bootstrap.Rows`), one bucket of address records for each task: a bucket waits
+   until the memory that the tasks share has room for it. Each bucket is sorted in memory, and for each address the
+   step sums what each number paid and spent, and makes one balance record and one history row for each span of 65,536
+   numbers, the newest span first, with the entries and their amounts
+   ([architecture.md](architecture.md#the-number-of-a-transaction)).
    The buckets are in the order of the keys, and each is a part of the `addresses` table: the tasks write their parts
-   at the same time, each at its place in the file. Every file is read from start to end or in large pieces; nothing
-   is looked up for one record.
-7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): step 6 also gives the coins, since it sees each funding beside
-   its spender. A coin is what a node holds in its own set: not an output that can never be spent (`OP_RETURN`, or
+   at the same time, each at its place in the file. Every file is read from start to end; nothing is looked up for
+   one record.
+7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): step 6 also finds the coins, since it sees every output that pays
+   an address, and the join left one bit for each output that nothing spends. A coin is what a node holds in its own
+   set: not an output that can never be spent (`OP_RETURN`, or
    a script over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin that later
-   coinbases with the same ids replaced (blocks 91,722 and 91,812). For each funding that nothing spends, the step
-   writes the record of its coin to a bucket by its key; the coins that pay no address are only counted, for the
-   check:
+   coinbases with the same ids replaced (blocks 91,722 and 91,812). The tasks of step 6 write each coin to a file of
+   its range of tx numbers. Then one task for each range reads its piece of the `txs` table and writes the records of
+   its coins to buckets by their keys; the coins that pay no address are only counted, for the check:
 
    | What the record of a coin has | Where it comes from |
    | --- | --- |
-   | The key of the address, the tx number, the amount | the funding, as spread in step 6 |
-   | The transaction id | the `txs` table of step 5, read a block at a time |
+   | The key of the address, the tx number, the amount | the address record of step 3 |
+   | The transaction id | the `txs` table of step 5, read in one piece for each range |
    | The index of the output in its transaction | its position in the block, less that of the transaction's first output, which `txs` has |
-   | The address, and the script when it says more than the address | the funding; the scripts that the scan kept |
+   | The script, when it says more than the address | the scripts that the scan kept |
 
    Each bucket is then sorted in memory (`Haskoin.Store.Bootstrap.KeyBuckets`) and is a part of the `coins` table,
    written like those of the addresses. There is no table of unspent outputs: an output is unspent if its slot in
@@ -210,11 +212,11 @@ checks the files as they are now, and says nothing of what the store read before
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
 are largest when the join ends: some 310 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
-`Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, about 32
-for each of 4.2 billion outputs with an address, 55 for each of 1.3 billion transactions in its table and the records of the index,
-8 for each output in the flat file of the join). The spends and the outputs with an address are packed on the drive
+`Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, about 20
+for each of 7.9 billion address records, 55 for each of 1.3 billion transactions in its table and the records of the index,
+8 for each output in the flat file of the join). The spends and the address records are packed on the drive
 (`Haskoin.Store.Settled.Build.Packed`): a number is written as its step from the one of the record before, in as few
-bytes as it needs, and an address without the zeros after it. Each step deletes the files that no later step
+bytes as it needs. Each step deletes the files that no later step
 reads, and writes table files about as large as their buckets or smaller.
 The peak is the temporary files at their largest, beside the node's own files.
 

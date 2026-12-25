@@ -273,7 +273,8 @@ ordered ranges = planWith ranges 4096 `scannedBy` 1
       Plan
         { scanners,
           heightRanges = plan.heightRanges,
-          bufferBytes = plan.bufferBytes
+          bufferBytes = plan.bufferBytes,
+          addressBuckets = plan.addressBuckets
         }
 
 -- | A refusal of a spend: the failure that the build stops with.

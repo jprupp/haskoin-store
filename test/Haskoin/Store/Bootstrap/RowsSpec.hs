@@ -1,22 +1,25 @@
 -- | The records of @addresses@ of a sediment folder from the address
--- records of the spread, against a plain version that works with lists and
+-- records of the scan, against a plain version that works with lists and
 -- a map: the bytes must be the same.
 module Haskoin.Store.Bootstrap.RowsSpec (spec) where
 
 import Control.Monad (forM_)
+import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (putBE, runPut)
 import Data.Function (on)
 import Data.List (groupBy, partition, sort)
 import Data.Map.Strict qualified as M
+import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.PartRecords (partRecords)
 import Haskoin.Store.Bootstrap.Rows
-import Haskoin.Store.Bootstrap.Spread (addressRecordSize)
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Settled.Build.Packed (addressForm)
+import Haskoin.Store.Settled.Build.Runs (packed)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
@@ -26,19 +29,26 @@ import Test.QuickCheck
 keyOf :: Int -> ByteString
 keyOf n = B.cons (fromIntegral (40 * n)) (B.replicate (addressKeySize - 1) (fromIntegral (7 * n)))
 
--- | An address record: the number of a transaction with an output to an
--- address, the amount, and the number of the transaction that spends it.
+-- | The address record of an output or of an input: the number of the
+-- transaction, the amount, and the position of the output in its block, or
+-- 'Nothing' for an input that spends the amount.
 record :: ByteString -> Word32 -> Word64 -> Maybe Word32 -> ByteString
-record key payer amount spender =
-  key <> runPut (putBE payer >> putBE amount) <> maybe (B.replicate 4 0xff) (runPut . putBE) spender
+record key tx amount output =
+  key <> runPut (putBE (complement tx) >> putBE amount >> putBE (fromMaybe maxBound output))
+
+-- | The address records of an output: of the transaction that pays it, and
+-- of the one that spends it, if any.
+history :: ByteString -> Word32 -> Word64 -> Maybe Word32 -> [ByteString]
+history key payer amount spender =
+  record key payer amount (Just 3) : [record key by amount Nothing | Just by <- [spender]]
 
 -- | Records of a few addresses, in no order.
 genRecords :: Gen [ByteString]
-genRecords = listOf $ do
+genRecords = (shuffle . concat =<<) . listOf $ do
   key <- keyOf <$> choose (0, 5)
   payer <- choose (0, 39)
   amount <- oneof [pure 0, choose (1, 1000), choose (1, 2_100_000_000_000_000)]
-  record key payer amount <$> oneof [pure Nothing, Just <$> choose (0, 39)]
+  history key payer amount <$> oneof [pure Nothing, Just <$> choose (0, 39)]
 
 -- | What the code gives for the records of some buckets.
 rowsOf :: [[ByteString]] -> IO [(ByteString, ByteString)]
@@ -48,10 +58,16 @@ rowsOf = rowsOfSpans 3
 rowsOfSpans :: Int -> [[ByteString]] -> IO [(ByteString, ByteString)]
 rowsOfSpans bits buckets =
   withSystemTempDirectory "haskoin-store-rows" $ \dir -> do
-    let paths = [dir </> "spread-" <> show n | n <- [1 .. length buckets]]
-    sequence_ (zipWith (\path -> B.writeFile path . B.concat) paths buckets)
-    -- the last bucket has no file
-    addressParts bits (paths <> [dir </> "none"]) >>= partRecords (addressKeySize + 4)
+    let paths = [dir </> "bucket-" <> show n | n <- [1 .. length buckets]]
+    sequence_ (zipWith writeBucket paths buckets)
+    rowsOfFiles bits (zip paths (map length buckets))
+
+-- | The records of the run from bucket files that must hold so many records.
+rowsOfFiles :: Int -> [(FilePath, Int)] -> IO [(ByteString, ByteString)]
+rowsOfFiles bits = partRecords (addressKeySize + 4) . addressParts bits 0 (\_ _ -> pure ())
+
+writeBucket :: FilePath -> [ByteString] -> IO ()
+writeBucket path records = B.writeFile path . B.concat =<< packed addressForm (B.concat records)
 
 spec :: Spec
 spec = describe "the records of the addresses" $ do
@@ -61,36 +77,29 @@ spec = describe "the records of the addresses" $ do
     $ \records -> ioProperty $ do
       -- an address is in one bucket, and the buckets are in the order of the keys
       let (some, others) = partition ((< keyOf 3) . B.take addressKeySize) records
-      (=== sort (plainRows 3 records)) <$> rowsOf [some, others]
+      (=== sort (plainRows 3 records)) <$> rowsOf [some, [], others]
   it "have rows no larger than the room for the largest, also of transactions that pay and spend large amounts" $
     -- each transaction pays the address and spends what the one before paid,
-    -- so 65 address records fill the row of 64 numbers with both amounts
+    -- so 65 outputs fill the row of 64 numbers with both amounts
     forM_ [1 .. 70] $ \count -> do
       let large = 2_100_000_000_000_000
-      rows <- rowsOfSpans 6 [[record (keyOf 1) n large (Just (n + 1)) | n <- take count [0 ..]]]
-      maximum (map (B.length . snd) rows) `shouldSatisfy` (<= largestRow 6 count)
+      rows <- rowsOfSpans 6 [concat [history (keyOf 1) n large (Just (n + 1)) | n <- take count [0 ..]]]
+      maximum (map (B.length . snd) rows) `shouldSatisfy` (<= largestRow 6 (2 * count))
   it "join the outputs and the spends of one transaction" $ do
     let key = keyOf 2
-        records = [record key 4 10 (Just 7), record key 7 5 Nothing, record key 7 1 (Just 21)]
+        records = history key 4 10 (Just 7) <> history key 7 5 Nothing <> history key 7 1 (Just 21)
     rows <- rowsOf [records]
     rows `shouldBe` sort (plainRows 3 records)
     -- the numbers 4, 7 and 21, of the spans of 8 numbers 0 and 2; one balance
     length rows `shouldBe` 3
-  it "refuse a cut bucket" $ do
-    let refusal why (FileError _ given) = given == why
-    rowsOf [[B.drop 1 (record (keyOf 2) 4 10 Nothing)]]
-      `shouldThrow` refusal "a bucket file does not hold whole records"
-  it "are planned in buckets of a size, within the files that may be open, and in the memory of a bucket" $ do
-    let size = addressBucketBytes
-    [ addressBucketsFor 100 0,
-      addressBucketsFor 100 size,
-      addressBucketsFor 100 (size + 1),
-      addressBucketsFor 100 (1000 * size),
-      addressBucketsFor 0 size
-      ]
-      `shouldBe` [1, 1, 2, 100, 1]
-    -- the bucket and its sorted copy, and room for what a record gives
-    addressTaskBytes 3 (addressRecordSize * 1000) `shouldSatisfy` (>= (2 * addressRecordSize + 104) * 1000)
+  it "refuse a bucket that is cut, or that has not the records that the scan counted" $
+    withSystemTempDirectory "haskoin-store-rows" $ \dir -> do
+      let path = dir </> "bucket"
+          refusal (FileError _ given) = given == "a bucket file does not hold the records that the scan counted"
+      writeBucket path (history (keyOf 2) 4 10 (Just 5))
+      rowsOfFiles 3 [(path, 3)] `shouldThrow` refusal
+      B.readFile path >>= B.writeFile path . B.dropEnd 1
+      rowsOfFiles 3 [(path, 2)] `shouldThrow` refusal
 
 -- | The records of the run of some address records, with a list of them all
 -- and a map for each address.
@@ -100,29 +109,27 @@ plainRows bits = concatMap one . groupBy ((==) `on` B.take addressKeySize) . sor
     one [] = []
     one rs@(r : _) =
       let key = either error id (addressKeyFrom (B.take addressKeySize r))
-          fundings = map funding rs
-          ofFunding (paid, spent) = paid : maybe [] pure spent
-          entries = M.fromListWith plusEntry [(e.number, e) | e <- concatMap ofFunding fundings]
-          unspent = [paid | (paid, Nothing) <- fundings]
+          events = map event rs
+          entries = M.fromListWith plusEntry [(e.number, e) | (e, _) <- events]
+          outputs = [e.paid | (e, True) <- events]
+          inputs = [e.spent | (e, False) <- events]
           balance =
             BalVal
-              { confirmed = sum (map (.paid) unspent),
+              { confirmed = sum outputs - sum inputs,
                 unconfirmed = 0,
-                utxo = fromIntegral (length unspent),
+                utxo = fromIntegral (length outputs - length inputs),
                 txs = fromIntegral (M.size entries),
-                received = sum [paid.paid | (paid, _) <- fundings]
+                received = sum outputs
               }
           spans = groupBy ((==) `on` (spanOf bits . (.number))) (reverse (M.elems entries))
        in (balanceKey key, encodeBalance balance)
             : [(rowKey key (spanOf bits e.number), encodeEntries bits es) | es@(e : _) <- spans]
-    -- an output paid to the address, and the spend of it, if any
-    funding r =
-      ( Entry (fromIntegral (be32 r 12)) amount 0,
-        if B.all (== 0xff) (B.drop 24 r)
-          then Nothing
-          else Just (Entry (fromIntegral (be32 r 24)) 0 amount)
-      )
+    -- what a transaction paid to the address, or spent, and whether it paid
+    event r
+      | be32 r 24 == maxBound = (Entry number 0 amount, False)
+      | otherwise = (Entry number amount 0, True)
       where
+        number = fromIntegral (complement (be32 r 12))
         amount = be64 r 16
 
 -- | Numbers of bytes at a place.
