@@ -724,10 +724,11 @@ numbersTogether fan c known asked = do
 
 -- | The numbers of the history of an address as 'historySkipC' gives
 -- them, at most so many (none for no limit), in pages of so many, the
--- first one shorter ('firstOf'), each made into a page of any type by an action: the first page now, each later one when
--- its action runs, in order ('orderedPages'), from where the one before it
--- stopped. One strict loop over the rows for each page, with the numbers
--- of a row in one array ('rowNumbers').
+-- first one shorter ('firstOf'), each made into a page of any type by an
+-- action: the first page now, each later one when its action runs, in order
+-- ('orderedPages'), from where the one before it stopped. One strict loop
+-- over the rows for each page, with the numbers of a row in one array
+-- ('rowNumbers').
 historyPages ::
   forall n p.
   (KnownNetwork n) =>
