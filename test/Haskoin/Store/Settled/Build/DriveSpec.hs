@@ -3,7 +3,7 @@
 module Haskoin.Store.Settled.Build.DriveSpec (spec) where
 
 import Control.Exception (bracket, try)
-import Control.Monad (forM_)
+import Control.Monad (forM, forM_)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
@@ -39,6 +39,22 @@ spec = do
         bracket (openFd (out </> "flat") WriteOnly defaultFileFlags) closeFd $ \descriptor ->
           unsafeUseAsCStringLen "abc" (\(bytes, size) -> writeAt (out </> "flat") descriptor 4 (castPtr bytes) size)
         BS.readFile (out </> "flat") `shouldReturn` "0123abc789"
+
+  describe "writeNext" $ do
+    it "writes parts one after the other, also past the count that the drive is told of at once, and says where each starts" $
+      withFolderOf [] $ \out -> do
+        let parts = [BS.replicate size byte | (size, byte) <- [(700000, 1), (700001, 2), (3, 3), (3000000, 4), (1, 5)]]
+        places <- withAppender (out </> "new") $ \file ->
+          forM parts $ \part -> unsafeUseAsCStringLen part (uncurry (writeNext file . castPtr))
+        places `shouldBe` [0, 700000, 1400001, 1400004, 4400004]
+        written <- BS.readFile (out </> "new")
+        (written == BS.concat parts) `shouldBe` True
+    it "does not write over a file that is there" $
+      withFolderOf [] $ \out -> do
+        BS.writeFile (out </> "new") "there"
+        failed <- try (withAppender (out </> "new") (const (pure ()))) :: IO (Either IOError ())
+        failed `shouldSatisfy` isLeft
+        BS.readFile (out </> "new") `shouldReturn` "there"
 
   describe "readAt" $ do
     it "reads the bytes at a place of a file" $

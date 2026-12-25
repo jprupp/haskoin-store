@@ -30,6 +30,11 @@ module Haskoin.Store.Settled.Build.Drive
     writeAt,
     withFd,
 
+    -- * Files written from start to end
+    Appender,
+    withAppender,
+    writeNext,
+
     -- * Memory
     withMemory,
     withReadMemory,
@@ -44,11 +49,12 @@ where
 
 import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (void, when)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import GHC.Clock (getMonotonicTime)
-import Sediment.Drive (mallocForReads, readFileStart)
+import Sediment.Drive (mallocForReads, readFileStart, startToDrive)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (..), fileAdvise, fileAllocate)
@@ -143,6 +149,59 @@ writeAt path descriptor at bytes size = do
 -- one thread that reads or writes at places of it.
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
+
+-- | A new file that one thread writes from its start to its end.
+--
+-- The system is told to start to write each part of the file to the drive as
+-- soon as there is 'startedAtOnce' of it. Left alone, it keeps what is
+-- written in memory until a share of the memory is full of it, and then stops
+-- every thread that writes until the drive has caught up: the scan, which
+-- writes faster than that, stood still for half of its time.
+data Appender = Appender
+  { path :: !FilePath,
+    descriptor :: !Fd,
+    -- | the bytes written so far
+    end :: !(IORef Int),
+    -- | those of them that the drive was told of
+    started :: !(IORef Int)
+  }
+
+-- | Runs an action with a new file. A file that exists stops it.
+withAppender :: FilePath -> (Appender -> IO a) -> IO a
+withAppender path action =
+  bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
+    end <- newIORef 0
+    started <- newIORef 0
+    let file = Appender {path, descriptor, end, started}
+    result <- action file
+    readIORef end >>= startUntil file
+    pure result
+
+-- | Writes this count of bytes at the end of the file, and gives the place
+-- of the first.
+writeNext :: Appender -> Ptr Word8 -> Int -> IO Int
+writeNext file bytes size = do
+  at <- readIORef file.end
+  writeAt file.path file.descriptor at bytes size
+  writeIORef file.end (at + size)
+  started <- readIORef file.started
+  -- Whole pages only: the next bytes go to the page that is not full
+  when (at + size - started >= startedAtOnce) (startUntil file ((at + size) `div` pageBytes * pageBytes))
+  pure at
+  where
+    pageBytes = 4096
+
+-- | Has the system start to write the file to the drive up to a place.
+startUntil :: Appender -> Int -> IO ()
+startUntil file place = do
+  started <- readIORef file.started
+  startToDrive file.descriptor started (place - started)
+  writeIORef file.started place
+
+-- | The bytes that an t'Appender' has the system write to the drive at
+-- once: 1 MiB.
+startedAtOnce :: Int
+startedAtOnce = 1024 * 1024
 
 -- | Runs an action with memory of the C heap that 'readStart' reads this
 -- count of bytes into, and frees it.

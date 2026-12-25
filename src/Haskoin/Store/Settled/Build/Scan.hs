@@ -92,7 +92,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Bytewise (decode)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
@@ -127,12 +127,15 @@ import Haskoin.Store.NodeFiles.ChainMap
   )
 import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
 import Haskoin.Store.Settled.Build.Drive
-  ( createFlat,
+  ( Appender,
+    createFlat,
     readStart,
     timed,
+    withAppender,
     withMemory,
     withReadMemory,
     writeAt,
+    writeNext,
   )
 import Haskoin.Store.Settled.Build.Numbers (pokeBE32)
 import Haskoin.Store.Settled.Build.Packed (Form (..), fundingForm, packBlocks, packBufferBytes, spendForm)
@@ -521,18 +524,16 @@ scanner run files next told rank =
       withReadMemory (largest recordsEnd) $ \blockMemory ->
         withReadMemory (largest (undoWanted run)) $ \undoMemory ->
           withScanArrays (recordCapacity files) $ \arrays ->
-            withNew (spendsFile run.folders rank) $ \spendsOut ->
+            withAppender (spendsFile run.folders rank) $ \spendsOut ->
               withFlat (txRecordsFile run.folders) $ \txRecords ->
                 withFlat (idRecordsFile run.folders) $ \idRecords -> do
                   cost <- newIORef mempty
-                  spendsEnd <- newIORef 0
                   let task =
                         Task
                           { spendBuffers,
                             packed,
                             rank,
                             spendsOut,
-                            spendsEnd,
                             txRecords,
                             idRecords,
                             cost,
@@ -556,18 +557,13 @@ scanner run files next told rank =
     largest size = maximum (0 : map size files)
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
-    withNew path =
-      bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd . (. (path,))
-
 -- | Packs the spend records of a range of heights and writes them at the
 -- end of the file of the scan: this count of bytes of whole records. A
 -- piece of the file is one block of packed records.
 appendSpends :: Run n -> Task -> Int -> Ptr Word8 -> Int -> IO ()
 appendSpends run task range records size = do
   packBlocks spendForm task.packed records count $ \block bytes -> do
-    at <- readIORef task.spendsEnd
-    uncurry writeAt task.spendsOut at block bytes
-    writeIORef task.spendsEnd (at + bytes)
+    at <- writeNext task.spendsOut block bytes
     let !piece = Piece {file = task.rank, offset = at, size = bytes}
     changed (\(written, pieces) -> (written, piece : pieces))
   changed (\(written, pieces) -> let !after = written + count in (after, pieces))
@@ -584,9 +580,7 @@ data Task = Task
     packed :: !(Ptr Word8),
     -- | the rank of the scan, which names its file of spend records
     rank :: !Int,
-    spendsOut :: !(FilePath, Fd),
-    -- | the bytes written to that file so far
-    spendsEnd :: !(IORef Int),
+    spendsOut :: !Appender,
     txRecords :: !(FilePath, Fd),
     idRecords :: !(FilePath, Fd),
     cost :: !(IORef ScanCost),
@@ -608,7 +602,7 @@ scanLoaded run task loaded = do
   let scans = withRecordScans run.addresses task.arrays loaded.blockBytes loaded.undoBytes jobs
       file = loaded.blocks.file
       open path = withBinaryFile (path run.folders file) WriteMode
-  ((), whole) <- timed . open fundingsFile $ \fundings -> open keptFile $ \kept ->
+  ((), whole) <- timed . withAppender (fundingsFile run.folders file) $ \fundings -> open keptFile $ \kept ->
     open scriptsFile $ \scripts -> void . scans $ \batch -> do
       these <-
         atomicModifyIORef' left (\waiting -> let (now, later) = splitAt (length batch.blocks) waiting in (later, now))
@@ -633,7 +627,7 @@ accepted run job = either (\refused -> throwIO . BlockFailed =<< failedBlock ref
 -- | The files of a block file that is scanned
 -- ("Haskoin.Store.Settled.Build.ScanFiles").
 data FileParts = FileParts
-  { fundings :: !Handle,
+  { fundings :: !Appender,
     kept :: !Handle,
     scripts :: !Handle
   }
@@ -656,7 +650,7 @@ storeBatch run task files blockBytes blocks batch = do
       >>= either unrouted pure
   ((), placing) <- timed $ do
     VS.unsafeWith batch.addresses $ \records ->
-      packBlocks fundingForm task.packed (castPtr records) (VS.length batch.addresses) (hPutBuf files.fundings)
+      packBlocks fundingForm task.packed (castPtr records) (VS.length batch.addresses) (\block -> void . writeNext files.fundings block)
     atomicModifyIORef' run.fundingCount (\before -> (before + VS.length batch.addresses, ()))
     VS.unsafeWith batch.kept $ \bytes ->
       hPutBuf files.kept bytes (sizeOf (undefined :: KeptOutput) * VS.length batch.kept)
