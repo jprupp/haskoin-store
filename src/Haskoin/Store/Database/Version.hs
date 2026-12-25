@@ -17,9 +17,9 @@
 -- locked, and nothing is written ('storedVersion', 'settledData').
 --
 -- The first line of the manifest names the version of its format, which is
--- sediment's, not the store's. A manifest of an older format than this
--- release reads ('formatVersion') is that of an older database: an earlier
--- release wrote it. The store does not read the tag of such a manifest. One
+-- sediment's, not the store's. A manifest of an older format than sediment
+-- reads (the one before 'formatVersion' it still does) is that of an older
+-- database: an earlier release wrote it. The store does not read the tag of such a manifest. One
 -- of a newer format was written by a later release, and is refused
 -- ('folderRefusal').
 --
