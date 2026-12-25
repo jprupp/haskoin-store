@@ -88,8 +88,9 @@ import Control.Exception (Exception, bracket, finally, throwIO, try)
 import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal (unsafeCreate)
 import Data.ByteString.Unsafe (unsafePackCStringLen)
-import Data.Bytewise (decode, encode, putBE, runPut)
+import Data.Bytewise (decode, runPut)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -104,6 +105,8 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
+import Foreign.Marshal.Array (advancePtr)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
@@ -111,6 +114,7 @@ import Haskoin.Network.Data (Network)
 import Haskoin.Network.Kind (KnownChain, Net)
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, notHeld, readBlockBytes)
 import Haskoin.Store.Bootstrap.Blocks (BlockFacts (..), putFacts)
+import Haskoin.Store.Database.Records (txPlaceSize)
 import Haskoin.Store.NodeFiles (Place (..), decodeUndo)
 import Haskoin.Store.NodeFiles.ChainMap
   ( ChainBlock (..),
@@ -133,6 +137,7 @@ import Haskoin.Store.Settled.Build.Drive
     withMemory,
     writeAt,
   )
+import Haskoin.Store.Settled.Build.Numbers (pokeBE32)
 import Haskoin.Store.Settled.Build.Packed (Form (..), fundingForm, packBlocks, packBufferBytes, spendForm)
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan
@@ -696,12 +701,24 @@ factsOf net hash job result records =
       weight = if net.segWit then fromIntegral (3 * result.baseSize + job.block.size) else 0,
       outputs = result.amount - result.coinbaseAmount,
       fee = result.fees,
-      txids = BS.concat [encode row.txid | row <- VS.toList records.txs],
-      places =
-        runPut $
-          forM_ (zip (VS.toList records.txPlaces) (VS.toList records.undoOffsets)) $ \(place, UndoOffset undo) ->
-            putBE place.offset >> putBE undo >> putBE place.firstOutput
+      txids = perTransaction 32 $ \to i ->
+        -- a record starts with the id, in the byte order of the hash
+        VS.unsafeWith records.txs $ \rows -> copyBytes to (castPtr (rows `advancePtr` i)) 32,
+      places = perTransaction txPlaceSize $ \to i -> do
+        let place = VS.unsafeIndex records.txPlaces i
+            UndoOffset undo = VS.unsafeIndex records.undoOffsets i
+        pokeBE32 to 0 place.offset
+        pokeBE32 to 4 undo
+        pokeBE32 to 8 place.firstOutput
     }
+  where
+    count = VS.length records.txs
+    -- So many bytes for each transaction, which the action writes from the
+    -- index of the transaction. A busy block has thousands, so no value is
+    -- made for any of them
+    perTransaction size write = unsafeCreate (size * count) (\to -> go to 0)
+      where
+        go to i = when (i < count) $ write to i >> go (to `plusPtr` size) (i + 1)
 
 -- | The transactions of the blocks of a batch as runs that are written
 -- at once: the number of the first transaction of a run, its index in
