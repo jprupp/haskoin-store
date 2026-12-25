@@ -63,7 +63,7 @@
 -- A block of a 'Haskoin.Store.NodeFiles.ChainMap.Doubt' is scanned alone
 -- first, with each record of the doubt, and gets the one that fits it
 -- ("Haskoin.Store.Settled.Build.Doubt"). The step leaves the record of each
--- such block in a file of its own, for the table of blocks of the join:
+-- such block in a file of its own, for the chain that the join gives:
 -- a t'Haskoin.Store.Settled.Build.ScanFiles.SettledUndo'.
 --
 -- An 'IOError', such as a drive that is full, is thrown as it is.

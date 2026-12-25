@@ -416,22 +416,28 @@ data ByteOrder
 -- | The number in this count of bytes at a place of a record. It is read
 -- byte by byte, so the byte order of the processor does not matter.
 peekNumber :: (Bits n, Num n) => ByteOrder -> Ptr a -> Int -> Int -> IO n
-peekNumber order p at width =
-  foldl' (\number byte -> number `shiftL` 8 .|. fromIntegral (byte :: Word8)) 0
-    <$> mapM (peekByteOff p) (mostFirst order at width)
+peekNumber order p at width = go 0 0
+  where
+    go rank !number
+      | rank == width = pure number
+      | otherwise = do
+          byte <- peekByteOff p (placeOf order at width rank) :: IO Word8
+          go (rank + 1) (number `shiftL` 8 .|. fromIntegral byte)
+{-# INLINE peekNumber #-}
 
 -- | Writes a number in this count of bytes at a place of a record.
 pokeNumber :: (Bits n, Integral n) => ByteOrder -> Ptr a -> Int -> Int -> n -> IO ()
 pokeNumber order p at width number =
-  forM_ (zip (mostFirst order at width) [width - 1, width - 2 ..]) $ \(place, rank) ->
-    pokeByteOff p place (fromIntegral (number `shiftR` (8 * rank)) :: Word8)
+  forM_ [0 .. width - 1] $ \rank ->
+    pokeByteOff p (placeOf order at width rank) (fromIntegral (number `shiftR` (8 * (width - 1 - rank))) :: Word8)
 
--- | The places of the bytes of a number, from its most significant byte
--- to its least.
-mostFirst :: ByteOrder -> Int -> Int -> [Int]
-mostFirst order at width = case order of
-  MostFirst -> [at .. at + width - 1]
-  LeastFirst -> [at + width - 1, at + width - 2 .. at]
+-- | The place of the byte of a number of this rank, where 0 is its most
+-- significant byte.
+placeOf :: ByteOrder -> Int -> Int -> Int -> Int
+placeOf order at width rank = case order of
+  MostFirst -> at + rank
+  LeastFirst -> at + width - 1 - rank
+{-# INLINE placeOf #-}
 
 -- | This count of bytes at a place of a record.
 peekBytes :: Ptr a -> Int -> Int -> IO ShortByteString
@@ -494,8 +500,14 @@ instance Storable BlockResult where
     amount <- peekNumber LeastFirst p 0 8
     coinbaseAmount <- peekNumber LeastFirst p 8 8
     fees <- peekNumber LeastFirst p 16 8
-    [baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, addressCount, keptCount] <-
-      mapM (\at -> fromIntegral <$> (peekNumber LeastFirst p at 4 :: IO Word32)) [24, 28 .. 52]
+    baseSize <- peekNumber LeastFirst p 24 4
+    txCount <- peekNumber LeastFirst p 28 4
+    witnessTxCount <- peekNumber LeastFirst p 32 4
+    inputCount <- peekNumber LeastFirst p 36 4
+    outputCount <- peekNumber LeastFirst p 40 4
+    spendCount <- peekNumber LeastFirst p 44 4
+    addressCount <- peekNumber LeastFirst p 48 4
+    keptCount <- peekNumber LeastFirst p 52 4
     pure
       BlockResult
         { amount,

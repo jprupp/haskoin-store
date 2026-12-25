@@ -10,8 +10,8 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $ do
-    it "puts blocks.dat and spenders.dat in the index folder" $
-      map ($ folders) [blocksFile, spendersFile] `shouldBe` ["/index/blocks.dat", "/index/spenders.dat"]
+    it "puts spenders.dat in the index folder" $
+      spendersFile folders `shouldBe` "/index/spenders.dat"
     it "puts the bits in the folder spenders of the build folder" $
       map ($ folders) [spendersFolder, unspentFile]
         `shouldBe` ["/build/spenders", "/build/spenders/unspent"]

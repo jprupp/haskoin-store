@@ -141,8 +141,8 @@ totalsFile folders = scanFolder folders </> "totals.dat"
 --
 -- The map cannot tell which of the records of a doubt is the one of a
 -- block, and only a scan of the block can
--- ("Haskoin.Store.Settled.Build.Doubt"). The table of blocks of the index
--- names the undo record of each block, and step 3 writes it from the
+-- ("Haskoin.Store.Settled.Build.Doubt"). The table of blocks names the
+-- undo record of each block, and step 3 takes the blocks from the
 -- map, so step 2 leaves it what it found.
 data SettledUndo = SettledUndo
   { -- | the height of the block

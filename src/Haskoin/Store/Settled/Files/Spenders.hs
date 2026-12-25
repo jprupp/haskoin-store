@@ -20,7 +20,7 @@
 --
 -- A flat array: the record of output number N is the 8 bytes at offset 8
 -- × N. The output number is the number of the first output of its block,
--- from the table of blocks, plus the position of the output in the block.
+-- from the counts of the scan, plus the position of the output in the block.
 -- So the spenders of all the outputs of a block, or of a range of blocks,
 -- are one range of the file and one read.
 --

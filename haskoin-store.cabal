@@ -177,7 +177,7 @@ library
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
-      Haskoin.Store.Settled.Build.BlocksFile
+      Haskoin.Store.Settled.Build.CountedChain
       Haskoin.Store.Settled.Build.Doubt
       Haskoin.Store.Settled.Build.Drive
       Haskoin.Store.Settled.Build.Machine
@@ -193,7 +193,6 @@ library
       Haskoin.Store.Settled.Build.Tasks
       Haskoin.Store.Settled.Build.Twins
       Haskoin.Store.Settled.Build.UnspentBits
-      Haskoin.Store.Settled.Files.Blocks
       Haskoin.Store.Settled.Files.Spenders
       Haskoin.Store.Settled.Kernel.Route
       Haskoin.Store.Settled.Kernel.Scan
@@ -496,7 +495,7 @@ test-suite spec
       Haskoin.Store.ResolveSpec
       Haskoin.Store.Services
       Haskoin.Store.ServicesSpec
-      Haskoin.Store.Settled.Build.BlocksFileSpec
+      Haskoin.Store.Settled.Build.CountedChainSpec
       Haskoin.Store.Settled.Build.DoubtSpec
       Haskoin.Store.Settled.Build.DriveSpec
       Haskoin.Store.Settled.Build.MachineSpec
@@ -513,7 +512,6 @@ test-suite spec
       Haskoin.Store.Settled.Build.TasksSpec
       Haskoin.Store.Settled.Build.TwinsSpec
       Haskoin.Store.Settled.Build.UnspentBitsSpec
-      Haskoin.Store.Settled.Files.BlocksSpec
       Haskoin.Store.Settled.Files.SpendersSpec
       Haskoin.Store.Settled.Hex
       Haskoin.Store.Settled.Kernel.RouteSpec

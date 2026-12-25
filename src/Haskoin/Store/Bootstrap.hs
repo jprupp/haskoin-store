@@ -78,15 +78,13 @@
 --   ("Haskoin.Store.Settled.Build.ScanPlan"): up to @M@.
 -- * The join: @B@, 16 bytes for each block, and the ranges sorted at once
 --   ("Haskoin.Store.Settled.Build.SpendersPlan"): up to @M@.
--- * The blocks and the transactions: a task holds a file of facts, about
---   10 MB on Bitcoin, and as much again; @P@ tasks at most, up to @M@.
--- * The index of the ids: 4 × 64 MiB (@I@). One thread builds it, beside the
---   spread, the addresses and the coins, which share @M - I@.
+-- * The index of the ids, up to @M@, and the table of the blocks beside it,
+--   which is written from the counts in memory, a record at a time.
 -- * The spread of the addresses: each task holds a block file's fundings,
 --   packed and unpacked, with 64 bytes more for each output of the file, its kept outputs, and
 --   8 MiB of coins that wait to be written. The tasks are @P@ at most, and
 --   one waits for its room.
--- * The addresses: the buckets at work share @M - I@, and are @P@ at most. One
+-- * The addresses: the buckets at work share @M@, and are @P@ at most. One
 --   takes 160 bytes for each record of 28, and 6 MiB: 189 MiB for a
 --   bucket of 32 MiB. A larger bucket, of an address with millions of
 --   outputs, waits for its room; one that needs more than that runs alone,
@@ -99,7 +97,7 @@
 -- docs\/bootstrap.md is a higher one) and 2.5 billion history rows, on 24 processors:
 --
 -- +-----------------+-------------+-----------+--------+
--- | allowed, @I@ in | scan, join  | addresses | coins  |
+-- | allowed         | scan, join  | addresses | coins  |
 -- +=================+=============+===========+========+
 -- | 4 GB            | 4.0 GB      | 4.0 GB    | 2.3 GB |
 -- +-----------------+-------------+-----------+--------+
@@ -139,6 +137,7 @@ module Haskoin.Store.Bootstrap
   )
 where
 
+import Control.Concurrent.Async (concurrently_)
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
 import Control.Monad (forM, when)
@@ -213,10 +212,10 @@ import Haskoin.Store.NodeFiles.ChainMap
   ( ChainBlock (..),
     LinkedBlock (..),
     Pairing (..),
-    chainBlocks,
     chainTo,
     describeMapError,
   )
+import Haskoin.Store.Settled.Build.CountedChain (CountedChain (..))
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), describeCost, describePlan, planOf, scanToFiles)
@@ -230,20 +229,17 @@ import Haskoin.Store.Settled.Build.ScanFiles
     keptFile,
     scriptsFile,
     spendsFolder,
-    storedRecords,
-    totalsFile,
     txRecordsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
-import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
+import Haskoin.Store.Settled.Build.Spenders (Spent (..), describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles
-  ( blocksFile,
-    spendersFile,
+  ( spendersFile,
     unspentFile,
   )
 import Haskoin.Store.Settled.Build.Tasks (inThreads, newRoom, withRoom)
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
+import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult)
 import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, addRunParts, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
 import Sediment.Seeded (Seed, keyed128)
@@ -317,7 +313,6 @@ data Front (n :: Net) = Front
     memory :: !Int,
     marker :: !Marker,
     top :: !BlockHeight,
-    blocks :: !Blocks,
     -- | the number of the first output and the first transaction of each
     -- height, then the counts of the chain
     firstOutputs :: !(VS.Vector Word64),
@@ -325,6 +320,8 @@ data Front (n :: Net) = Front
     -- | the chain, with the undo record that the scan settled for a block
     -- of a doubt
     chain :: !(V.Vector ChainBlock),
+    -- | what the scan counted in each block
+    totals :: !(VS.Vector BlockResult),
     endHash :: !BlockHash
   }
 
@@ -350,24 +347,19 @@ scanFront b node = do
   let marker = scanned.marker
       top = marker.tipHeight
   b.tell "joining every spend with its output"
-  _ <- spendersToFiles settings node marker chainMap >>= either (failed . describeSpendersFailure) pure
-  -- Files that no step reads again are deleted, so that the system has their
-  -- pages and the drive their room for the files that follow
-  removeDirectoryRecursive (spendsFolder settings.folders)
-  blocks <- either failed pure . blocksTable (fromIntegral top + 1) =<< B.readFile (blocksFile (foldersOf b))
-  entries <- forM [0 .. top] $ \h -> maybe (failed ("no entry for block " <> show h)) pure (blockAt blocks h)
-  let chain = V.fromList [ChainBlock {block = c.block, undo = e.undo} | (c, e) <- zip (chainBlocks chainMap) entries]
+  spent <- spendersToFiles settings node marker chainMap >>= either (failed . describeSpendersFailure) pure
+  let counted = spent.chain
   pure
     Front
       { cores,
         memory = machine.memory,
         marker,
         top,
-        blocks,
-        firstOutputs = VS.fromList (map (.firstOutput) entries <> [fromIntegral marker.outputs]),
-        firstTxs = VS.fromList (map (fromIntegral . (.firstTx)) entries <> [fromIntegral marker.transactions]),
-        chain,
-        endHash = (V.last chain :: ChainBlock).block.hash
+        firstOutputs = VS.map fromIntegral (VS.convert counted.firstOutputs),
+        firstTxs = VS.map fromIntegral (VS.convert counted.firstTxs),
+        chain = counted.blocks,
+        totals = counted.totals,
+        endHash = (V.last counted.blocks).block.hash
       }
   where
     -- The import writes an output of the genesis block that has an
@@ -555,7 +547,7 @@ buildFolder f b = bracket open closeBlockReader (folderWith f b)
 -- | The work of 'buildFolder', once the node's folder is open.
 folderWith :: forall n. (KnownNetwork n) => Folder -> Build n -> BlockReader n -> IO Bootstrapped
 folderWith f b node = do
-  Front {cores, memory, marker, top, blocks, firstOutputs, firstTxs, chain, endHash} <- scanFront b node
+  Front {cores, memory, marker, top, firstOutputs, firstTxs, chain, totals, endHash} <- scanFront b node
   let txCount = fromIntegral marker.transactions :: Word64
       outputCount = fromIntegral marker.outputs :: Word64
       cashTokens = b.net.chain == BitcoinCash
@@ -569,13 +561,15 @@ folderWith f b node = do
     -- of the transactions, on the same drive
     renameFile (spendersFile folders) (pathOf builder spendersName)
     renameFile (txRecordsFile folders) (pathOf builder txsName)
-    b.tell "writing the blocks"
-    totals <-
-      maybe (failed "the file of the totals does not hold whole records") pure . storedRecords
-        =<< B.readFile (totalsFile folders)
-    blockRows b.net (pathOf builder blocksName) chain firstOutputs firstTxs totals
-    b.tell "writing the index of the transaction ids"
-    addIndexWith indexPart builder txidsName cores memory [idRecordsFile folders]
+    b.tell "writing the blocks and the index of the transaction ids"
+    concurrently_
+      ( do
+          blockRows b.net (pathOf builder blocksName) chain firstOutputs firstTxs totals
+          -- Files that no step reads again are deleted, so that the system has
+          -- their pages and the drive their room for the files that follow
+          removeDirectoryRecursive (spendsFolder folders)
+      )
+      (addIndexWith indexPart builder txidsName cores memory [idRecordsFile folders])
     removeFile (idRecordsFile folders)
     b.tell "writing the history and the balance of each address"
     machine <- readMachine cores (Just memory)
@@ -612,7 +606,7 @@ folderWith f b node = do
       b.tell "writing the tokens"
       bits <- B.readFile (unspentFile folders)
       -- A task holds a block with its undo record as values: 256 MiB each
-      tokens <- chainTokens (max 1 (min cores (memory `div` (256 * mebibyte)))) node blocks top bits
+      tokens <- chainTokens (max 1 (min cores (memory `div` (256 * mebibyte)))) node chain firstOutputs bits
       records <- either failed pure (tokenRecords keyed firstTxs tokens)
       (put, end) <- addRun builder tokensName
       mapM_ (uncurry put) records <* end

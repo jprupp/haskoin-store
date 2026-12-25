@@ -10,15 +10,13 @@
 --
 -- == The files
 --
--- Step 3 writes two files of the index, at their final place, and one
+-- Step 3 writes one file of the index, at its final place, and one
 -- temporary file, in a folder of its own of the build folder:
 --
--- > INDEX/blocks.dat         the table of blocks
 -- > INDEX/spenders.dat       the spender of each output, with its input
 -- > BUILD/spenders/unspent   one bit for each output: whether it is unspent
 --
--- The first two are the settled files of "Haskoin.Store.Settled.Files.Blocks"
--- and "Haskoin.Store.Settled.Files.Spenders".
+-- The first is the file of "Haskoin.Store.Settled.Files.Spenders".
 --
 -- == The bits of the unspent outputs
 --
@@ -44,7 +42,6 @@
 -- files.
 module Haskoin.Store.Settled.Build.SpendersFiles
   ( -- * Where the files are
-    blocksFile,
     spendersFile,
     spendersFolder,
     unspentFile,
@@ -65,10 +62,6 @@ import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
-
--- | The table of blocks of the index.
-blocksFile :: ScanFolders -> FilePath
-blocksFile folders = folders.index </> "blocks.dat"
 
 -- | The file of spenders of the index.
 spendersFile :: ScanFolders -> FilePath

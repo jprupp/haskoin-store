@@ -91,7 +91,7 @@ data RangeWork = RangeWork
 -- of step 2 has them, and from the number of the first transaction and
 -- of the first output of each block, with the count of the whole chain
 -- after the last one
--- ('Haskoin.Store.Settled.Build.BlocksFile.runningCounts').
+-- ('Haskoin.Store.Settled.Build.CountedChain.runningCounts').
 --
 -- A range that starts after the last block has no block: step 2 takes
 -- any plan, also one with more ranges than the chain needs, and leaves

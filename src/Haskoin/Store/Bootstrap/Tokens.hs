@@ -70,6 +70,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word64)
 import Haskoin
@@ -106,10 +107,10 @@ import Haskoin.Store.Database.Records
   )
 import Haskoin.Store.Database.Types (OutVal (..), TokBalVal (..), addTokBalVal, defaultTokBalVal)
 import Haskoin.Store.NodeFiles (decodeUndo)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Prepared (prevOuts)
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 
 -- | What the tokens of some transactions leave in the run @tokens@.
 data Tokens (n :: Net) = Tokens
@@ -201,36 +202,37 @@ blockTokens net height txs unspent start = go start 0 (zip [0 ..] txs)
           acc' = txTokens net (\i -> unspent (first + i)) ref tx (map (.output) spends) acc
        in acc' `seq` go acc' (first + fromIntegral (length tx.outputs)) rest
 
--- | The tokens of the chain up to the end height of the table of blocks,
--- read from the block and undo files, so many blocks at once: see the
--- head of the module. Takes the bits of the unspent outputs that the join
--- left. Nothing is read on a network without tokens. Throws an
+-- | The tokens of a chain, read from the block and undo files, so many
+-- blocks at once: see the head of the module. Takes the blocks of the
+-- chain and the number of the first output of each, by height, and the bits
+-- of the unspent outputs that the join left. Nothing is read on a network without tokens. Throws an
 -- 'IOError' for a block or an undo record that cannot be read, or an undo
 -- record that is missing or short ('blockSpends').
-chainTokens :: (KnownNetwork n) => Int -> BlockReader n -> Blocks -> BlockHeight -> ByteString -> IO (Tokens n)
-chainTokens atOnce folder blocks end bits
+chainTokens ::
+  (KnownNetwork n) => Int -> BlockReader n -> V.Vector ChainBlock -> VS.Vector Word64 -> ByteString -> IO (Tokens n)
+chainTokens atOnce folder chain firstOutputs bits
   | folder.network.chain /= BitcoinCash || first == 0 || first > end = pure noTokens
   | otherwise = do
       parts <- pooled atOnce (chunks [first .. end]) (foldMapM one)
       pure $! foldl' joinTokens noTokens parts
   where
     first = firstTokenHeight folder.network
+    end = fromIntegral (V.length chain) - 1
     chunks [] = []
     chunks hs = let (a, b) = splitAt 256 hs in a : chunks b
     foldMapM f = go noTokens
       where
         go acc [] = pure acc
         go acc (x : xs) = f x acc >>= \acc' -> acc' `seq` go acc' xs
-    one height acc = case blockAt blocks height of
-      Nothing -> failed height "the table of blocks has no record for it"
-      Just entry -> do
-        raw <- readBlockBytes folder entry.block >>= maybe (failed height (notHeld BlockFile entry.block)) pure
-        block <- either (failed height) pure (decode raw)
-        undo <- forM entry.undo $ \place ->
-          readUndoData folder place block.header.prev >>= either (failed height) pure
-        spends <- either (failed height) pure (blockSpends folder.network block undo)
-        let unspent i = isUnspent bits (entry.firstOutput + i)
-        pure $! blockTokens folder.network height (zip block.txs spends) unspent acc
+    one height acc = do
+      let mapped = chain V.! fromIntegral height
+          place = mapped.block.place
+      raw <- readBlockBytes folder place >>= maybe (failed height (notHeld BlockFile place)) pure
+      block <- either (failed height) pure (decode raw)
+      undo <- forM mapped.undo $ \at -> readUndoData folder at block.header.prev >>= either (failed height) pure
+      spends <- either (failed height) pure (blockSpends folder.network block undo)
+      let unspent i = isUnspent bits (firstOutputs VS.! fromIntegral height + i)
+      pure $! blockTokens folder.network height (zip block.txs spends) unspent acc
     failed :: BlockHeight -> String -> IO a
     failed height why = throwIO (userError ("the tokens of block " <> show height <> ": " <> why))
 
