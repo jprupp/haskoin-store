@@ -120,10 +120,11 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Word (Word32, Word64)
+import GHC.Conc (par)
 import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..), headerChainView)
-import Haskoin.Store.Cores (manyReads)
+import Haskoin.Store.Cores (chunksOf, manyReads)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -540,15 +541,22 @@ childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 -- so an empty list: the requests refuse such a key before they read it
 -- ('xPubDerivable'), and the test of the depth keeps the list from trying
 -- two billion indices in vain.
+--
+-- = Several cores
+--
+-- The list is derived 64 indices at a time. Whoever reads into such a part
+-- derives it from its start, and leaves the rest of the part as sparks to
+-- the cores that have nothing to do. A busy store has none, and then the
+-- reader derives them all, as it would without sparks.
 deriveAddresses :: DeriveAddr n -> XPubKey -> Word32 -> [(Word32, Address n)]
 deriveAddresses derive xpub start
   | xpub.depth == maxBound = []
-  | otherwise =
-      [ (i, addr)
-      | i <- [start .. 0x7fffffff],
-        Just child <- [childKey xpub i],
-        Just addr <- [derive child]
-      ]
+  | otherwise = concatMap part (chunksOf 64 [start .. 0x7fffffff])
+  where
+    part is =
+      let found = [(i,) <$> (childKey xpub i >>= derive) | i <- is]
+       in foldr (par . derived) (catMaybes found) (drop 1 (chunksOf 8 found))
+    derived = foldr (\found rest -> maybe () (\(_, a) -> a `seq` ()) found `seq` rest) ()
 
 -- | Whether the store can derive the addresses of an extended public key,
 -- and why not when it cannot. The store derives an address two levels below
@@ -632,18 +640,23 @@ networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 -- exactly @gap@ unused addresses, so cached and uncached answers would
 -- differ whenever a payment fell in an extra range.
 --
--- Reads are still batched: each read asks for as many addresses as are still
--- needed to complete the gap if all of them turn out unused, so no address
--- past the gap is ever read, and a run of unused addresses costs one read.
+-- = How the reads are batched
+--
+-- One read asks for addresses of both chains together: for each, as many as
+-- are still needed to complete the gap if all of them turn out unused, or
+-- half as many as the scan has gone through on that chain, if that is more.
+-- So a large wallet takes a few reads that grow, not one for each gap. What
+-- was read past the gap is dropped, and is not in the answer: it is at most
+-- half as many addresses as the answer has.
 --
 -- = The most addresses
 --
 -- The last argument but two, @most@, is the most addresses that the scan
 -- reads, of both chains together, used and unused (0 for no limit): the
 -- number of balances of the answer. 'Nothing' when the key has more: the
--- scan stops before the read that would pass @most@, so the cost of a key
--- that is too large is that of @most@ addresses, not of all of its own
--- ('xPubTooLarge').
+-- scan stops before the read that the gap needs and that would pass @most@,
+-- so the cost of a key that is too large is that of about @most@ addresses,
+-- not of all of its own ('xPubTooLarge').
 scanXPubBals ::
   (Monad m) =>
   ([Address n] -> m [Balance n]) ->
@@ -655,45 +668,67 @@ scanXPubBals ::
   m (Maybe [XPubBal n])
 scanXPubBals getBals igap gap most ext chg = do
   let (first, rest) = splitAt (fromIntegral igap) ext
-  if over 0 (length first)
+  if over (length first)
     then return Nothing
     else do
-      ext1 <- readChain 0 first
+      ext1 <- balancesOf 0 first
       if all nullxb ext1
         then return (Just ext1)
-        else
-          go (length ext1) (length ext1) 0 (reverse ext1) rest >>= \case
-            Nothing -> return Nothing
-            Just (n, ext2) ->
-              go n 0 1 [] chg >>= \case
-                Nothing -> return Nothing
-                Just (_, chg') -> return (Just (ext2 <> chg'))
+        else go (branch 0 (length ext1) (reverse ext1) rest) (branch 1 0 [] chg)
   where
     g = fromIntegral gap :: Int
-    -- whether reading n more addresses after k passes the most
-    over k n = most > 0 && toInteger (k + n) > toInteger most
+    over n = most > 0 && toInteger n > toInteger most
     nullxb b = nullBalance b.balance
-    readChain m as = do
-      bs <- getBals (map snd as)
-      return $ zipWith (\(n, _) b -> XPubBal {path = [m, n], balance = b}) as bs
-    -- k counts the addresses read so far, of both chains; acc holds the
-    -- balances of this chain read so far, newest first; keep is the number
-    -- of addresses at the start of the chain to return in any case
-    trailing = length . takeWhile nullxb
-    go k keep m acc as
-      | trailing acc >= g = return (Just (k, trim keep acc))
-      | otherwise =
-          case splitAt (g - trailing acc) as of
-            ([], _) -> return (Just (k, trim keep acc))
-            (now, later)
-              | over k (length now) -> return Nothing
-              | otherwise -> do
-                  bs <- readChain m now
-                  go (k + length bs) keep m (reverse bs <> acc) later
-    trim keep acc =
-      let (ns, ys) = span nullxb acc
+    balancesOf m as = zipWith (\(n, _) b -> XPubBal {path = [m, n], balance = b}) as <$> getBals (map snd as)
+    branch m keep acc later = settle Branch {chain = m, keep, acc, count = length acc, held = [], later}
+    -- how many more addresses the gap needs, if all of them are unused
+    needed b = max 0 (g - length (takeWhile nullxb (take g b.acc)))
+    -- go through the balances at hand, as far as the gap needs
+    settle b
+      | n > 0, not (null b.held) = settle b {acc = reverse now <> b.acc, count = b.count + length now, held}
+      | otherwise = b
+      where
+        n = needed b
+        (now, held) = splitAt n b.held
+    go e c
+      -- also when nothing more is needed: a read may have gone past the most
+      | over (e.count + length (need e) + c.count + length (need c)) = return Nothing
+      | null (need e) && null (need c) = return (Just (found e <> found c))
+      | otherwise = do
+          let (nowE, laterE) = splitAt (size e) e.later
+              (nowC, laterC) = splitAt (size c) c.later
+          -- one read for both chains
+          bs <- getBals (map snd (nowE <> nowC))
+          let (bsE, bsC) = splitAt (length nowE) bs
+          go
+            (settle e {held = placed e nowE bsE, later = laterE})
+            (settle c {held = placed c nowC bsC, later = laterC})
+    need b = take (needed b) b.later
+    -- a chain that has its gap reads nothing more
+    size b = case needed b of
+      0 -> 0
+      n -> max n (b.count `div` 2)
+    placed b = zipWith (\(n, _) x -> XPubBal {path = [b.chain, n], balance = x})
+    -- up to the gap after the last used address, and the first of the chain
+    -- that are kept in any case
+    found b =
+      let (ns, ys) = span nullxb b.acc
           gapped = reverse ys <> take g (reverse ns)
-       in if length gapped >= keep then gapped else take keep (reverse acc)
+       in if length gapped >= b.keep then gapped else take b.keep (reverse b.acc)
+
+-- | A chain of a key in the middle of its scan ('scanXPubBals').
+data Branch n = Branch
+  { chain :: !Word32,
+    -- | how many addresses at the start of the chain to return in any case
+    keep :: !Int,
+    -- | the balances that the scan went through, newest first, and how many
+    acc :: ![XPubBal n],
+    count :: !Int,
+    -- | balances read, after those
+    held :: ![XPubBal n],
+    -- | the addresses after those read
+    later :: ![(Word32, Address n)]
+  }
 
 -- | The error of a request about an extended public key whose scan passes
 -- the most addresses of the store (@--xpub-max-addresses@, 'scanXPubBals'):

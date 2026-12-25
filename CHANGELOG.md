@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   transaction's outputs, the transactions of a list, balances, unspent
   outputs and blocks. A hundred transactions of 3,000 outputs each, none of
   them in memory, now begin after about 40 ms, not 580 ms.
+- **The first request for a wallet is answered sooner**, before its balances
+  are kept in Redis. Idle cores derive its addresses ahead, balances of both
+  chains are read together in batches that grow with the wallet, and the newest
+  transactions of its addresses are read up to 32 at once. For 5,000 used
+  addresses that are not in memory, this takes about 0.9 seconds, not 1.3; for
+  those in memory, 0.27, not 0.48. The keys of one request are read together
+  when cores are free.
 - **A start after the node started again checks its blocks on several
   cores.** The store then reads the two thousand newest blocks or so in the
   node's files, before it follows the node. Up to eight cores now read

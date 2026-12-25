@@ -453,8 +453,9 @@ those threads share:
 
 ### Lists read on several cores
 
-A request for a list of transactions by their ids, for their raw bytes, for the balances of a list of addresses, or
-for the unspent outputs or the transactions of several addresses reads its items in the node's files or in the
+A request for a list of transactions by their ids, for their raw bytes, for the balances of a list of addresses, for
+the unspent outputs or the transactions of several addresses, or for several extended keys that the cache does not
+have reads its items in the node's files or in the
 folder, one after another. With one client the other cores would idle meanwhile. With a client for each core, more
 threads would only make the requests wait for each other. So a list is read with helpers only when there are cores
 for them (`shared` in `Haskoin.Store.Cores`):
