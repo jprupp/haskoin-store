@@ -17,7 +17,7 @@ import Data.List (nub, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Address (..), Net (..), Satoshi (..), btc, ripemd160, xPubImport)
@@ -126,40 +126,46 @@ spec = do
     aroundAll withRedis $ do
       it "puts the ranges in place of the root of a block, keeps them through advances, and sweeps the old" $
         \(conn, fresh) -> do
-          keys <- fresh
-          let key = treeKey keys.prefix "k"
-              s0 = state big
-              s1 = touch s0 [3, 70] [1]
-              s2 = touch s1 [10] []
-              a0 = treeOf s0
-              b0 = withRanges s0 a0
-              groupsOfRoot t = [(n, b) | n <- groupNames t.root, Just b <- [HashMap.lookup n t.fields]]
-              step s s' b = do
-                Just (rn, nodes) <- treeNodes conn keys.prefix "k" (block b)
-                fmap ok $
-                  advance
-                    s.igap
-                    s.gap
-                    (\a -> HashMap.lookup a s.numbers /= HashMap.lookup a s'.numbers)
-                    (return . balances s')
-                    (return . heads s')
-                    (treePages conn keys.prefix "k" (block b))
-                    Upkeep {bits = 3, from = nextOf s, entriesFrom = \lo -> return . entriesAt s' lo}
-                    (map snd (chain 0))
-                    (map snd (chain 1))
-                    (ok (oldOf rn nodes))
-          treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
-          treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` True
-          treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` False
-          [Right f] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
-          fmap (.root) f.keyRead `shouldBe` Just b0.root
-          o1 <- step s0 s1 10
-          o1.tree.root `shouldBe` (withRanges s1 (treeOf s1)).root
-          treePut conn keys.prefix "k" 2 60 11 (block 11) o1 `shouldReturn` Stored
-          o2 <- step s1 s2 11
-          o2.tree.root `shouldBe` (withRanges s2 (treeOf s2)).root
-          treePut conn keys.prefix "k" 2 60 12 (block 12) o2 `shouldReturn` Stored
-          unreachable conn key `shouldReturn` []
+          -- a key with one group of ranges, and one with three
+          let long =
+                (state big) {numbers = HashMap.insertWith (<>) (fakeAddr 0 0) [1400, 1399 .. 201] (state big).numbers}
+          length (groupNames (withRanges long (treeOf long)).root) `shouldBe` 3
+          forM_ [state big, long] $ \s0 -> do
+            keys <- fresh
+            let key = treeKey keys.prefix "k"
+                s1 = touch s0 [3, 70] [1]
+                s2 = touch s1 [10] []
+                a0 = treeOf s0
+                b0 = withRanges s0 a0
+                groupsOfRoot t = [(n, b) | n <- groupNames t.root, Just b <- [HashMap.lookup n t.fields]]
+                step s s' b = do
+                  Just (rn, nodes) <- treeNodes conn keys.prefix "k" (block b)
+                  fmap ok $
+                    advance
+                      s.igap
+                      s.gap
+                      (\a -> HashMap.lookup a s.numbers /= HashMap.lookup a s'.numbers)
+                      (return . balances s')
+                      (return . heads s')
+                      (treePages conn keys.prefix "k" (block b))
+                      Upkeep {bits = 3, from = nextOf s, entriesFrom = \lo -> return . entriesAt s' lo}
+                      (map snd (chain 0))
+                      (map snd (chain 1))
+                      (ok (oldOf rn nodes))
+            treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
+            treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` True
+            treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` False
+            [Right f] <- readAt conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+            fmap (.root) f.keyRead `shouldBe` Just b0.root
+            o1 <- step s0 s1 10
+            o1.tree.root `shouldBe` (withRanges s1 (treeOf s1)).root
+            treePut conn keys.prefix "k" 2 60 11 (block 11) o1 `shouldReturn` Stored
+            o2 <- step s1 s2 11
+            o2.tree.root `shouldBe` (withRanges s2 (treeOf s2)).root
+            treePut conn keys.prefix "k" 2 60 12 (block 12) o2 `shouldReturn` Stored
+            unreachable conn key `shouldReturn` []
+            fields <- hash conn key
+            [n | Name n <- groupNames o2.tree.root, isNothing (lookup ("n" <> n) fields)] `shouldBe` []
       it "reads as many pages as the addresses asked need, whatever the size of the key" $ \(conn, fresh) -> do
         keys <- fresh
         -- the newest transactions at the last addresses: the pages of p
