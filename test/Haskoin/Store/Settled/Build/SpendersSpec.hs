@@ -340,6 +340,10 @@ ordered ranges = planWith ranges 4096 `scannedBy` 1
 refused :: SpendRecord -> SpendRefusal -> Maybe TxPosition -> Maybe TxPosition -> Either SpendersFailure ()
 refused record why spender first = Left (SpendRefused (RefusedSpend record why spender first))
 
+-- | The height 100, as a record has it.
+blockHundred :: ByteString
+blockHundred = hex "00000064"
+
 -- | The file of the spends of the first range.
 firstSpends :: ScanFolders -> FilePath
 firstSpends folders = spendsFile folders 0
@@ -396,8 +400,7 @@ refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
         (Just (TxPosition 122 1))
         (Just (TxPosition 121 1))
   it "is one of an output of block 100 in the file of the heights below 100" $
-    -- 100 = 64
-    afterChange (ordered [0, 100, 200]) (\folders -> overwritePacked spendForm (firstSpends folders) 0 (hex "00000064"))
+    afterChange (ordered [0, 100, 200]) (\folders -> overwritePacked spendForm (firstSpends folders) 0 blockHundred)
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 100 0 122 0)
         HeightOutside

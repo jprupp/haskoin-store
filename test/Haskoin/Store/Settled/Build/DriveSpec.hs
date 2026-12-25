@@ -3,6 +3,7 @@
 module Haskoin.Store.Settled.Build.DriveSpec (spec) where
 
 import Control.Exception (bracket, try)
+import Control.Monad (forM_)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
@@ -12,6 +13,7 @@ import Foreign.Ptr (castPtr)
 import Haskoin.Store.Settled.Build.Drive
 import Haskoin.Store.Settled.RegtestData (withFolderOf)
 import System.FilePath ((</>))
+import System.IO (IOMode (WriteMode), hFlush, withBinaryFile)
 import System.IO.Error (ioeGetErrorString)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import Test.Hspec
@@ -50,7 +52,29 @@ spec = do
         read'
           `shouldBe` Left
             (out </> "flat" <> ": the file ends at byte 10, before the 4 bytes that were to be read at byte 8")
+
+  describe "readStart" $ do
+    it "reads the first bytes of a file, as many as are asked, and no more than the file has" $
+      withFolderOf [] $ \out -> do
+        -- More than two pages of 4,096 bytes, and no whole number of them
+        let file = BS.pack (take 10000 (cycle [0 .. 250]))
+        BS.writeFile (out </> "file") file
+        forM_ [1, 4095, 4096, 4097, 9999, 10000, 10001, 20000] $ \wanted ->
+          startOf (out </> "file") wanted `shouldReturn` BS.take wanted file
+    it "reads the bytes asked of a file that another program is adding to" $
+      withFolderOf [] $ \out ->
+        withBinaryFile (out </> "file") WriteMode $ \handle -> do
+          BS.hPut handle (BS.replicate 5000 7) >> hFlush handle
+          startOf (out </> "file") 5000 `shouldReturn` BS.replicate 5000 7
+          BS.hPut handle (BS.replicate 5000 8) >> hFlush handle
+          startOf (out </> "file") 6000 `shouldReturn` (BS.replicate 5000 7 <> BS.replicate 1000 8)
+    it "does not open a file that nothing is wanted from" $
+      withFolderOf [] $ \out ->
+        startOf (out </> "none") 0 `shouldReturn` ""
   where
+    startOf path wanted = withArena $ \arena -> do
+      (memory, got) <- readStart arena path wanted
+      BS.packCStringLen (castPtr memory, got)
     -- The bytes of a file at a place, or the message of the failure
     readBytes :: FilePath -> Int -> Int -> IO (Either String [Word8])
     readBytes path at size =

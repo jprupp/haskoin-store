@@ -122,7 +122,7 @@ import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, hold
 import Haskoin.Store.Settled.Build.Drive
   ( Arena,
     createFlat,
-    readStartWith,
+    readStart,
     release,
     timed,
     withArena,
@@ -500,18 +500,12 @@ loadFile run blocks = do
     -- A folder with no key masks nothing
     masked = BS.any (/= 0) (unmask run.node.key 0 (BS.replicate 8 0))
     start kind wanted = do
-      spent <- newIORef 0
-      -- Each piece is unmasked as soon as it is read, while it is in the
-      -- caches of the processor ('readStartWith')
-      let unmaskPiece piece offset size = when masked $ do
-            ((), time) <- timed (unmaskInPlace run.node.key offset piece size)
-            modifyIORef' spent (+ time)
       let path = run.node.path </> fileName kind blocks.file
-      ((memory, got), both) <- timed (readStartWith unmaskPiece run.arena path wanted)
-      unmasking <- readIORef spent
+      ((memory, got), reading) <- timed (readStart run.arena path wanted)
+      ((), unmasking) <- timed (when masked (unmaskInPlace run.node.key 0 memory got))
       -- No copy: the bytes stay in the memory of the arena
       bytes <- unsafePackCStringLen (castPtr memory, got)
-      pure (memory, bytes, mempty {reading = both - unmasking, unmasking})
+      pure (memory, bytes, mempty {reading, unmasking})
 
 -- | One scan: takes loaded files until there is none, scans each, and
 -- then writes out what its buffers still hold. The second action is

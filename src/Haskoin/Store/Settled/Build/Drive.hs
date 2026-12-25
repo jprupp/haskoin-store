@@ -38,7 +38,7 @@ module Haskoin.Store.Settled.Build.Drive
     release,
 
     -- * A file read whole
-    readStartWith,
+    readStart,
 
     -- * Time
     timed,
@@ -53,10 +53,11 @@ import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import GHC.Clock (getMonotonicTime)
+import Sediment.Drive (mallocForReads, readFileStart)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (..), fileAdvise, fileAllocate)
-import System.Posix.Files (fileSize, getFdStatus, setFdSize)
+import System.Posix.Files (setFdSize)
 import System.Posix.IO
   ( OpenFileFlags (..),
     OpenMode (ReadOnly, WriteOnly),
@@ -159,10 +160,11 @@ newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
 withArena :: (Arena -> IO a) -> IO a
 withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
 
--- | This count of bytes of an arena.
+-- | This count of bytes of an arena, at a place that 'readFileStart' reads
+-- into.
 allocate :: Arena -> Int -> IO (Ptr Word8)
 allocate (Arena live) size = mask_ $ do
-  memory <- mallocBytes (max 1 size)
+  memory <- mallocForReads size
   atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
   pure memory
 
@@ -173,66 +175,28 @@ release (Arena live) memory = mask_ $ do
   when held (free memory)
 
 -- | Reads the first bytes of a file, this count at most, into memory of
--- an arena: the memory and the count of the bytes read. A file that
--- nothing is wanted from is not opened: a chain of one block has no undo
--- record, and its folder may have no undo file.
+-- an arena: the memory and the count of the bytes read, which is less only
+-- when the file is shorter. A file that nothing is wanted from is not
+-- opened: a chain of one block has no undo record, and its folder may have
+-- no undo file.
 --
--- The file is read through its descriptor, with calls that leave the
--- other threads of the program free: a read through a
--- 'System.IO.Handle' holds one of the few threads of the runtime for as
--- long as the drive takes, and every other thread with it at the next
--- collection.
---
--- This is how the steps read a block file of a node, 128 MiB, whole and
--- once. So the system is told that the file is read from start to end,
--- which makes it read further ahead, and, once the bytes are in the
--- memory of the arena, that its pages of the file are not needed
--- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). A
--- bootstrap reads the block files of the chain this way, each byte once
--- in a pass: pages that the system would keep, count against the
--- memory limit of the unit, and have to free later for the pages that
--- the same steps write and read again. Both are advice: a file system
--- that takes none answers an error, which is ignored.
---
--- The action runs on each piece of the file as soon as it is read: its
--- memory, its offset in the file and its count of bytes.
--- A piece is what one read gave, @pieceSize@ bytes at most, and the
--- action sees the pieces in the order of the file.
---
--- For the unmasking of the files of a node: done on the whole file
--- after the read, it reads and writes 128 MiB that have left the caches
--- of the processor. On a piece that was just read, it works in the
--- cache.
-readStartWith :: (Ptr Word8 -> Int -> Int -> IO ()) -> Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStartWith action arena path wanted
+-- This is how the scan reads a block file of a node, 128 MiB, whole and
+-- once, with the other threads free to run. The read goes past the cache of
+-- the system where the file system allows it ('readFileStart'): the
+-- block files of a chain are many times the memory, and nothing reads them
+-- again, so in the cache they would only push out the temporary files that
+-- the build does read again. A file system that reads through the cache all
+-- the same is told that the pages are not needed ('AdviceDontNeed' of
+-- @posix_fadvise@). That is advice: an error is ignored.
+readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
+readStart arena path wanted
   | wanted <= 0 = (,0) <$> allocate arena 0
-  | otherwise =
-      bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
-        size <- min wanted . fromIntegral . fileSize <$> getFdStatus descriptor
-        memory <- allocate arena size
-        advise descriptor AdviceSequential
-        -- A read may give fewer bytes than it was asked for before the
-        -- end of the file: only a read that gives none says that the
-        -- file ends
-        let fill got
-              | got >= size = pure got
-              | otherwise =
-                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (min pieceSize (size - got))) >>= \case
-                    0 -> pure got
-                    more -> do
-                      action (memory `plusPtr` got) got (fromIntegral more)
-                      fill (got + fromIntegral more)
-        got <- fill 0
-        advise descriptor AdviceDontNeed
-        pure (memory, got)
-  where
-    advise descriptor advice =
-      void (try (fileAdvise descriptor 0 0 advice) :: IO (Either IOException ()))
-
--- | The bytes of a read of 'readStartWith': 1 MiB, which stays in the
--- caches of the processor until the action has seen it.
-pieceSize :: Int
-pieceSize = 1024 * 1024
+  | otherwise = do
+      memory <- allocate arena wanted
+      got <- readFileStart path memory wanted
+      withFd path ReadOnly $ \descriptor ->
+        void (try (fileAdvise descriptor 0 0 AdviceDontNeed) :: IO (Either IOException ()))
+      pure (memory, got)
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

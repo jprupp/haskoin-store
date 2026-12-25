@@ -221,6 +221,9 @@ import Haskoin.Store.Settled.Build.ScanFiles
     fundingsFile,
     keptFile,
     scriptsFile,
+    spendsFile,
+    txIdsFile,
+    txsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
@@ -341,7 +344,11 @@ scanFront b node = do
   let marker = scanned.marker
       top = marker.tipHeight
   b.tell "joining every spend with its output"
-  _ <- spendersToFiles settings node marker chainMap (\_ -> pure ()) >>= either (failed . describeSpendersFailure) pure
+  -- A file that no step reads again is deleted, so that the system has its
+  -- pages and the drive its room for the files that follow
+  let joined range = removeFile (spendsFile settings.folders range)
+  _ <- spendersToFiles settings node marker chainMap joined >>= either (failed . describeSpendersFailure) pure
+  mapM_ removeFile [txIdsFile settings.folders, txsFile settings.folders]
   blocks <- either failed pure . blocksTable (fromIntegral top + 1) =<< B.readFile (blocksFile (foldersOf b))
   entries <- forM [0 .. top] $ \h -> maybe (failed ("no entry for block " <> show h)) pure (blockAt blocks h)
   let chain = V.fromList [ChainBlock {block = c.block, undo = e.undo} | (c, e) <- zip (chainBlocks chainMap) entries]
@@ -540,6 +547,7 @@ folderWith f b node = do
     renameFile (spendersFile folders) (pathOf builder spendersName)
     b.tell "writing the blocks"
     let txidsPath = tables </> "txids.dat"
+        facts = map (factsFile folders) (fileNumbers chain)
     blockArrays
       cores
       memory
@@ -551,7 +559,8 @@ folderWith f b node = do
         }
       chain
       firstOutputs
-      (map (factsFile folders) (fileNumbers chain))
+      facts
+    mapM_ removeFile facts
     addIndexWith indexPart builder txidsName [txidsPath]
     removeFile txidsPath
     b.tell "writing the history and the balance of each address"

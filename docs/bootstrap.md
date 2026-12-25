@@ -104,7 +104,9 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    checks the merkle root of each block and the checksum of each undo record, and fills arrays of small records: the
    spends, by the height of the output they spend, each with the transaction that spends; the row of each transaction,
    by its id; for each block file, the outputs that pay an address (the fundings) and the facts of each block (its
-   size, weight, fees, the ids and places of its transactions). No later step reads the blocks for the addresses or
+   size, weight, fees, the ids and places of its transactions). The node's files are read past the cache of the
+   system, where the file system allows it, so that they do not push the temporary files out of it.
+   No later step reads the blocks for the addresses or
    the coins, so the scan also keeps what the fundings lack: the outputs that a node holds as coins and that pay no
    address, and the scripts with a token prefix of Bitcoin Cash.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is placed at its output, which gives the
@@ -203,13 +205,14 @@ checks the files as they are now, and says nothing of what the store read before
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
-are largest after the join: some 300 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
+are largest when the join starts: some 300 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
 `Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, 16 for each of 1.3 billion transactions, about 32
 for each of 4.2 billion outputs with an address, 40 for each transaction in the facts of the blocks, 8 for each output
 in the flat file of the join). The spends and the outputs with an address are packed on the drive
 (`Haskoin.Store.Settled.Build.Packed`): a number is written as its step from the one of the record before, in as few
-bytes as it needs, and an address without the zeros after it. Each later step deletes the files it has read, and writes table files about
-as large as their buckets or smaller. The peak is the temporary files at their largest, beside the node's own files.
+bytes as it needs, and an address without the zeros after it. Each step deletes the files that no later step
+reads, and writes table files about as large as their buckets or smaller.
+The peak is the temporary files at their largest, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the

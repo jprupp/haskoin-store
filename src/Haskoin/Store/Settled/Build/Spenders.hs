@@ -343,8 +343,8 @@ describeSpendersFailure = \case
 -- module.
 --
 -- The action is called with the rank of each range of heights when its
--- task is done, by one thread at a time: for a caller that shows
--- progress.
+-- task is done, by one thread at a time: nothing reads the file of the
+-- spends of the range after that, and the caller may delete it.
 spendersToFiles ::
   (KnownChain n) =>
   ScanSettings ->

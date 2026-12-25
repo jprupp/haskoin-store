@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   more, for the tokens): the unspent outputs come from the same step as the
   history. The tables of the addresses and of the unspent outputs are written
   on every core at the same time. The temporary files of the spends and the
-  outputs are packed, to about half their size. The first 389,396 blocks of Bitcoin took 12
+  outputs are packed, to about half their size, and the node's files are read
+  past the cache of the system. The first 389,396 blocks of Bitcoin took 12
   minutes in place of 21, on two processors
   ([docs/bootstrap.md](docs/bootstrap.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
