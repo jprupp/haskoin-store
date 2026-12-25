@@ -54,10 +54,10 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockFiles (openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
+import Haskoin.Store.Database.BlockIndex (readerFolder)
 import Haskoin.Store.Database.Folder (putLayerBack, storeOptions)
 import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockAt, importBlockTimed, initBest)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
-import Haskoin.Store.Database.BlockIndex (readerFolder)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,

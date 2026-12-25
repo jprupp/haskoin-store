@@ -1097,24 +1097,26 @@ outputSource c p =
             [Nothing] -> return (Just (t.number, out))
             _ -> return Nothing
 
--- | Where an output of the main chain was made, and where the
--- transaction that spends it is, if a block spends it: the places of the
--- two transactions. 'Nothing' for an output that the chain does not have.
-outputPlaces :: Chain n -> OutPoint -> IO (Maybe (BlockRef, Maybe BlockRef))
-outputPlaces c p =
-  findTx c p.hash >>= \case
+-- | Where a transaction of the main chain is, and for each of some of its
+-- outputs the place of the transaction that spends it, if a block does.
+-- 'Nothing' for a transaction that the chain does not have, or that has
+-- not all of these outputs.
+outputPlaces :: Chain n -> TxHash -> [Word32] -> IO (Maybe (Placed, [Maybe BlockRef]))
+outputPlaces c th indices =
+  findTx c th >>= \case
     Nothing -> return Nothing
     Just t -> do
       (o, k) <- outputsOf c t
-      if p.index >= k
+      if any (>= k) indices
         then return Nothing
-        else
-          c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
-            [Just bytes] -> do
-              s <- orFail "spenders" (decodeSpender bytes)
-              spender <- refOf c (fromIntegral s.tx)
-              return (Just (t.ref, Just spender))
-            _ -> return (Just (t.ref, Nothing))
+        else Just . (t,) <$> mapM (spenderAt . (o +) . fromIntegral) indices
+  where
+    spenderAt out =
+      c.view.slot spendersName out 1 >>= \case
+        [Just bytes] -> do
+          s <- orFail "spenders" (decodeSpender bytes)
+          Just <$> refOf c (fromIntegral s.tx)
+        _ -> return Nothing
 
 -- | The inputs of blocks that spend the outputs of each transaction, by
 -- output, in the order of the transactions ('spendersAt'). Of transactions

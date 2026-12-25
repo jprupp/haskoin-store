@@ -116,6 +116,7 @@ library
       Haskoin.Store.Database.Logic
       Haskoin.Store.Database.Mended
       Haskoin.Store.Database.Metrics
+      Haskoin.Store.Database.Outputs
       Haskoin.Store.Database.Places
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
@@ -444,6 +445,7 @@ test-suite spec
       Haskoin.Store.Database.JoinSpec
       Haskoin.Store.Database.LayerSpec
       Haskoin.Store.Database.MendedSpec
+      Haskoin.Store.Database.OutputsSpec
       Haskoin.Store.Database.PlainChain
       Haskoin.Store.Database.RefPageSpec
       Haskoin.Store.Database.StatsSpec

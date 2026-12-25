@@ -146,9 +146,9 @@ import Haskoin.Store.Database.Query.Pooled
     GroupAt (..),
     JoinStart (..),
     PoolReads (..),
+    coinSource,
     groupRefs,
     pooledRead,
-    coinSource,
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withFixed)

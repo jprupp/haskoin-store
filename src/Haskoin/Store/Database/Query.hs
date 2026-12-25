@@ -50,7 +50,6 @@ module Haskoin.Store.Database.Query
     refPage,
     checkSlots,
     getChainSpender,
-    outputPlaces,
     chainSpendersOf,
 
     -- * Addresses
@@ -379,11 +378,6 @@ getEntriesFrom r = C.getEntriesFrom (fixedChain "getEntriesFrom" r)
 -- | The entries of a span of the histories of address keys.
 getSpanEntries :: (KnownNetwork n) => DatabaseReader n -> Word32 -> [ByteString] -> IO [[Entry]]
 getSpanEntries r sp ks = withChain r (\c -> C.getSpanEntries c sp ks)
-
--- | Where an output of the main chain was made, and where it is spent
--- ('Haskoin.Store.Database.Chain.outputPlaces').
-outputPlaces :: DatabaseReader n -> OutPoint -> IO (Maybe (BlockRef, Maybe BlockRef))
-outputPlaces r p = withChain r (\c -> C.outputPlaces c p)
 
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset
 -- and limit.
