@@ -211,6 +211,7 @@ library
       Haskoin.Store.Web.Addresses
       Haskoin.Store.Web.Admission
       Haskoin.Store.Web.Binfo
+      Haskoin.Store.Web.BinfoParts
       Haskoin.Store.Web.Blocks
       Haskoin.Store.Web.Certificates
       Haskoin.Store.Web.Config

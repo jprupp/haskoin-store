@@ -115,8 +115,10 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 
   | Lists | Items in a page |
   |---|---|
-  | Full transactions of addresses, of an xpub and of a block; `/blockchain/export-history` | 100 |
-  | Transactions that the client names: `/transactions`, `/transactions/raw` | 4 |
+  | Full transactions of addresses, of an xpub and of a block; `/blockchain/export-history` | 1, then 100 |
+  | Transactions that the client names: `/transactions`, `/transactions/raw` | 1, then 4 |
+  | Transactions of `/blockchain/multiaddr` and `/blockchain/rawaddr`, after those of the mempool | 1, then 100 |
+  | Unspent outputs of `/blockchain/unspent` | 100 |
   | Ids of transactions, unspent outputs, token balances of an address | 2,048 |
   | Balances of addresses that the client names | 100 |
   | `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1; 64 with `notx` |
@@ -131,8 +133,12 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   error. One named twice is listed once.
 - **Some lists are still read whole**, all of them bounded: the holders of a
   token, the balances of an xpub, the double spend proofs of a transaction,
-  each of the raw blocks at a height, and the answers of the Blockchain.info
-  API that are one object with lists inside.
+  and each of the raw blocks at a height.
+- **Three answers of the Blockchain.info API are one object with a long list
+  in it**: `/blockchain/multiaddr`, `/blockchain/rawaddr` and
+  `/blockchain/unspent`. The rest of the object is sent first, and its list
+  last, as it is read. In `/blockchain/multiaddr`, `txs` is therefore the last
+  field.
 - **Long lists go in a body.** The endpoints that take a list of
   addresses, blocks, heights or transactions also take it under `POST`,
   as a form (`application/x-www-form-urlencoded`), so that it does not

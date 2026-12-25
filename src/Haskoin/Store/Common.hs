@@ -434,8 +434,8 @@ data StoreRead (n :: Net) = StoreRead
       IO (),
     -- | the unspent outputs of a wallet, its keys and its loose addresses,
     -- newest first ('unspentKey'), each with where its address comes from,
-    -- given to an action
-    walletCoins :: [XPubSpec] -> [Address n] -> (ConduitT () (Origin, Unspent n) IO () -> IO ()) -> IO ()
+    -- read as the stream is: the view must be held for as long
+    walletCoins :: [XPubSpec] -> [Address n] -> IO (ConduitT () (Origin, Unspent n) IO ())
   }
 
 -- | Where an address of a wallet comes from: a loose address of the

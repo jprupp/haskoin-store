@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   unspent outputs of a token and of an xpub, and the export of history and
   the blocks of a day of the Blockchain.info API. Other long lists already
   were. Such an answer has no `Content-Length` when it is longer than a page.
+  `/blockchain/multiaddr`, `/blockchain/rawaddr` and `/blockchain/unspent` send
+  the list in their object the same way, after the rest of the object: `txs` is
+  now the last field of `/blockchain/multiaddr`.
   The first transaction of a list is sent as soon as it is read, and the
   reads that a list needs go to the drive up to 32 at once: the spenders of a
   transaction's outputs, the transactions of a list, balances, unspent
