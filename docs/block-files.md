@@ -208,8 +208,8 @@ with files and no manifest counts as an older version: a file named `CURRENT` sa
 The first line of the manifest names the version of its format. This release writes format 4,
 whose sorted runs are compressed, and also reads format 3, whose runs are not: such a database opens, and its first
 fold makes it one of format 4. When the format is older than those, an earlier release wrote the database, and the
-store takes it for an older version without reading the tag. When it is newer, a later release wrote it: the store refuses it, with the setting or
-without.
+store takes it for an older version without reading the tag. When it is newer, a later release wrote it: the store
+refuses it, with the setting or without.
 
 **The replacement** runs in `settleVersion` of `Haskoin.Store.Prepare`, after the marker of a bootstrap cut
 short has been handled:
