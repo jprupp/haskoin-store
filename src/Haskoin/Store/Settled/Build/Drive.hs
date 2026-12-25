@@ -153,7 +153,7 @@ withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
 -- | A new file that one thread writes from its start to its end.
 --
 -- The system is told to start to write each part of the file to the drive as
--- soon as there is 'startedAtOnce' of it. Left alone, it keeps what is
+-- soon as there is a mebibyte of it. Left alone, it keeps what is
 -- written in memory until a share of the memory is full of it, and then stops
 -- every thread that writes until the drive has caught up: the scan, which
 -- writes faster than that, stood still for half of its time.

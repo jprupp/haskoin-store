@@ -29,8 +29,9 @@
 --   "Haskoin.Store.Settled.Scan.BuildRecord" what a record holds.
 -- * The spend records are in no order. Each scan writes those that it finds
 --   to one file, a piece at a time, and a piece is of one range of heights:
---   the marker says where the pieces of each range are ('Piece'). The fundings are those of the outputs
---   of one block file ('fundingsFile'): the spread reads them by block file.
+--   the marker says where the pieces of each range are (t'Piece'). The
+--   fundings are those of the outputs of one block file ('fundingsFile'):
+--   the spread reads them by block file.
 -- * @records.dat@ is the @txs@ table of the database, the record of a
 --   transaction at the place of its number, and @ids.dat@ has the records
 --   that its index of the ids is made of, in the same order
