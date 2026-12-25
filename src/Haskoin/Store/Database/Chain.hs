@@ -1234,13 +1234,15 @@ getUnspent c body p =
             _ -> return Nothing
     _ -> return Nothing
 
--- | Batches of a stream, of at most so many.
-batchesC :: Int -> ConduitT a [a] IO ()
-batchesC k = loop
+-- | Batches of a stream, each read together: 32 at first, so that a short
+-- page reads little that it does not use, and then twice as many as before,
+-- up to 256.
+batchesC :: ConduitT a [a] IO ()
+batchesC = loop 32
   where
-    loop = do
+    loop k = do
       xs <- takeC k .| sinkList
-      unless (null xs) (yield xs >> loop)
+      unless (null xs) (yield xs >> loop (min 256 (2 * k)))
 
 -- | The tx number where a stream of a key that sorts by @~tx number@
 -- starts for a place, or 'Nothing' for the newest.
@@ -1449,7 +1451,7 @@ chainCatTxsC :: Chain n -> Maybe BlockRef -> TxHash -> ConduitT i TxRef IO ()
 chainCatTxsC c from cat =
   categoryC c from (catTxPrefix cat) (tokensKey . CatTxOf cat)
     .| concatMapC number
-    .| batchesC 32
+    .| batchesC
     .| mapMC refs
     .| concatC
   where
@@ -1467,7 +1469,7 @@ chainCatUnspentsC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> TxHash -> 
 chainCatUnspentsC c from cat =
   categoryC c from (catOutPrefix cat) (\n -> tokensKey (CatOutOf cat n 0))
     .| concatMapC output
-    .| batchesC 32
+    .| batchesC
     .| mapMC outs
     .| concatC
   where

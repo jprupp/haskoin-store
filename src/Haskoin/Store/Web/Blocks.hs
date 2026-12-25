@@ -196,6 +196,5 @@ handleBlockTimeRaw _ p (GetBlockTimeRaw (TimeParam t)) =
 handleBlockMTPRaw :: WebState n -> Pinned n -> GetBlockMTPRaw -> IO (Stream ByteString)
 handleBlockMTPRaw _ p (GetBlockMTPRaw (TimeParam t)) =
   (C.chainOf p.query).firstMtpAtOrAfter t >>= \case
-    Left e -> error ("handleBlockMTPRaw: the database of headers is corrupt: " <> e)
-    Right Nothing -> throwIO ThingNotFound
-    Right (Just h) -> stream <$> getRawBlock p h
+    Nothing -> throwIO ThingNotFound
+    Just h -> stream <$> getRawBlock p h

@@ -1584,7 +1584,7 @@ webRoutes config feeds healthKept st n =
         short Api.getBinfoRawTx binfoTx,
         binfoBlockRoute,
         short Api.getBinfoLatest binfoLatest,
-        long Api.getBinfoMempool binfoMempoolTxs,
+        streamed Long (.binfoMempool) BinfoParts.getBinfoMempool binfoMempoolTxs,
         binfoBlocksRoute,
         streamed Long (.binfoBlock) (Api.getBinfoBlocksDay net) binfoBlocksDay,
         streamed Long (.binfoExportHistory) Api.getBinfoHistory (binfoHistory pricing),

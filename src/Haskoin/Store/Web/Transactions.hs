@@ -21,11 +21,14 @@ module Haskoin.Store.Web.Transactions
     handleTxsBlock,
     handleTxsBlockRaw,
     handleTxAfter,
+    cbAfterHeight,
+    mostAncestors,
     publishTx,
   )
 where
 
 import Control.Exception (throwIO)
+import Control.Monad (foldM)
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -153,46 +156,46 @@ handleTxAfter ::
   IO (GenericResult (Maybe Bool))
 handleTxAfter st p (GetTxAfter txid height) =
   withMetrics st (.txAfter) $
-    GenericResult . fst <$> (cbAfterHeight p.query (saturate height.get) txid)
+    GenericResult <$> cbAfterHeight p.query (saturate height.get) txid
 
--- | Check if any of the ancestors of this transaction is a coinbase after the
--- specified height. Returns 'Nothing' if answer cannot be computed before
--- hitting limits.
-cbAfterHeight ::
-  (KnownNetwork n) =>
-  StoreRead n ->
-  H.BlockHeight ->
-  TxHash ->
-  IO (Maybe Bool, Int)
-cbAfterHeight q height txid =
-  inputs n HashSet.empty HashSet.empty [txid]
+-- | Whether an ancestor of a transaction, itself included, is a coinbase
+-- after a height: 'Nothing' if one of them is unknown, or if the answer
+-- takes more than 'mostAncestors' of them.
+--
+-- They are read a generation at a time, the parents of all the transactions
+-- of the one before it, and a generation in pieces of 'pieceSize', each read
+-- together. What is not after the height has no ancestor that is.
+cbAfterHeight :: (KnownNetwork n) => StoreRead n -> H.BlockHeight -> TxHash -> IO (Maybe Bool)
+cbAfterHeight q height txid = generation mostAncestors HashSet.empty [txid]
   where
-    n = 10000
-    inputs 0 _ _ [] = return (Nothing, 10000)
-    inputs i is ns [] =
-      let is' = HashSet.union is ns
-          ns' = HashSet.empty
-          ts = HashSet.toList (HashSet.difference ns is)
-       in case ts of
-            [] -> return (Just False, n - i)
-            _ -> inputs i is' ns' ts
-    inputs i is ns (t : ts) =
-      C.getTransaction q t >>= \case
-        Nothing -> return (Nothing, n - i)
-        Just tx
-          | height_check tx ->
-              if cb_check tx
-                then return (Just True, n - i + 1)
-                else
-                  let ns' = HashSet.union (ins tx) ns
-                   in inputs (i - 1) is ns' ts
-          | otherwise -> inputs (i - 1) is ns ts
-    cb_check = any isCoinbase . (.inputs)
-    ins = HashSet.fromList . map (.outpoint.hash) . (.inputs)
-    height_check tx =
-      case tx.block of
-        BlockRef h _ -> h > height
-        MemRef _ -> True
+    generation _ _ [] = return (Just False)
+    generation left seen ids =
+      pieces left HashSet.empty ids >>= \case
+        Left answer -> return answer
+        Right (left', parents) ->
+          let seen' = HashSet.union seen (HashSet.fromList ids)
+           in generation left' seen' (HashSet.toList (HashSet.difference parents seen'))
+    pieces left parents [] = return (Right (left, parents))
+    pieces 0 _ _ = return (Left Nothing)
+    pieces left parents ids = do
+      let (now, later) = splitAt (min left pieceSize) ids
+      found <- C.getTransactions q now
+      case foldM parentsOf parents found of
+        Left answer -> return (Left answer)
+        Right parents' -> pieces (left - length now) parents' later
+    parentsOf parents = \case
+      Nothing -> Left Nothing
+      Just tx
+        | not (after tx.block) -> Right parents
+        | any isCoinbase tx.inputs -> Left (Just True)
+        | otherwise -> Right (foldr (HashSet.insert . (.outpoint.hash)) parents tx.inputs)
+    after = \case
+      BlockRef h _ -> h > height
+      MemRef _ -> True
+
+-- | The most transactions that 'cbAfterHeight' reads for an answer.
+mostAncestors :: Int
+mostAncestors = 10000
 
 -- | Publish a transaction: 'Haskoin.Store.Api.Transactions.Published' without a message if the store
 -- has it in a block, with what the store says if a node took it, and
