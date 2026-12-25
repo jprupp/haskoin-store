@@ -38,15 +38,15 @@ packages:
     commit: fe45fa16a74f89222ec010f3986bed4ff486966f
     git: https://github.com/jprupp/bytewise
 - completed:
-    commit: 37cc638cb2e02a313602e752cb85a82297ef1ab3
+    commit: 9de7c32b1abf9d6fa9e43eed4290f162712f8f58
     git: https://github.com/jprupp/sediment
     name: sediment
     pantry-tree:
-      sha256: 5db2e72994b9b27105018d706c38eff14073021e182878705230f824e82563d4
+      sha256: e3dc748d10ba3e58679e3f86be79b55a252722511f28040ca2a49c8b86bca690
       size: 5528
     version: 0.1.0
   original:
-    commit: 37cc638cb2e02a313602e752cb85a82297ef1ab3
+    commit: 9de7c32b1abf9d6fa9e43eed4290f162712f8f58
     git: https://github.com/jprupp/sediment
 - completed:
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
