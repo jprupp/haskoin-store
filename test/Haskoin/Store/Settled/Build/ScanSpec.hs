@@ -111,13 +111,13 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
       scanned plain blocksFolder $ \folders _ ->
         recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
   it
-    "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 21,976 bytes of \
+    "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 51,126 bytes of \
     \flat files"
     $ \_ ->
       scanned plain blocksFolder $ \_ done ->
-        -- Flat files: 2 × 530 × 8 + 241 × 56 = 8,480 + 13,496.
+        -- Flat files: 530 × (8 + 8 + 44 + 11) + 241 × 56 = 37,630 + 13,496.
         fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.flatWritten)) done.cost
-          `shouldBe` Just (239090, 39525, 21976)
+          `shouldBe` Just (239090, 39525, 51126)
   it "counts the bytes of the files of the spends that it writes, which are smaller than the 836 records of 24 bytes" $
     \_ ->
       scanned inOrder blocksFolder $ \folders done -> do
@@ -323,11 +323,12 @@ doubtSpec = describe "a block of a doubt" $ do
         written <- writtenFiles out
         map fst written
           `shouldBe` sort
-            ( ["build/scan/facts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
-                <> ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
+            ( ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> ["build/scan/kept/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> ["build/scan/scripts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
-                <> [ "build/scan/settled.dat",
+                <> [ "build/scan/ids.dat",
+                     "build/scan/records.dat",
+                     "build/scan/settled.dat",
                      "build/scan/spends/00000.dat",
                      "build/scan/totals.dat",
                      "build/scan/txids.dat",

@@ -21,7 +21,8 @@
 -- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
 -- > BUILD/scan/kept/00000.dat     what the coins of a block file need besides
 -- > BUILD/scan/scripts/00000.dat  the scripts with a token prefix of a block file
--- > BUILD/scan/facts/00000.dat    what the blocks of a block file need for their rows
+-- > BUILD/scan/records.dat      the id and the place of each transaction, for the database
+-- > BUILD/scan/ids.dat          the records of the index of the ids
 -- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
 --
 -- * @txs.dat@ and @txids.dat@ are flat: the record of a transaction is
@@ -34,10 +35,11 @@
 --   records, both packed: "Haskoin.Store.Settled.Build.Packed" says how, and
 --   "Haskoin.Store.Settled.Scan.BuildRecord" what a record holds.
 -- * The spend records are in no order. The fundings are those of the outputs
---   of one block file ('fundingsFile'), and a file of facts the
---   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
---   ('factsFile'): the spread and the rows of the blocks read them by
---   block file.
+--   of one block file ('fundingsFile'): the spread reads them by block file.
+-- * @records.dat@ is the @txs@ table of the database, the record of a
+--   transaction at the place of its number, and @ids.dat@ has the records
+--   that its index of the ids is made of, in the same order
+--   ("Haskoin.Store.Database.Schema").
 -- * A file of kept outputs holds a t'Haskoin.Store.Settled.Scan.BuildRecord.KeptOutput'
 --   of 28 bytes for each output that the scan keeps ('keptFile'), and the
 --   file of scripts with the same number the scripts that they name, one
@@ -68,7 +70,8 @@ module Haskoin.Store.Settled.Build.ScanFiles
     fundingsFile,
     keptFile,
     scriptsFile,
-    factsFile,
+    txRecordsFile,
+    idRecordsFile,
     spendsFolder,
     spendsFile,
 
@@ -232,10 +235,15 @@ keptFile folders file = scanFolder folders </> "kept" </> printf "%05d.dat" file
 scriptsFile :: ScanFolders -> Int -> FilePath
 scriptsFile folders file = scanFolder folders </> "scripts" </> printf "%05d.dat" file
 
--- | What the scan learns of each block of a block file of the node, by
--- its number, for the rows of the blocks ("Haskoin.Store.Bootstrap.Blocks").
-factsFile :: ScanFolders -> Int -> FilePath
-factsFile folders file = scanFolder folders </> "facts" </> printf "%05d.dat" file
+-- | The table of the transactions, as the database has it: the id and the
+-- place of each, by its number.
+txRecordsFile :: ScanFolders -> FilePath
+txRecordsFile folders = scanFolder folders </> "records.dat"
+
+-- | The records of the index of the ids, by transaction number: the key of
+-- the id, then the number.
+idRecordsFile :: ScanFolders -> FilePath
+idRecordsFile folders = scanFolder folders </> "ids.dat"
 
 -- | The folder of the files of the spend records.
 spendsFolder :: ScanFolders -> FilePath

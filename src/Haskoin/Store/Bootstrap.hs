@@ -39,16 +39,16 @@
 --
 -- 1. __The map__ of the node's files, up to the block where the
 --    bootstrap ends ("Haskoin.Store.Bootstrap.Survey").
--- 2. __The scan__ ("Haskoin.Store.Settled.Build.Scan"): the rows of the
---    transactions in buckets by id, the spends in files by height, and,
---    for each block file, the outputs that pay an address (the fundings),
---    what the coins need besides (the kept outputs), and the facts of each
---    block.
+-- 2. __The scan__ ("Haskoin.Store.Settled.Build.Scan"): the table of
+--    the transactions, the records of the index of their ids, the spends in
+--    files by height, the counts of each block, and, for each block file,
+--    the outputs that pay an address (the fundings) and what the coins need
+--    besides (the kept outputs).
 -- 3. __The join__ ("Haskoin.Store.Settled.Build.Spenders"): the spender
 --    of each output, in a flat file that becomes the table of the spenders
 --    of the folder as it is, and a bit for each unspent output.
--- 4. __The files__: the arrays of the blocks and the transactions, and the
---    index of the ids ("Haskoin.Store.Bootstrap.Blocks"); the
+-- 4. __The files__: the array of the blocks
+--    ("Haskoin.Store.Bootstrap.Blocks") and the index of the ids; the
 --    fundings, each with its spender, spread to the buckets of their
 --    addresses, and those that nothing spends made coins
 --    ("Haskoin.Store.Bootstrap.Coins"); the history and the balance of each
@@ -169,7 +169,7 @@ import Haskoin
   )
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcConfig, call, getBlockHash, getBlockchainInfo)
 import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader)
-import Haskoin.Store.Bootstrap.Blocks (BlockArrays (..), blockArrays)
+import Haskoin.Store.Bootstrap.Blocks (blockRows)
 import Haskoin.Store.Bootstrap.Coins (CoinFiles (..), Coins (..), fileCoins, plainCoinSize)
 import Haskoin.Store.Bootstrap.KeyBuckets
   ( KeyBuckets,
@@ -225,12 +225,15 @@ import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
     ScanFolders (..),
     ScanSettings (..),
-    factsFile,
     fundingsFile,
+    idRecordsFile,
     keptFile,
     scriptsFile,
     spendsFile,
+    storedRecords,
+    totalsFile,
     txIdsFile,
+    txRecordsFile,
     txsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
@@ -565,28 +568,18 @@ folderWith f b node = do
   builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
   flip onException (abandon builder) $ do
     let keyed = keyed128 (seedOf builder)
-    -- The join wrote the table of the spenders as it is, on the same drive
+    -- The join wrote the table of the spenders as it is, and the scan that
+    -- of the transactions, on the same drive
     renameFile (spendersFile folders) (pathOf builder spendersName)
+    renameFile (txRecordsFile folders) (pathOf builder txsName)
     b.tell "writing the blocks"
-    let txidsPath = tables </> "txids.dat"
-        facts = [(factsFile folders file, sum (map txsAt heights)) | (file, heights) <- IntMap.toList (byFile chain)]
-        txsAt height = (chain V.! fromIntegral height).block.txCount
-    blockArrays
-      cores
-      memory
-      b.net
-      BlockArrays
-        { blocks = pathOf builder blocksName,
-          txs = pathOf builder txsName,
-          txids = txidsPath
-        }
-      chain
-      firstOutputs
-      facts
-    mapM_ (removeFile . fst) facts
+    totals <-
+      maybe (failed "the file of the totals does not hold whole records") pure . storedRecords
+        =<< B.readFile (totalsFile folders)
+    blockRows b.net (pathOf builder blocksName) chain firstOutputs firstTxs totals
     b.tell "writing the index of the transaction ids"
-    addIndexWith indexPart builder txidsName cores memory [txidsPath]
-    removeFile txidsPath
+    addIndexWith indexPart builder txidsName cores memory [idRecordsFile folders]
+    removeFile (idRecordsFile folders)
     b.tell "writing the history and the balance of each address"
     machine <- readMachine cores (Just memory)
     let recordBytes = addressRecordSize * marker.fundings

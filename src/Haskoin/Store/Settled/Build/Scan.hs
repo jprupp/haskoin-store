@@ -88,9 +88,8 @@ import Control.Exception (Exception, bracket, throwIO, try)
 import Control.Monad (filterM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Internal (unsafeCreate)
 import Data.ByteString.Unsafe (unsafePackCStringLen)
-import Data.Bytewise (decode, runPut)
+import Data.Bytewise (decode)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -110,11 +109,10 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
-import Haskoin.Network.Data (Network)
 import Haskoin.Network.Kind (KnownChain, Net)
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, notHeld, readBlockBytes)
-import Haskoin.Store.Bootstrap.Blocks (BlockFacts (..), putFacts)
-import Haskoin.Store.Database.Records (txPlaceSize)
+import Haskoin.Store.Database.Records (pokeTxidKey, txRecordSize)
+import Haskoin.Store.Database.Schema (txidKeySize)
 import Haskoin.Store.NodeFiles (Place (..), decodeUndo)
 import Haskoin.Store.NodeFiles.ChainMap
   ( ChainBlock (..),
@@ -423,7 +421,9 @@ scanFromNothing plan folders node chain doubts files report = do
   fundingCount <- newIORef 0
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
-  forM_ [fundingsFile, keptFile, scriptsFile, factsFile] $ \path ->
+  createFlat (txRecordsFile folders) (txRecordSize * transactions)
+  createFlat (idRecordsFile folders) (idRecordSize * transactions)
+  forM_ [fundingsFile, keptFile, scriptsFile] $ \path ->
     createDirectoryIfMissing True (takeDirectory (path folders 0))
   withSpendFiles $ \spends -> do
     let run =
@@ -454,7 +454,7 @@ scanFromNothing plan folders node chain doubts files report = do
     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
     bucketsWritten <- VU.sum <$> bucketSizes spends
     let totalsBytes = sizeOf (undefined :: BlockResult) * blocks
-        flatWritten = 16 * marker.transactions + totalsBytes
+        flatWritten = (16 + txRecordSize + idRecordSize) * marker.transactions + totalsBytes
     pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
   where
     blocks = chainLength chain
@@ -527,21 +527,35 @@ scanner run files next told =
         withReadMemory (largest (undoWanted run)) $ \undoMemory ->
           withScanArrays (recordCapacity files) $ \arrays ->
             withFlat (txsFile run.folders) $ \txs ->
-              withFlat (txIdsFile run.folders) $ \txIds -> do
-                cost <- newIORef mempty
-                let task = Task {spendBuffers, packed, blockMemory, undoMemory, arrays, txs, txIds, cost}
-                    go =
-                      next >>= \case
-                        Nothing -> pure ()
-                        Just blocks -> do
-                          loaded <- loadFile run task blocks
-                          modifyIORef' cost (<> loaded.cost)
-                          scanLoaded run task loaded
-                          told blocks
-                          go
-                go
-                ((), writing) <- timed (drain spendBuffers (appendSpends run task))
-                (<> mempty {writing}) <$> readIORef cost
+              withFlat (txIdsFile run.folders) $ \txIds ->
+                withFlat (txRecordsFile run.folders) $ \txRecords ->
+                  withFlat (idRecordsFile run.folders) $ \idRecords -> do
+                    cost <- newIORef mempty
+                    let task =
+                          Task
+                            { spendBuffers,
+                              packed,
+                              txs,
+                              txIds,
+                              txRecords,
+                              idRecords,
+                              cost,
+                              blockMemory,
+                              undoMemory,
+                              arrays
+                            }
+                        go =
+                          next >>= \case
+                            Nothing -> pure ()
+                            Just blocks -> do
+                              loaded <- loadFile run task blocks
+                              modifyIORef' cost (<> loaded.cost)
+                              scanLoaded run task loaded
+                              told blocks
+                              go
+                    go
+                    ((), writing) <- timed (drain spendBuffers (appendSpends run task))
+                    (<> mempty {writing}) <$> readIORef cost
   where
     largest size = maximum (0 : map size files)
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
@@ -556,7 +570,7 @@ appendSpends run task range records size = do
     count = size `div` spendForm.recordBytes
 
 -- | What one scan holds: its buffers for the ranges of heights, the memory
--- that it packs in, its own descriptors of the two flat files, and its cost
+-- that it packs in, its own descriptors of the flat files of the transactions, and its cost
 -- so far.
 data Task = Task
   { spendBuffers :: !Buckets,
@@ -564,6 +578,8 @@ data Task = Task
     packed :: !(Ptr Word8),
     txs :: !(FilePath, Fd),
     txIds :: !(FilePath, Fd),
+    txRecords :: !(FilePath, Fd),
+    idRecords :: !(FilePath, Fd),
     cost :: !(IORef ScanCost),
     -- | where a block file and its undo file are read to, one after the
     -- other
@@ -584,11 +600,11 @@ scanLoaded run task loaded = do
       file = loaded.blocks.file
       open path = withBinaryFile (path run.folders file) WriteMode
   ((), whole) <- timed . open fundingsFile $ \fundings -> open keptFile $ \kept ->
-    open scriptsFile $ \scripts -> open factsFile $ \facts -> void . scans $ \batch -> do
+    open scriptsFile $ \scripts -> void . scans $ \batch -> do
       these <-
         atomicModifyIORef' left (\waiting -> let (now, later) = splitAt (length batch.blocks) waiting in (later, now))
       results <- mapM (uncurry (accepted run)) (zip these batch.blocks)
-      let parts = FileParts {fundings, kept, scripts, facts}
+      let parts = FileParts {fundings, kept, scripts}
       cost <- storeBatch run task parts loaded.blockBytes (zip these results) batch
       modifyIORef' spent (<> cost)
   -- The kernel had the time that the storing did not take
@@ -610,16 +626,15 @@ accepted run job = either (\refused -> throwIO . BlockFailed =<< failedBlock ref
 data FileParts = FileParts
   { fundings :: !Handle,
     kept :: !Handle,
-    scripts :: !Handle,
-    facts :: !Handle
+    scripts :: !Handle
   }
 
 -- | Puts the records of a batch of the kernel where they go: the blocks
 -- of the batch with their totals, in the order of the arrays. The
--- fundings, packed, the kept outputs and the facts of each block go to the
--- files of its block file, and the scripts of the kept outputs are
--- taken from the bytes of the block file. Gives the time of the routing and
--- of the writes.
+-- fundings, packed, and the kept outputs go to the files of the block file,
+-- and the scripts of the kept outputs are taken from its bytes. What a
+-- transaction has in a flat file goes to the place of its number. Gives the
+-- time of the routing and of the writes.
 storeBatch :: Run n -> Task -> FileParts -> ByteString -> [(BlockJob, BlockResult)] -> Batch -> IO ScanCost
 storeBatch run task files blockBytes blocks batch = do
   writes <- newIORef 0
@@ -630,31 +645,33 @@ storeBatch run task files blockBytes blocks batch = do
   ((), routes) <- timed . VS.unsafeWith batch.spends $ \spends ->
     route run.ranges task.spendBuffers spendSize (castPtr spends) (VS.length batch.spends) flush
       >>= either unrouted pure
-  ((), placed) <- timed $ do
+  ((), placing) <- timed $ do
     VS.unsafeWith batch.addresses $ \records ->
       packBlocks fundingForm task.packed (castPtr records) (VS.length batch.addresses) (hPutBuf files.fundings)
     atomicModifyIORef' run.fundingCount (\before -> (before + VS.length batch.addresses, ()))
     VS.unsafeWith batch.kept $ \bytes ->
       hPutBuf files.kept bytes (sizeOf (undefined :: KeptOutput) * VS.length batch.kept)
-    forM_ (zip blocks (batchBlocks batch)) $ \((job, result), records) ->
-      case (records, chainBlock run.chain job.height) of
-        (Right these, Just b) -> do
-          BS.hPut files.facts (runPut (putFacts (factsOf run.node.network b.block.hash job result these)))
-          -- Only Bitcoin Cash has token prefixes, and no other network has
-          -- its kept outputs read here
-          when (isJust run.node.network.cashAddrPrefix) $
-            mapM_ (BS.hPut files.scripts) (keptScripts blockBytes job these.kept)
-        -- Never: a refused block stopped the scan, and the jobs are those
-        -- of the chain
-        _ -> throwIO (FilesDiffer ("no facts for the block at height " <> show job.height))
+    -- Only Bitcoin Cash has token prefixes, and no other network has its kept
+    -- outputs read here. A refused block stopped the scan before
+    when (isJust run.node.network.cashAddrPrefix) $
+      forM_ (zip blocks (batchBlocks batch)) $ \((job, _), records) ->
+        forM_ records $ \these -> mapM_ (BS.hPut files.scripts) (keptScripts blockBytes job these.kept)
     forM_ (placedRuns blocks) $ \(firstTx, from, count) -> do
       VS.unsafeWith batch.txPlaces $ \places ->
         uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count)
       VS.unsafeWith batch.txIds $ \ids ->
         uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count)
+      -- As many at a time as the memory of the task has room for
+      let most = packBufferBytes `div` (txRecordSize + idRecordSize)
+          ids = task.packed `plusPtr` (txRecordSize * most)
+      forM_ [0, most .. count - 1] $ \done -> do
+        let now = min most (count - done)
+        pokeRecords batch (firstTx + done, from + done, now) task.packed ids
+        uncurry writeAt task.txRecords (txRecordSize * (firstTx + done)) task.packed (txRecordSize * now)
+        uncurry writeAt task.idRecords (idRecordSize * (firstTx + done)) ids (idRecordSize * now)
     forM_ blocks $ \(job, result) -> VSM.write run.totals (fromIntegral job.height) result
   flushed <- readIORef writes
-  pure mempty {routing = routes - flushed, writing = flushed + placed}
+  pure mempty {routing = routes - flushed, writing = flushed + placing}
   where
     unrouted :: RouteError -> IO ()
     unrouted why = throwIO (FilesDiffer ("a record has no bucket: " <> show why))
@@ -668,39 +685,36 @@ keptScripts blockBytes job kept =
     k.scriptSize > 0
   ]
 
--- | What the rows of the blocks need of a block that was scanned
--- ("Haskoin.Store.Bootstrap.Blocks"), as the import writes it
--- ("Haskoin.Store.Database.Logic"): its weight on a network with witnesses only,
--- the outputs of its transactions but the coinbase, the ids of its
--- transactions, and their places in the block and in its undo data, with
--- the position of the first output of each.
-factsOf :: Network n -> BlockHash -> BlockJob -> BlockResult -> BlockRecords -> BlockFacts
-factsOf net hash job result records =
-  BlockFacts
-    { hash,
-      height = job.height,
-      size = fromIntegral job.block.size,
-      weight = if net.segWit then fromIntegral (3 * result.baseSize + job.block.size) else 0,
-      outputs = result.amount - result.coinbaseAmount,
-      fee = result.fees,
-      txids = perTransaction 32 $ \to i ->
-        -- a record starts with the id, in the byte order of the hash
-        VS.unsafeWith records.txs $ \rows -> copyBytes to (castPtr (rows `advancePtr` i)) 32,
-      places = perTransaction txPlaceSize $ \to i -> do
-        let place = VS.unsafeIndex records.txPlaces i
-            UndoOffset undo = VS.unsafeIndex records.undoOffsets i
-        pokeBE32 to 0 place.offset
-        pokeBE32 to 4 undo
-        pokeBE32 to 8 place.firstOutput
-    }
-  where
-    count = VS.length records.txs
-    -- So many bytes for each transaction, which the action writes from the
-    -- index of the transaction. A busy block has thousands, so no value is
-    -- made for any of them
-    perTransaction size write = unsafeCreate (size * count) (\to -> go to 0)
-      where
-        go to i = when (i < count) $ write to i >> go (to `plusPtr` size) (i + 1)
+-- | The bytes of a transaction in the index of the ids: its key, then its
+-- number.
+idRecordSize :: Int
+idRecordSize = txidKeySize + 4
+
+-- | Writes, for these transactions of a batch, given as in 'placedRuns',
+-- their records of the table of the transactions and those of the index of
+-- the ids ("Haskoin.Store.Database.Records"), as the import writes them: the
+-- id with the place in the block, the place in its undo data and the position
+-- of the first output, and the key of the id with the number. There are
+-- millions in a file, so no value is made for any of them.
+pokeRecords :: Batch -> (Int, Int, Int) -> Ptr Word8 -> Ptr Word8 -> IO ()
+pokeRecords batch (firstTx, from, count) records ids =
+  VS.unsafeWith batch.txs $ \rows ->
+    let go i = when (i < count) $ do
+          let -- a row starts with the id, in the byte order of the hash
+              txid = castPtr (rows `advancePtr` (from + i))
+              record = records `plusPtr` (txRecordSize * i)
+              place = record `plusPtr` 32
+              idRecord = ids `plusPtr` (idRecordSize * i)
+              TxPlace {offset, firstOutput} = VS.unsafeIndex batch.txPlaces (from + i)
+              UndoOffset undo = VS.unsafeIndex batch.undoOffsets (from + i)
+          copyBytes record txid 32
+          pokeBE32 place 0 offset
+          pokeBE32 place 4 undo
+          pokeBE32 place 8 firstOutput
+          pokeTxidKey idRecord txid
+          pokeBE32 idRecord txidKeySize (fromIntegral (firstTx + i))
+          go (i + 1)
+     in go 0
 
 -- | The transactions of the blocks of a batch as runs that are written
 -- at once: the number of the first transaction of a run, its index in

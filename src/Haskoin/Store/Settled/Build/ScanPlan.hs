@@ -227,9 +227,10 @@ planScan machine size firstTxs =
     -- The memory of so many scans, with the smallest buffers
     needs scans = fixedMemory size + scans * (scanMemory size + files * smallestBuffer)
     scanners =
-      case [scans | scans <- [scansApart * processors, scansApart * processors - 1 .. 1], needs scans <= machine.memory] of
+      case filter ((<= machine.memory) . needs) [most, most - 1 .. 1] of
         fitting : _ -> fitting
         [] -> 1
+    most = scansApart * processors
     spare = machine.memory - needs scanners + scanners * files * smallestBuffer
 
 -- | The open files that the program keeps for its other work, with this
