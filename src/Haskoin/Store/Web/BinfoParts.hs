@@ -15,10 +15,14 @@
 -- write the answer. A client reads the same JSON, and the documentation has
 -- the same schema. The list is always the last field: in @multiaddr@ it was
 -- the third of five, and the order of fields means nothing in JSON.
+--
+-- @unconfirmed-transactions@ is an object with nothing but its list, which
+-- needs no parts.
 module Haskoin.Store.Web.BinfoParts
   ( getBinfoMultiAddr,
     getBinfoRawAddr,
     getBinfoUnspent,
+    getBinfoMempool,
     inParts,
   )
 where
@@ -100,6 +104,17 @@ getBinfoUnspent =
     outputs (BinfoUnspents us) = us
     headJson = without "unspent_outputs" (binfoUnspentsJson @n).schema $ \_ ->
       A.pairs ("notice" `A.pair` A.text "")
+
+-- | @unconfirmed-transactions@.
+getBinfoMempool :: forall n. (KnownNetwork n) => Endpoint Api.BinfoMempoolRequest (Stream (BinfoTx n))
+getBinfoMempool =
+  e
+    { response = listed {outcomes = e.response.outcomes},
+      answerSamples = [streamOf txs | BinfoMempool txs <- e.answerSamples]
+    }
+  where
+    e = Api.getBinfoMempool @n
+    listed = withContentType utf8Json (jsonStream (binfoMempoolJson @n) (InField "txs" (ArrayOf binfoTxJson)))
 
 -- | An endpoint that answers with an object, written in parts: the codec of
 -- the whole object, that of the object without its list, the name of the

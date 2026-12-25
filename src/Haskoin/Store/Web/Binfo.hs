@@ -1288,21 +1288,21 @@ binfoTotalInput st p txid =
     f StoreCoinbase {} = False
 
 -- | The transactions of the mempool, as Blockchain.info.
-binfoMempoolTxs :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMempoolRequest -> IO (BinfoMempool n)
-binfoMempoolTxs st p r =
-  withMetrics st (.binfoMempool) $ do
-    let numtxid = not r.txidIndex
-        n = binfoCount st r.limit
-    offset <- checkOffset st r.offset
-    -- a limit of 0 would mean no limit to p.query.getMempoolPages
-    txids <-
-      if n <= 0
-        then return []
-        else
-          allPages
-            =<< p.query.getMempoolPages (Limits (fromIntegral n) offset Nothing)
-    txs <- catMaybes <$> C.getTransactions p.query txids
-    return (BinfoMempool $ map (toBinfoTxSimple numtxid) txs)
+binfoMempoolTxs :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMempoolRequest -> IO (Stream (BinfoTx n))
+binfoMempoolTxs st p r = do
+  let numtxid = not r.txidIndex
+      n = binfoCount st r.limit
+      -- one that left the mempool since its id was listed is left out
+      fetch = fmap (map (toBinfoTxSimple numtxid) . catMaybes) . C.getTransactions p.query
+  offset <- checkOffset st r.offset
+  -- a limit of 0 would mean no limit to p.query.getMempoolPages
+  txids <-
+    if n <= 0
+      then return []
+      else
+        allPages
+          =<< p.query.getMempoolPages (Limits (fromIntegral n) offset Nothing)
+  named txSizes fetch txids
 
 -- | The public key of an address, in hexadecimal, found in an input that
 -- spends from it.

@@ -119,6 +119,7 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   | Transactions that the client names: `/transactions`, `/transactions/raw` | 1, then 4 |
   | Transactions of `/blockchain/multiaddr` and `/blockchain/rawaddr`, after those of the mempool | 1, then 100 |
   | Unspent outputs of `/blockchain/unspent` | 100 |
+  | Transactions of `/blockchain/unconfirmed-transactions` | 1, then 100 |
   | Ids of transactions, unspent outputs, token balances of an address | 100, then 2,048 |
   | Balances of addresses that the client names, and of an xpub | 100 |
   | `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1; 64 with `notx` |

@@ -30,6 +30,7 @@ module Haskoin.Store.ChainView
   )
 where
 
+import Control.Exception (throwIO)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Word (Word32)
@@ -63,78 +64,64 @@ data ChainView = ChainView
     -- given; 'Nothing' if there is none
     lastAtOrBefore :: !(UnixTime -> IO (Maybe BlockHash)),
     -- | the first block of the chain whose median time past is at or after
-    -- the one given; 'Left' with why if a block that the search needs is
-    -- missing, which only a corrupt chain does
-    firstMtpAtOrAfter :: !(UnixTime -> IO (Either String (Maybe BlockHash)))
+    -- the one given; 'Nothing' if there is none
+    firstMtpAtOrAfter :: !(UnixTime -> IO (Maybe BlockHash))
   }
 
--- | A chain view from its best block, where the searches end, and the
--- header of the chain at a height. The searches halve on heights and
--- read nothing but headers: each step of a search by median time past
--- reads the eleven headers up to each of three heights.
+-- | A chain view from its best block, where the searches end, the header of
+-- the chain at a height, and the time in that header.
+--
+-- The searches halve on heights and read nothing but times: a step of a
+-- search by median time past takes eleven of them. The store has the times
+-- of its whole chain in memory, so a search reads one header, that of the
+-- block that it finds. A height without a time or a header, up to the best
+-- block, is a corrupt chain, and an exception.
 --
 -- The times of blocks are not in order, so a search finds a block of the
 -- right time, not always the first one.
-headerChainView :: IO ChainHeader -> (BlockHeight -> IO (Maybe ChainHeader)) -> ChainView
-headerChainView top heightHeader =
+headerChainView :: IO ChainHeader -> (BlockHeight -> IO (Maybe ChainHeader)) -> (BlockHeight -> IO Word32) -> ChainView
+headerChainView top heightHeader timeAt =
   ChainView
     { best = top,
       ancestor = \height tip ->
         if height > tip.height
           then return (Right Nothing)
-          else
-            heightHeader height >>= \case
-              Just found -> return (Right (Just found))
-              Nothing -> return (Left ("the store does not have a block at height " <> show height <> " yet")),
-      firstAtOrAfter = \q -> fmap hashOf <$> search False (byTime q),
-      lastAtOrBefore = \q -> fmap hashOf <$> search True (byTime q),
-      firstMtpAtOrAfter = \q -> fmap (fmap hashOf) <$> searchEither False (byMtp q)
+          else maybe (Left (missing height)) (Right . Just) <$> heightHeader height,
+      firstAtOrAfter = \q -> search False (byTime q),
+      lastAtOrBefore = \q -> search True (byTime q),
+      firstMtpAtOrAfter = \q -> search False (byMtp q)
     }
   where
-    hashOf found = headerHash found.header
-    byTime :: UnixTime -> ChainHeader -> IO (Either () Ordering)
-    byTime q found = return (Right (fromIntegral found.header.timestamp `compare` q))
-    byMtp :: UnixTime -> ChainHeader -> IO (Either String Ordering)
-    byMtp q found = do
-      parents <- mapM heightHeader [found.height - min found.height 10 .. found.height]
-      case sequence parents of
-        Just (p : ps) -> return (Right (fromIntegral (medianOf (fmap (.header.timestamp) (p :| ps))) `compare` q))
-        _ -> return (Left ("the store lacks a block of the eleven up to height " <> show found.height))
+    missing height = "the store does not have a block at height " <> show height <> " yet"
+    byTime, byMtp :: UnixTime -> BlockHeight -> IO Ordering
+    byTime q height = (`compare` q) . fromIntegral <$> timeAt height
+    byMtp q height =
+      (`compare` q) . fromIntegral . medianOf
+        <$> mapM timeAt (height :| [height - n | n <- [1 .. min height 10]])
     -- the median time past as the nodes take it (@GetMedianTimePast@ of
     -- Bitcoin Core): the middle one of the sorted times, the later of the
     -- two middle ones for an even count; half the count is below it
     medianOf :: NonEmpty Word32 -> Word32
     medianOf ts = NE.sort ts NE.!! (length ts `div` 2)
-    search up f = either (\() -> Nothing) id <$> searchEither up f
-    searchEither :: Bool -> (ChainHeader -> IO (Either e Ordering)) -> IO (Either e (Maybe ChainHeader))
-    searchEither up f = do
-      a <- heightHeader 0
-      b <- top
-      case a of
-        Nothing -> return (Right Nothing)
-        Just a' -> go a' b
+    -- the last block that is not after what is searched for, going up, or
+    -- the first that is not before it; each height is compared once
+    search :: Bool -> (BlockHeight -> IO Ordering) -> IO (Maybe BlockHash)
+    search up f = do
+      end <- (.height) <$> top
+      low <- f 0
+      high <- f end
+      found <- go (0, low) (end, high)
+      mapM hashAt found
       where
-        go a b = do
-          m <- heightHeader (a.height + (b.height - a.height) `div` 2)
-          case m of
-            Nothing -> return (Right Nothing)
-            Just m' ->
-              f a
-                >>= either
-                  (return . Left)
-                  ( \a' ->
-                      f b
-                        >>= either
-                          (return . Left)
-                          ( \b' ->
-                              f m' >>= either (return . Left) (\mo -> r (a, a') (b, b') (m', mo))
-                          )
-                  )
-        r (a, a') (b, b') (m, m')
-          | if up then a' == GT else b' == LT = return (Right Nothing)
-          | not up && a' /= LT = return (Right (Just a))
-          | up && b' /= GT = return (Right (Just b))
-          | b.height - a.height <= 1 = return (Right (Just (if up then a else b)))
-          | a' /= GT && m' /= LT = go a m
-          | m' /= GT && b' /= LT = go m b
-          | otherwise = return (Right Nothing)
+        go (a, low) (b, high)
+          | up && low == GT || not up && high == LT = return Nothing
+          | not up && low /= LT = return (Just a)
+          | up && high /= GT = return (Just b)
+          | b - a <= 1 = return (Just (if up then a else b))
+          | otherwise = do
+              let m = a + (b - a) `div` 2
+              middle <- f m
+              if middle == LT then go (m, middle) (b, high) else go (a, low) (m, middle)
+    hashAt height =
+      heightHeader height
+        >>= maybe (throwIO (userError (missing height))) (return . headerHash . (.header))

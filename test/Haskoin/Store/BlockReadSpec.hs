@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- | The queries of the transactions of a block ('getBlockTransactions',
 -- 'getBlockTxBytes'), which read a block of the main chain from the
 -- node's block files a page at a time, held to the queries by key
@@ -17,12 +19,15 @@ module Haskoin.Store.BlockReadSpec (spec) where
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, void, (<=<))
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise.Json qualified as Json
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.Containers.ListUtils (nubOrd)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, listToMaybe)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import Haskoin
@@ -34,29 +39,37 @@ import Haskoin
     Satoshi (..),
     Sequence (..),
     Tx (..),
-    TxHash,
+    TxHash (..),
     TxIn (..),
     TxOut (..),
     btcRegTest,
     headerHash,
+    sha256,
     txHash,
     txHashToHex,
   )
 import Haskoin.Store.Api.Blocks (getBlockBest)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead (..), headOf, withTxIds)
+import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Common
   ( StoreRead (..),
     blockAtOrAfter,
     blockAtOrBefore,
+    chainOf,
     coinbaseOnly,
+    getTransaction,
     getTransactions,
     pageSpans,
   )
 import Haskoin.Store.Data
   ( BlockData (..),
+    BlockRef (..),
     Spender (..),
-    Transaction,
+    StoreInput (..),
+    Transaction (..),
+    TxData (..),
+    isCoinbase,
     toBinfoTxSimple,
   )
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
@@ -88,6 +101,7 @@ import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (evenly, pieced)
 import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce, requestHeight)
 import Haskoin.Store.Web.State (bestAnswer, keptBest, newBestBlock, rawBlock)
+import Haskoin.Store.Web.Transactions (cbAfterHeight, mostAncestors)
 import System.FilePath ((</>))
 import System.Mem.StableName (makeStableName)
 import Test.Hspec
@@ -177,6 +191,29 @@ spec = sequential $ aroundAll withWorld $ do
               found <- (,) <$> blockAtOrAfter noted time <*> blockAtOrBefore noted time
               (found,) <$> atomicModifyIORef' read' ([],)
         forM_ w.blocks $ \b -> searched b `shouldReturn` ((Just b, Just b), replicate 2 (headerHash b.header))
+    it "are found by time and by median time past from the times in memory, with the head of two blocks" $ \w ->
+      withSnapshotReader w.db $ \fixed -> do
+        heads <- newIORef (0 :: Int)
+        let q = pooledRead fixed w.pool
+        [Just genesis] <- mapM q.getBlock =<< q.getBlocksAtHeight 0
+        let counted = q {getBlockHead = \h -> atomicModifyIORef' heads (\n -> (n + 1, ())) >> q.getBlockHead h}
+            chain = genesis : w.blocks
+            timeOf b = fromIntegral b.header.timestamp :: Word64
+            -- the middle of the times of the eleven blocks up to one
+            median height =
+              let ts = map timeOf (take (min 11 (height + 1)) (drop (max 0 (height - 10)) chain))
+               in sort ts !! (length ts `div` 2)
+            medians = map median [0 .. length chain - 1]
+            hashes = map (\b -> headerHash b.header) chain
+            view = chainOf counted
+        -- both only go up in this chain, so the block is known
+        forM_ (concat [[t - 1, t, t + 1] | t <- medians <> map timeOf chain]) $ \t -> do
+          view.firstMtpAtOrAfter t `shouldReturn` listToMaybe [h | (m, h) <- zip medians hashes, m >= t]
+          view.firstAtOrAfter t `shouldReturn` listToMaybe [h | (b, h) <- zip chain hashes, timeOf b >= t]
+          view.lastAtOrBefore t `shouldReturn` listToMaybe (reverse [h | (b, h) <- zip chain hashes, timeOf b <= t])
+        writeIORef heads 0
+        void (view.firstMtpAtOrAfter (last medians))
+        readIORef heads >>= (`shouldSatisfy` (<= 2))
   it "gives the height of a request, and the time at a height, without a read of a block" $ \w ->
     withSnapshotReader w.db $ \fixed ->
       forM_ [pooledRead fixed w.pool, chainRead w.db] $ \q ->
@@ -210,6 +247,47 @@ spec = sequential $ aroundAll withWorld $ do
           same <- (==) <$> mapM makeStableName first <*> mapM makeStableName again
           same `shouldBe` True
         asks (w.blocks !! 1) (shut q) True `shouldThrow` anyIOException
+  describe "whether a transaction comes from a coinbase after a height" $ do
+    it "is what a walk of its ancestors one by one says, read a generation at a time" $ \w -> do
+      let q = pooledRead w.db w.pool
+          top = maximum (map (.height) w.blocks)
+          -- each ancestor by itself, with the count of generations
+          walk height ids = do
+            txs <- catMaybes <$> mapM (getTransaction q) ids
+            let isLater tx = case tx.block of
+                  BlockRef h _ -> h > height
+                  MemRef _ -> True
+                new = filter isLater txs
+            if
+              | null new -> return False
+              | any (any isCoinbase . (.inputs)) new -> return True
+              | otherwise -> walk height (nubOrd [i.outpoint.hash | tx <- new, i <- tx.inputs])
+      forM_ [(h, txid) | h <- [0 .. top], b <- w.blocks, txid <- take 5 b.txs] $ \(h, txid) -> do
+        said <- cbAfterHeight q h txid
+        walked <- walk h [txid]
+        (h, txid, said) `shouldBe` (h, txid, Just walked)
+    it "is not said after the most ancestors, which are read many together" $ \w -> do
+      let q = pooledRead w.db w.pool
+          spent = last (w.blocks !! 4).txs
+      Just real <- q.getTxData spent
+      asked <- newIORef []
+      made <- newIORef (0 :: Word64)
+      -- every transaction has two parents of its own, none a coinbase
+      let parents = do
+            n <- atomicModifyIORef' made (\n -> (n + 2, n))
+            let spends i x = TxIn (named i) x.script x.sequence
+                named i = OutPoint {hash = TxHash (sha256 (C8.pack (show i))), index = 0}
+                prev = snd (IntMap.findMin real.prevs)
+            return
+              real
+                { tx = real.tx {inputs = [spends i x | i <- [n, n + 1], x <- take 1 real.tx.inputs], witness = []},
+                  prevs = IntMap.fromList [(0, prev), (1, prev)]
+                }
+          endless = q {getManyTxData = \hs -> modifyIORef' asked (length hs :) >> mapM (\_ -> Just <$> parents) hs}
+      cbAfterHeight endless 0 spent `shouldReturn` Nothing
+      sizes <- readIORef asked
+      sum sizes `shouldBe` mostAncestors
+      length sizes `shouldSatisfy` (< 120)
   describe "a raw block" $ do
     it "is read in slices that make the whole record" $ \w ->
       forM_ w.blocks $ \b -> do
