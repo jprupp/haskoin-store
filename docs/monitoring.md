@@ -450,11 +450,11 @@ gives its files.
 - **The heap** gives memory back to the system as soon as it no longer needs it. The executable is built with
   `--disable-delayed-os-memory-return` for that. Without the flag, Linux keeps counting returned memory as
   resident until it needs it, and the heap looks as if it never shrinks after a peak.
-- **New objects** get 8 MiB for each core between collections (`-A8m`), where GHC's default is 4. Every collection
-  stops every thread. A larger area makes fewer of them, which makes long lists cheaper and changes little for
-  short answers, and it costs its size in memory for each core. To change it, set for example `GHCRTS=-A64m` in the
-  environment of the store. If you build the store some other way, pass
-  `+RTS -A8m --disable-delayed-os-memory-return -RTS` yourself.
+- **New objects** get 64 MiB for each core between collections (`-A64m`), where GHC's default is 4. Every collection
+  stops every thread, so a smaller area makes a busy store slower: with 128 connections on 4 cores, 8 MiB answered
+  about 40% fewer requests a second on Bitcoin and 25% fewer on Bitcoin Cash. It costs memory for each core: 300 to
+  500 MB in all in the same test. If memory is short, set for example `GHCRTS=-A8m` in the environment of the store.
+  If you build the store some other way, pass `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
 - **A quiet store does not collect when idle.** GHC collects the whole heap of a program that has had nothing to
   run for 0.3 s (`-I`). The store wakes more often than that even with no request to answer (the member's turn
   every two seconds, the renewal of the lease of the mirror:
