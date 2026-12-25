@@ -121,7 +121,7 @@ manifest until the last step, so a bootstrap that stops leaves no database.
 6. **The addresses** (`Haskoin.Store.Bootstrap.Spread` and `Haskoin.Store.Bootstrap.Rows`): the fundings of each block
    file are spread to the buckets of their addresses. A funding becomes a record of 28 bytes that has all that the
    history of its address needs: the key that stands for the address in the database, the tx number and the amount of
-   the output, and the tx number of its spender. The spender comes from the flat file of the join, read in one piece
+   the output, and the tx number of its spender. The spender comes from the `spenders` table, read in one piece
    for each block file, since the outputs of a block file are close together in the chain. The number of the output's
    transaction comes from its place: the step knows how many transactions the chain has before each block. There is a
    bucket for each 32 MiB of records, as far as the limit of open files allows, and a bucket waits until the memory

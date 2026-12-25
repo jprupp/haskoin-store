@@ -444,13 +444,17 @@ spreadAddresses b keyed cores memory count chain firstOutputs firstTxs txs spend
       ($ ())
       ( \() (file, heights) -> do
           let first = firstOutputs VS.! fromIntegral (minimum heights)
-              outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
+              from height = firstOutputs VS.! fromIntegral height
+              outputs = fromIntegral (from (maximum heights + 1) - first)
+              -- the range also has the outputs of blocks in other files
+              own = fromIntegral (sum [from (height + 1) - from height | height <- heights])
           sizes <- mapM getFileSize [fundingsFile folders file, keptFile folders file, scriptsFile folders file]
           -- An output pays an address at most once: its funding and the
           -- address record in its two orders. Then the files that are read
           -- whole, and the coins that wait to be written
           let held =
-                (spenderSize + fundingSize + 2 * addressRecordSize) * outputs
+                spenderSize * outputs
+                  + (fundingSize + 2 * addressRecordSize) * own
                   + fromIntegral (sum sizes)
                   + txRecordSize * largestBlock
                   + keyWriterMemory
