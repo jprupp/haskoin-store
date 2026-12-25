@@ -411,7 +411,7 @@ spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs coinBuckets
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
       joined = spendersFile folders
-      largestBlock = VS.foldl' max 0 (VS.zipWith (\a b -> fromIntegral (b - a)) firstTxs (VS.drop 1 firstTxs))
+      largestBlock = VS.foldl' max 0 (VS.zipWith (\from to -> fromIntegral (to - from)) firstTxs (VS.drop 1 firstTxs))
   -- the handles are closed on every exit, an exception too
   opened <- newIORef []
   let open p = do
