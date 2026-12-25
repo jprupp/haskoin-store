@@ -39,8 +39,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   on every core at the same time. The temporary files of the spends and the
   outputs are packed, to about half their size, and the node's files are read
   past the cache of the system. The tables of the transactions
-  are written by the scan of the blocks itself, and the index of the ids on
-  every core ([docs/bootstrap.md](docs/bootstrap.md)).
+  are written by the scan of the blocks itself, and the index of the ids and
+  the table of the blocks on every core, at the same time
+  ([docs/bootstrap.md](docs/bootstrap.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
   in memory: `/transactions` and `/transactions/raw`, `/blocks`,
   `/block/latest`, `/block/heights`, `/block/height/:height`,

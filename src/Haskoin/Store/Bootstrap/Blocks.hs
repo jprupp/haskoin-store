@@ -16,29 +16,35 @@ module Haskoin.Store.Bootstrap.Blocks
 where
 
 import Control.Exception (throwIO)
-import Control.Monad (forM_, unless)
+import Control.Monad (unless)
 import Data.ByteString qualified as B
+import Data.ByteString.Unsafe qualified as B
 import Data.Functor.Identity (runIdentity)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word64)
+import Foreign.Ptr (castPtr)
 import Haskoin (BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
-import Haskoin.Store.Database.Records (BlockRecord (..), encodeBlockRecord)
+import Haskoin.Store.Database.Records (BlockRecord (..), blockRecordSize, encodeBlockRecord)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
+import Haskoin.Store.Settled.Build.Drive (createFlat, withFd, writeAt)
+import Haskoin.Store.Settled.Build.Tasks (inThreads)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
-import System.IO (IOMode (WriteMode), withBinaryFile)
+import System.Posix.IO (OpenMode (WriteOnly))
 
 -- | Writes the array of the blocks of a chain, by height, as
 -- 'Haskoin.Store.Database.Step.blockStep' appends them. The genesis block has
 -- its places in the node's files, as a step of it has. Takes the number of
 -- the first output and of the first transaction of each height, each with the
 -- count of the chain at its end, and what the scan counted in each block.
+-- This count of threads write it, each a piece of the heights at a time.
 -- Throws t'FileError' when the scan did not count the blocks of the chain.
 blockRows ::
   (KnownNetwork n) =>
+  Int ->
   Network n ->
   FilePath ->
   V.Vector ChainBlock ->
@@ -46,12 +52,16 @@ blockRows ::
   VS.Vector Word64 ->
   VS.Vector BlockResult ->
   IO ()
-blockRows net path chain firstOutputs firstTxs totals = do
+blockRows threads net path chain firstOutputs firstTxs totals = do
   unless (VS.length totals == V.length chain) $
     throwIO (FileError path ("the scan counted " <> show (VS.length totals) <> " blocks of " <> show (V.length chain)))
-  withBinaryFile path WriteMode $ \file ->
-    forM_ [0 .. V.length chain - 1] $ \h -> B.hPut file (encodeBlockRecord (row h))
+  createFlat path (blockRecordSize * V.length chain)
+  inThreads threads [0, atOnce .. V.length chain - 1] (const (pure ())) (withFd path WriteOnly) $ \descriptor from ->
+    B.unsafeUseAsCStringLen (B.concat (map (encodeBlockRecord . row) [from .. min (V.length chain) (from + atOnce) - 1])) $
+      \(bytes, size) -> writeAt path descriptor (blockRecordSize * from) (castPtr bytes) size
   where
+    -- The heights that a thread writes at once: about 1 MB of records
+    atOnce = 4096
     works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
     subsidyAt = chainSubsidy net chain
     row h =

@@ -79,7 +79,8 @@
 -- * The join: @B@, 16 bytes for each block, and the ranges sorted at once
 --   ("Haskoin.Store.Settled.Build.SpendersPlan"): up to @M@.
 -- * The index of the ids, up to @M@, and the table of the blocks beside it,
---   which is written from the counts in memory, a record at a time.
+--   which is written from the counts in memory, about 1 MB at a time for
+--   each processor.
 -- * The spread of the addresses: each task holds a block file's fundings,
 --   packed and unpacked, with 64 bytes more for each output of the file, its kept outputs, and
 --   8 MiB of coins that wait to be written. The tasks are @P@ at most, and
@@ -564,7 +565,7 @@ folderWith f b node = do
     b.tell "writing the blocks and the index of the transaction ids"
     concurrently_
       ( do
-          blockRows b.net (pathOf builder blocksName) chain firstOutputs firstTxs totals
+          blockRows cores b.net (pathOf builder blocksName) chain firstOutputs firstTxs totals
           -- Files that no step reads again are deleted, so that the system has
           -- their pages and the drive their room for the files that follow
           removeDirectoryRecursive (spendsFolder folders)
