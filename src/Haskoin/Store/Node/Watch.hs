@@ -105,7 +105,10 @@
 -- are the outputs that the block spends, as the store knows them
 -- ('Spends'). The checksum names the parent, not the block, so a sibling's
 -- record fits it too (@firstFit@). This holds for a block that the node
--- has, and only for one: the caller says which it asks for ('Asked'). A
+-- has, and only for one: the caller says which it asks for ('Asked').
+-- Where only one record of the file can be such a block's, by its checksum
+-- and its count of coins for each transaction, it is the block's, and the
+-- store is not asked for the coins (@ownUndo@). A
 -- block that the node forgot has only leftovers, and its look changes no
 -- cursor.
 --
@@ -225,7 +228,8 @@
 --
 -- It checks no rule of the chain: a block is the bytes whose header has
 -- its hash, and an undo record the bytes whose checksum fits the block's
--- parent and whose coins are the outputs that its inputs spend. It never
+-- parent and whose coins are the outputs that its inputs spend, or the only
+-- ones that can be the block's. It never
 -- writes in the folder and takes no lock. It does not re-place a stale
 -- place: the caller decides.
 module Haskoin.Store.Node.Watch
@@ -288,6 +292,7 @@ import Control.Monad (filterM, forM, forM_, join, mfilter, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, getBE, getLE, runGet)
+import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
@@ -297,7 +302,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing, listToMaybe)
+import Data.Maybe (catMaybes, isJust, isNothing, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -1023,8 +1028,10 @@ data RecordedPlaces = RecordedPlaces
 -- looked for by its checksum among the records that the watch holds
 -- (@copyOfRecorded@): the first copy of it is the answer, with no read of
 -- the other records and no question to the store's database. Otherwise
--- the records of the block's count of entries are tried in the order of
--- the file (@firstFit@).
+-- the records of the block's count of entries are tried: the only one that
+-- can be the block's is taken (@ownUndo@), once the undo file has been
+-- walked again from the cursor to its end, and the store is asked for the
+-- coins that the block spends if more than one can (@firstFit@).
 --
 -- The answer has the block that the look read at the place that it
 -- gives, decoded and checked: its hash is the one asked for, and its
@@ -1066,18 +1073,38 @@ locateAhead ::
 locateAhead early folder spends watch asked recorded hash = do
   memo <- newMemo (mfilter (\e -> Just e.places == recorded) early)
   runAttempt $ do
-    first <- answerFor folder spends memo watch recorded hash
+    first <- answerFor folder spends memo watch rule recorded hash
     case first of
-      Right (located, _) | not (vouched watch located.block located.undo) -> do
-        checked <- walkGaps folder watch located
-        found <- answerFor folder spends memo checked recorded hash
-        pure (settle checked found)
+      Right a
+        | a.alone -> alone memo a
+        | not (vouched watch a.located.block a.located.undo) ->
+            again memo ByCoins a $ case a.located.undo of
+              Just u | not (vouchedUndo watch u) -> Just (undoCursorOf watch u.file, Just (undoEnd u))
+              _ -> Nothing
       _ -> pure (settle watch first)
   where
+    rule = if asked == HeldByNode then ByShape else ByCoins
+    again memo by a undoPart = do
+      checked <- walkGaps folder watch a.located.block undoPart
+      settle checked <$> answerFor folder spends memo checked by recorded hash
+    -- the only record that can be the block's is the block's if the undo
+    -- file was walked to its end, by the instance of the node that has the
+    -- block, and is still the one of the block's file. Otherwise the coins
+    -- tell
+    alone memo a = do
+      checked <- walkGaps folder watch a.located.block (Just (undoCursorOf watch a.located.block.file, Nothing))
+      stamp <- attempt (readIndexStamp folder.index)
+      let byCoins = settle checked <$> answerFor folder spends memo checked ByCoins recorded hash
+      if compareStamps watch.stamp stamp == Reopened
+        then byCoins
+        else
+          answerFor folder spends memo checked ByShape recorded hash >>= \case
+            Right b | b.alone && b.located.block.file /= a.located.block.file -> byCoins
+            answer -> pure (settle checked answer)
     settle w = \case
-      Right (located, block)
-        | asked == HeldByNode -> (gave located w, Right (located, block))
-        | otherwise -> (w, Right (located, block))
+      Right a
+        | asked == HeldByNode -> (gave a.located w, Right (a.located, a.block))
+        | otherwise -> (w, Right (a.located, a.block))
       Left (NoUndoYet place)
         | place.file < w.current -> (w {wanted = IntSet.insert place.file w.wanted}, Left (NoUndoYet place))
       Left notYet -> (w, Left notYet)
@@ -1085,8 +1112,9 @@ locateAhead early folder spends watch asked recorded hash = do
 -- | What one look has read, for the second answer of a look that walked
 -- the gaps ('locate'): the blocks that it read whole at their places,
 -- the recorded undo record if it fits the block (@copyOfRecorded@), the
--- coins that the block spends as the store knows them ('spentBy'), and
--- whether each undo record that it read fits the block. Only what was
+-- coins that the block spends as the store knows them ('spentBy'),
+-- whether each undo record that it read holds these coins, and the bytes of
+-- each that has the block's shape (@undoFitting@). Only what was
 -- read whole is kept: a block or a record that the node had not finished
 -- writing is read again.
 --
@@ -1100,7 +1128,8 @@ data Memo (n :: Net) = Memo
   { wholes :: !(IORef (Map Place (Block n))),
     recorded :: !(IORef (Maybe ByteString)),
     spent :: !(IORef (Maybe (Either OutPoint [[Coin]]))),
-    fits :: !(IORef (Map Place Bool))
+    fits :: !(IORef (Map Place Bool)),
+    shaped :: !(IORef (Map Place ByteString))
   }
 
 -- | What a look has read at its start: nothing, or what was read ahead of
@@ -1111,6 +1140,7 @@ newMemo early =
     <$> newIORef (maybe Map.empty (\e -> Map.singleton e.places.block e.whole) early)
     <*> newIORef (early >>= (.fitting))
     <*> newIORef Nothing
+    <*> newIORef Map.empty
     <*> newIORef Map.empty
 
 -- | A block and its undo record, read at the places that the database
@@ -1173,36 +1203,53 @@ gave located watch =
   where
     forgetEnd ends place = IntMap.adjust (IntMap.delete (end place)) place.file ends
 
--- | The records between the cursors and the places of a block walked
+-- | The records between the cursors and the place of a block walked
 -- again: the block files from the current one to the block's, the last
--- one up to the block, and the undo file up to its record.
-walkGaps :: WatchFolder n -> Watch -> Located -> Attempt WatchFailure Watch
-walkGaps folder watch located = do
+-- one up to the block; and the undo file of its number, if asked, from an
+-- offset and up to another, or to its end.
+walkGaps :: WatchFolder n -> Watch -> Place -> Maybe (Int, Maybe Int) -> Attempt WatchFailure Watch
+walkGaps folder watch place undoPart = do
   blockWalks <-
-    if vouchedBlock watch located.block
+    if vouchedBlock watch place
       then pure []
       else do
         -- a file before the current one was cut to its records when the
         -- node left it, in this instance: no leftover lies there
-        blockFiles <- filterM isThereOrRead [watch.current .. located.block.file]
+        blockFiles <- filterM isThereOrRead [watch.current .. place.file]
         forM blockFiles $ \n -> do
           let from = cursorOf watch n
-              upto = if n == located.block.file then Just (end located.block) else Nothing
+              upto = if n == place.file then Just (end place) else Nothing
           rs <- walkFile folder BlockFile blockRecords n from (floorOf watch.floors n) upto
           pure (n, from, upto, rs)
-  undoWalks <- case located.undo of
-    Just u | not (vouchedUndo watch u) -> do
-      let from = undoCursorOf watch u.file
-      let upto = Just (undoEnd u)
-      rs <- walkFile folder UndoFile undoRecordsSummed u.file from (floorOf watch.undoFloors u.file) upto
-      pure [(u.file, from, upto, rs)]
-    _ -> pure []
+  undoWalks <- forM (toList undoPart) $ \(from, upto) -> do
+    rs <- walkFile folder UndoFile undoRecordsSummed place.file from (floorOf watch.undoFloors place.file) upto
+    pure (place.file, from, upto, rs)
   pure (absorb watch blockWalks undoWalks)
   where
     -- the look has read the block in its own file
     isThereOrRead n
-      | n == located.block.file = pure True
+      | n == place.file = pure True
       | otherwise = isThere folder BlockFile n
+
+-- | How an answer tells the undo record of a block from the others of its
+-- file ('answerFor').
+data Rule
+  = -- | by the coins that the store holds for the block (@firstFit@)
+    ByCoins
+  | -- | by its shape, if only one does (@ownUndo@): for a block that the
+    -- node has
+    ByShape
+  deriving (Eq)
+
+-- | An answer of 'answerFor'.
+data Answer (n :: Net) = Answer
+  { located :: !Located,
+    block :: !(Block n),
+    -- | the undo record was taken because no other record that the watch
+    -- holds could be the block's: true only if the watch holds the
+    -- block's own
+    alone :: !Bool
+  }
 
 -- | What 'locate' answers for a block, from the records of the watch, or
 -- from the place recorded for it in a block file left for good.
@@ -1212,30 +1259,37 @@ answerFor ::
   Spends ->
   Memo n ->
   Watch ->
+  Rule ->
   Maybe RecordedPlaces ->
   BlockHash ->
-  Attempt WatchFailure (Either NotYet (Located, Block n))
-answerFor folder spends memo watch recorded hash = case blockPlace of
+  Attempt WatchFailure (Either NotYet (Answer n))
+answerFor folder spends memo watch rule recorded hash = case blockPlace of
   Nothing -> pure (Left NotWritten)
   Just place -> do
     whole <- wholeAt place
     case whole of
       Left why -> pure (Left (BlockNotWhole place why))
       Right block
-        | hash == watch.genesis -> pure (Right (located block place Nothing))
+        | hash == watch.genesis -> pure (Right (answer block place Nothing False))
         | otherwise -> do
             let entries = length block.txs - 1
             copy <- copyOfRecorded folder memo watch block place.file (recorded >>= (.undo))
             case copy of
-              Just u -> pure (Right (located block place (Just u)))
+              Just u -> pure (Right (answer block place (Just u) False))
               Nothing ->
-                firstFit folder spends memo block place.file (undoCandidates watch place.file entries) <&> \case
-                  Left op -> Left (SpendsUnknown place op)
-                  Right fit -> maybe (Left (NoUndoYet place)) (Right . located block place . Just . (.place)) fit
+                let candidates = undoCandidates watch place.file entries
+                 in ownUndo folder spends memo watch rule block place.file candidates <&> \case
+                      Left op -> Left (SpendsUnknown place op)
+                      Right Nothing -> Left (NoUndoYet place)
+                      Right (Just (u, alone)) -> Right (answer block place (Just u.place) alone)
   where
     blockPlace = leftForGoodCopy watch ((.block) <$> recorded) <|> firstCopy watch hash
-    located block place undo =
-      (Located {hash, parent = block.header.prev, block = place, undo, txCount = length block.txs}, block)
+    answer block place undo alone =
+      Answer
+        { located = Located {hash, parent = block.header.prev, block = place, undo, txCount = length block.txs},
+          block,
+          alone
+        }
     -- the block at a place, read whole once in a look
     wholeAt place =
       Map.lookup place <$> inLook (readIORef memo.wholes) >>= \case
@@ -1389,6 +1443,60 @@ data Coin = Coin
     made :: !(Maybe (Word32, Bool))
   }
   deriving (Eq, Show)
+
+-- | The undo record of a block among these of its file, and whether it was
+-- taken for being the only one that can be the block's.
+--
+-- Nothing in an undo record names its block: the node leaves the coinbase
+-- out of it, and its checksum names the parent. But the node writes a
+-- block's undo record before it puts the block on its chain. So for a block
+-- that the node has, a watch that walked the undo file after the node said
+-- so, from the cursor to the end, holds the block's own record, and that
+-- record is one of those whose checksum fits the parent and which have the
+-- block's shape (@undoFitting@). If all of those are the same bytes, they
+-- are the block's, and the store's database is not asked. If they differ,
+-- the node connected another block of the same parent and shape, and the
+-- coins tell the two (@firstFit@).
+--
+-- Before that walk the only one held can be such a sibling's: the caller
+-- walks, and asks again ('locateAhead').
+--
+-- The walk reads each record of the file above the cursor for each block,
+-- and the coins cost reads of the database for each input. A block with
+-- fewer inputs than the watch holds records in its file is told by its
+-- coins, so that a file of very many small blocks is not walked for each
+-- of them.
+ownUndo ::
+  WatchFolder n ->
+  Spends ->
+  Memo n ->
+  Watch ->
+  Rule ->
+  Block n ->
+  Int ->
+  [Held] ->
+  Attempt WatchFailure (Either OutPoint (Maybe (Held, Bool)))
+ownUndo folder spends memo watch rule block number candidates
+  | rule == ByCoins || records > inputs = byCoins
+  | otherwise =
+      catMaybes <$> mapM shaped candidates >>= \case
+        [] -> pure (Right Nothing)
+        (record, bytes) : others
+          | all ((== bytes) . snd) others -> pure (Right (Just (record, True)))
+          | otherwise -> byCoins
+  where
+    byCoins = fmap (fmap (,False)) <$> firstFit folder spends memo block number candidates
+    records = maybe 0 (IntMap.size . (.byEnd)) (IntMap.lookup number watch.seenUndo)
+    inputs = sum [length tx.inputs | tx <- drop 1 block.txs]
+    -- the bytes of a record, if it has the block's shape: read once in a
+    -- look
+    shaped record =
+      Map.lookup record.place <$> inLook (readIORef memo.shaped) >>= \case
+        Just bytes -> pure (Just (record, bytes))
+        Nothing -> do
+          fitting <- undoFitting folder block record.place
+          forM_ fitting (inLook . modifyIORef' memo.shaped . Map.insert record.place)
+          pure ((record,) <$> fitting)
 
 -- | The first of these undo records of a file that is the block's: its
 -- checksum fits the block's parent, and each of its coins is the output

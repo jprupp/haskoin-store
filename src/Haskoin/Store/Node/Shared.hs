@@ -337,8 +337,8 @@ fetchBlock self since recorded hash =
   atRecorded >>= \case
     Just fetched -> pure fetched
     Nothing ->
-      -- the undo record is told by the coins that the store holds, not
-      -- by the one recorded ('Haskoin.Store.Node.Watch.locate'). The look
+      -- the undo record is told by its shape or by the coins that the store
+      -- holds, not by the one recorded ('Haskoin.Store.Node.Watch.locate'). The look
       -- read the block whole, with the checks of 'checkBytes': it is not
       -- read again
       let blockOnly val = BlockFileVal {block = val.block, undo = Nothing}

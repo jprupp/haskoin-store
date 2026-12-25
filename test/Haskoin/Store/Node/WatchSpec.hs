@@ -572,11 +572,16 @@ madeSpends _ ops = pure (Just Spent {height = 1, coins = map (const (Just coin))
     coin = Coin {output = madeCoin.output, made = Just (madeCoin.height, madeCoin.coinbase)}
 
 -- | The watch of a folder of siblings ('writeSiblings'), and each sibling
--- with its places.
-withSiblings :: [Int] -> (FilePath -> WatchFolder 'BtcRegTest -> Watch -> [(BlockHash, BlockFileVal)] -> IO a) -> IO a
-withSiblings spent action =
+-- with its places. Those that spend more outputs in common than the file has
+-- undo records are told by their shape first, the others by their coins.
+withSiblings ::
+  Int ->
+  [Int] ->
+  (FilePath -> WatchFolder 'BtcRegTest -> Watch -> [(BlockHash, BlockFileVal)] -> IO a) ->
+  IO a
+withSiblings common spent action =
   withSystemTempDirectory "haskoin-store-watch-siblings-" $ \dir -> do
-    made <- writeSiblings dir spent
+    made <- writeSiblings dir common spent
     folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
     watch <- started folder
     action dir folder watch made
@@ -589,32 +594,69 @@ siblingsSpec = describe "blocks of one parent of the same shape" $ do
   it "each get their own undo record, not that of a stale sibling before it in the file" $
     -- the stale block spends the output of 1000 satoshis, the block of the
     -- chain that of 2000
-    withSiblings [0, 1] $ \_ folder watch made -> case made of
+    withSiblings 0 [0, 1] $ \_ folder watch made -> case made of
       [(_, stale), (hash, own)] -> do
         (_, answers) <- follow folder watch [hash]
         map (fmap (.undo)) answers `shouldBe` [Right own.undo]
         stale.undo `shouldNotBe` own.undo
       _ -> fail "not two siblings"
   it "are given the first of twin undo records, the same bytes" $
-    withSiblings [0, 0] $ \dir folder watch made -> case made of
+    withSiblings 8 [0, 0] $ \dir folder watch made -> case made of
       [(_, first), (hash, own)] -> do
         (_, answers) <- follow folder watch [hash]
         map (fmap (.undo)) answers `shouldBe` [Right first.undo]
         same <- (==) <$> traverse (undoBytesAt dir) first.undo <*> traverse (undoBytesAt dir) own.undo
         same `shouldBe` True
       _ -> fail "not two siblings"
+  it "are told without the coins of the store when all the records that fit are the same bytes" $
+    withSiblings 8 [0, 0] $ \_ folder watch made -> do
+      let noSpends _ _ = fail "the store was asked for coins"
+      (_, answers) <- followWith noSpends folder watch (map fst made)
+      length [() | Right _ <- answers] `shouldBe` 2
+  it "get their own record when a walk before saw only a stale sibling's" $
+    onlyStale $
+      \file bytes _ own -> B.writeFile file (B.take own.offset bytes)
+  it "get their own record when a walk before saw another in its place" $
+    onlyStale $ \file bytes stale own ->
+      B.writeFile file . B.concat $
+        [B.take (own.offset - 8) bytes, B.take (own.size + 40) (B.drop (stale.offset - 8) bytes)]
+  it "are not given a sibling's record when the node started again since the last update" $
+    withSiblings 8 [0, 1] $ \dir folder _ made -> case made of
+      [_, (hash, BlockFileVal {undo = Just own})] -> do
+        let file = dir </> fileName UndoFile own.file
+        bytes <- B.readFile file
+        B.writeFile file (B.take (own.offset - 8) bytes)
+        watch <- (.watch) <$> (updated folder =<< started folder)
+        reopen dir
+        (_, answers) <- locateAll folder watch [hash]
+        case answers of
+          [Left (NoUndoYet _)] -> pure ()
+          other -> expectationFailure ("not refused: " <> show other)
+      _ -> fail "not two siblings"
+  it "are not given a sibling's record when the node may have forgotten them" $
+    withSiblings 8 [0, 1] $ \dir folder _ made -> case made of
+      [_, (hash, BlockFileVal {undo = Just own})] -> do
+        let file = dir </> fileName UndoFile own.file
+        bytes <- B.readFile file
+        B.writeFile file (B.take (own.offset - 8) bytes)
+        watch <- started folder
+        (_, answer) <- orFailWith =<< locate folder (folderSpends folder.blocks) watch MaybeForgotten Nothing hash
+        case answer of
+          Left (NoUndoYet _) -> pure ()
+          other -> expectationFailure ("not refused: " <> show (fmap fst other))
+      _ -> fail "not two siblings"
   it "each get an undo record of their own bytes, whatever their number, coins and order in the file" $
-    forAll drawn ownUndo
+    conjoin [forAll drawn (ownUndo 8), forAll drawn (ownUndo 0)]
   -- the edges: all twins, as many siblings as can be, asked in the order
   -- of the file and against it, and twins beside one of their own
   it "each get an undo record of their own bytes, all twins, five, and twins beside another" $
     once . conjoin $
       map
-        ownUndo
+        (ownUndo 8)
         [([0, 0, 0], [2, 1, 0]), ([0, 1, 2, 3, 0], [4, 3, 2, 1, 0]), ([3, 3], [0, 1]), ([1, 2, 1], [1, 0, 2])]
   where
-    ownUndo (spent, order) =
-      ioProperty . withSiblings spent $ \dir folder watch made -> do
+    ownUndo common (spent, order) =
+      ioProperty . withSiblings common spent $ \dir folder watch made -> do
         let asked = map (made !!) order
         (_, answers) <- follow folder watch (map fst asked)
         got <- forM answers $ \case
@@ -622,6 +664,19 @@ siblingsSpec = describe "blocks of one parent of the same shape" $ do
           Left notYet -> fail (show notYet)
         own <- forM asked $ \(_, val) -> traverse (undoBytesAt dir) val.undo
         pure (counterexample (show (spent, order)) (got == own))
+    -- the watch walks an undo file that is not yet as the node leaves it;
+    -- the node then writes the block's own record, and the block is asked
+    -- for with no update between
+    onlyStale prepare = withSiblings 8 [0, 1] $ \dir folder _ made -> case made of
+      [(_, BlockFileVal {undo = Just stale}), (hash, BlockFileVal {undo = Just own})] -> do
+        let file = dir </> fileName UndoFile own.file
+        bytes <- B.readFile file
+        prepare file bytes stale own :: IO ()
+        watch <- (.watch) <$> (updated folder =<< started folder)
+        B.writeFile file bytes
+        (_, answers) <- locateAll folder watch [hash]
+        map (fmap (.undo)) answers `shouldBe` [Right (Just own)]
+      _ -> fail "not two siblings with undo records"
     -- the output that each sibling spends, in the order of the file, and
     -- the order in which they are asked for
     drawn = do

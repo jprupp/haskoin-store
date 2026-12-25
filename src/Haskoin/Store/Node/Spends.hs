@@ -17,7 +17,10 @@
 -- not the block. After a reorganisation between two blocks of one parent,
 -- both records fit either block, and the stale one's comes first in the
 -- file. The coins that the record holds are what tell them apart: those
--- of the block's own record are the outputs that its inputs spend.
+-- of the block's own record are the outputs that its inputs spend. The
+-- watch asks for them only when it holds more than one record that can be
+-- the block's, or cannot be sure that it holds the block's own
+-- ("Haskoin.Store.Node.Watch").
 --
 -- = The view
 --
