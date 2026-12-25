@@ -101,18 +101,20 @@ folderSpends folder parent ops = do
 
 -- | A folder of regtest block files, with a block index that never
 -- changes, that holds the genesis block, a block that makes four outputs
--- of 1000, 2000, 3000 and 4000 satoshis, and then blocks on that one, in
+-- of 1000, 2000, 3000 and 4000 satoshis, and as many more as asked, and
+-- then blocks on that one, in
 -- the order given, each with an undo record: one for each number, with a
--- transaction that spends the output of that number. Each is the block
+-- transaction that spends the output of that number, and then all of those
+-- asked for. Each is the block
 -- and the undo record that the node writes when it connects it: blocks of
 -- one parent that a node connected in turn, as in reorganisations between
 -- them. Two blocks that spend the same output are twins: their undo
 -- records are the same bytes. Gives each of these blocks, with its places.
-writeSiblings :: FilePath -> [Int] -> IO [(BlockHash, BlockFileVal)]
-writeSiblings dir spent = do
+writeSiblings :: FilePath -> Int -> [Int] -> IO [(BlockHash, BlockFileVal)]
+writeSiblings dir common spent = do
   writer <- newChainWriter btcRegTest dir 1000000
   let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
-      outputs = coinbase 1 [TxOut (Satoshi (1000 * k)) "\x51" | k <- [1 .. 4]]
+      outputs = coinbase 1 [TxOut (Satoshi (1000 * k)) "\x51" | k <- [1 .. 4 + fromIntegral common]]
       funding = child genesis.header 1 outputs []
       sibling n coin =
         child
@@ -121,7 +123,7 @@ writeSiblings dir spent = do
           (coinbase (100 + n) [TxOut (Satoshi 5000000000) "\x51"])
           [ Tx
               1
-              [TxIn (OutPoint (txHash outputs) (fromIntegral coin)) "" (Sequence maxBound)]
+              [TxIn (OutPoint (txHash outputs) (fromIntegral k)) "" (Sequence maxBound) | k <- coin : [4 .. 3 + common]]
               [TxOut (Satoshi 1) "\x51"]
               []
               (LockTime 0)

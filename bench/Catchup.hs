@@ -149,7 +149,7 @@ run plan dir = do
   let measured = reverse heavy
   t2 <- getMonotonicTime
   printf
-    "heavy: %d blocks of %d transactions, %d inputs and %d outputs on average, written in %.1f s\n"
+    "heavy: %d blocks of about %d transactions, %d inputs and %d outputs on average, written in %.1f s\n"
     (length measured)
     (plan.txs + 1)
     (sum (map (.inputs) measured) `div` max 1 (length measured))
@@ -409,7 +409,7 @@ heavyStep ::
   ((Seq Spendable, BlockNode, Int), [Written]) ->
   Int ->
   IO ((Seq Spendable, BlockNode, Int), [Written])
-heavyStep w rng plan ((pool0, parent, fresh0), acc) _ = do
+heavyStep w rng plan ((pool0, parent, fresh0), acc) n = do
   let height = parent.height + 1
       window = 10 * plan.txs * 5 `div` 2
   state <- newIORef (pool0, 0 :: Int, fresh0 + 2)
@@ -458,7 +458,9 @@ heavyStep w rng plan ((pool0, parent, fresh0), acc) _ = do
         let made = Seq.fromList [Spendable (OutPoint h i) (Utxo o height False) | (i, o) <- zip [0 ..] tx.outputs]
         writeIORef state (pool <> made, here + nOut, fresh)
         return (tx, [u | Spendable _ u <- spent])
-  made <- mapM (const transaction) [1 .. plan.txs]
+  -- no two blocks of the same count, as hardly any in a file of the node:
+  -- the undo records of one count are all tried for each block
+  made <- mapM (const transaction) [1 .. max 1 (plan.txs + n - plan.blocks `div` 2)]
   (pool, _, fresh) <- readIORef state
   let cbScript = script (firstFresh + fresh0 + 1)
       cb = coinbaseAt height cbScript

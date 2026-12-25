@@ -183,9 +183,9 @@ When the node announces a new best block:
    files from the same number. It reads about 100 bytes a record, and each
    record once while the node runs: at the tip, one record.
 2. It **locates** the block: its first copy in the order of the files, and
-   the first undo record of the same file that is the block's: its
-   checksum fits the block's parent, and its coins are the outputs that
-   the block spends (see "Which undo record" below). A copy past what the
+   the undo record of the same file that is the block's: the only one that
+   can be, or else the first whose coins are the outputs that the block
+   spends (see "Which undo record" below). A copy past what the
    node is known to have written in this instance is walked again from
    there first (see below).
 3. If the block or its undo record is not there yet, the store is told
@@ -197,7 +197,7 @@ When the node announces a new best block:
 A block is the bytes whose header has its hash and whose transactions
 hash to the header's merkle root. An undo record is the bytes whose
 checksum fits the block's parent and whose coins are the outputs that the
-block spends. Nothing else is checked: the node is the judge of the chain.
+block spends, or the only ones that can be the block's. Nothing else is checked: the node is the judge of the chain.
 
 ### Which undo record
 
@@ -208,10 +208,20 @@ one's record first, and both records lie in the same file. If the store did not 
 came and went between two walks, or the store restarted in between), the block of the chain would get its
 sibling's record, and reads of its transactions would give the sibling's coins as the outputs spent.
 
-So a record is the block's only if every one of its coins is the output its input spends: the amount, the
-script, the height, and whether a coinbase made it, as the store holds them (`firstFit` of
-`Haskoin.Store.Node.Watch`). The outputs come from the store's database as of the block's parent
-(`Haskoin.Store.Node.Spends`), and from the block itself for those it makes:
+**The only one that fits.** Nothing in an undo record names its block: the node leaves the coinbase, whose id
+would, out of it. But the node writes a block's undo record before it puts the block on its chain. So once the
+node has the block, a walk of the undo file from the cursor to its end finds the block's own record. The store
+then takes the records whose checksum fits the parent and that have the block's shape: as many coins for each
+transaction as it has inputs. If there is only one, or all are the same bytes, that is the block's record, and
+nothing else is asked (`ownUndo` of `Haskoin.Store.Node.Watch`). This is nearly every block. It holds only for
+a block that the running node has: if the node started again since the last update of the watch, or may have
+forgotten the block, the coins tell. They also tell for a block with fewer inputs than the watch holds undo
+records in its file, so that a file of very many small blocks is not walked for each of them.
+
+**The coins.** When records of two blocks fit, a record is the block's only if every one of its coins is the
+output its input spends: the amount, the script, the height, and whether a coinbase made it, as the store
+holds them (`firstFit` of `Haskoin.Store.Node.Watch`). The outputs come from the store's database as of the
+block's parent (`Haskoin.Store.Node.Spends`), and from the block itself for those it makes:
 
 - **Taking a block in.** The follower takes back the blocks of the branch the node left before it looks for a
   block of the new one, and looks for each block when its parent is the store's best block
@@ -233,7 +243,7 @@ block's recorded undo record itself, so the check finds the record by its own by
 2. It finds the copies of that record among the records the watch holds, by the first 8 bytes of the checksum.
    The first copy in file order is the answer: the recorded record, or a twin before it.
 3. If the recorded record does not fit, or the watch holds no copy of it, the look tries every record of the
-   block's count of entries, with the coins of the database, as above.
+   block's count of entries, as above.
 
 An output that neither gives is unknown, and nothing stands in for it: the record is not told
 (`SpendsUnknown`), and the follower stops as for an undo record that is not written yet and looks again when
@@ -256,8 +266,9 @@ answers twice: the first answer finds the places, then the store walks the gaps 
 node wrote an earlier copy over a leftover, and the look answers again on what the walk found (step 2 above).
 Reading everything anew each time would cost more than the import, so a look keeps what it read whole
 (`locate` and its `Memo` in `Haskoin.Store.Node.Watch`): the block read at a place with its hash and merkle
-root checked, the coins the block spends (the database does not change during a look), and whether the undo
-record at a place fits the block. The look gives the block it read to `fetchBlock`, which reads it no more.
+root checked, the undo records of the block's shape, and, if they were needed, the coins the block spends (the
+database does not change during a look) and whether the undo record at a place holds them. The look gives the
+block it read to `fetchBlock`, which reads it no more.
 
 The second answer does not see bytes that the node writes over a place in the milliseconds between the two
 answers. They could change right after the look anyway: what a look finds was true when it read it, and every

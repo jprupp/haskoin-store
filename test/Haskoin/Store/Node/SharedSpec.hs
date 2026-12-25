@@ -439,7 +439,7 @@ spec = describe "The node's files shared by a store" $ do
     -- chain is looked for again
     let checkedIn spent action =
           withSystemTempDirectory "haskoin-store-shared-siblings-" $ \dir -> do
-            made <- writeSiblings dir spent
+            made <- writeSiblings dir 8 spent
             withSharedIn dir $ \shared -> do
               since <- startsSeen shared
               action shared (\(h, val) -> checkRecorded shared since h (Just val)) made

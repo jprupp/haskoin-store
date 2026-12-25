@@ -1772,12 +1772,14 @@ answered from the fleet's cache.
   outputs that a block makes and spends are sorted once, by numbers, where
   each went into several maps with long keys: 301 to 124 ms for a block of
   3,500 transactions. The records are the same.
-- **A block is found in the node's files in little more than half the time.**
-  The check that an undo record is the block's own read and decoded a whole
-  transaction for each output that the block spends. It now reads each
-  transaction once and takes only those outputs from it: 247 to about 140 ms
-  for a block of 3,500 transactions in the benchmark of catching up. The
-  check itself is the same.
+- **A block is found in the node's files about five times faster.** The
+  undo record of a block names only the block's parent, so the store
+  compared every coin of the record with the output spent, and read a whole
+  transaction for each. Now it takes the record without that when it is the
+  only one in the file that can be the block's, which is nearly always. When
+  two blocks of one parent have records of the same shape, it still compares
+  the coins, and reads each transaction once for all its outputs: 250 to 50
+  ms for a block of 3,500 transactions in the benchmark of catching up.
 - **A block is imported in stages, several times faster.** A full block took
   a store of mainnet 13 to 18 seconds, with its disk and half its cores idle.
   Now the hashes, addresses and sizes are worked out once on all cores; every
