@@ -228,7 +228,9 @@ stageCoins outputs stage records count =
                 then go (i + 1) height n
                 else do
                   tx <- complement <$> peekBE32 record addressKeySize
-                  here <- if inBlock height tx then pure height else blockOf tx
+                  when (fromIntegral tx >= VS.last firsts) $
+                    refuse "the coins" "an output is of a transaction past those of the chain"
+                  let here = blockFrom firsts height (fromIntegral tx)
                   coin <- isUnspent outputs here position
                   when coin $ do
                     let to = found `plusPtr` (stagedSize * n)
@@ -245,20 +247,34 @@ stageCoins outputs stage records count =
       one : _ : _ -> fromIntegral ((2 ^ (32 :: Int)) `div` (one.after - one.first))
       _ -> 1
     firsts = outputs.firstTxs
-    inBlock height tx =
-      VS.unsafeIndex firsts height <= fromIntegral tx && fromIntegral tx < VS.unsafeIndex firsts (height + 1)
-    -- the last height whose first transaction is not above this one
-    blockOf :: Word32 -> IO Int
-    blockOf tx
-      | fromIntegral tx >= VS.last firsts = refuse "the coins" "an output is of a transaction past those of the chain"
-      | otherwise = pure (search 0 (VS.length firsts - 1))
+
+-- | The height of the block of a transaction, which the chain has, by the
+-- first transaction of each height and, after them, the count of all. It is
+-- the last height whose first transaction is not above this one. The search
+-- starts at a height that is likely near, in steps that double.
+blockFrom :: VS.Vector Word64 -> Int -> Word64 -> Int
+blockFrom firsts near tx
+  | firstOf near > tx = down near 1
+  | otherwise = up near 1
+  where
+    firstOf = VS.unsafeIndex firsts
+    -- not above at the low height, above at the high one
+    up !low !step
+      | firstOf high <= tx = up high (2 * step)
+      | otherwise = search low high
       where
-        search !low !high
-          | high - low <= 1 = low
-          | VS.unsafeIndex firsts middle <= fromIntegral tx = search middle high
-          | otherwise = search low middle
-          where
-            middle = (low + high) `div` 2
+        high = min (VS.length firsts - 1) (low + step)
+    down !high !step
+      | firstOf low > tx = down low (2 * step)
+      | otherwise = search low high
+      where
+        low = max 0 (high - step)
+    search !low !high
+      | high - low <= 1 = low
+      | firstOf middle <= tx = search middle high
+      | otherwise = search low middle
+      where
+        middle = (low + high) `div` 2
 
 -- | The memory, in bytes, of a range whose file has this size, beside that of
 -- the writer.

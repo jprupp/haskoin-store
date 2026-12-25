@@ -176,7 +176,7 @@ addressRows path bits count also give = do
       | otherwise = do
           key <- peekByteOff at 0
           keyEnd <- peekByteOff at 8
-          (balance, next) <- totals key keyEnd at end
+          Totals balance next <- totals key keyEnd at end
           copyBytes out at addressKeySize
           pokeBE32 out addressKeySize 0
           pokeBalance balance (out `plusPtr` valueAt)
@@ -188,14 +188,14 @@ addressRows path bits count also give = do
     -- The balance of the address of this key, whose address records start at
     -- a place, and the end of them. The newest is first, so the amount is
     -- below zero, around the end of the numbers, until the outputs are added
-    totals :: Word64 -> Word32 -> Ptr Word8 -> Ptr Word8 -> IO (BalVal, Ptr Word8)
+    totals :: Word64 -> Word32 -> Ptr Word8 -> Ptr Word8 -> IO Totals
     totals key keyEnd start end = go start 0 0 0 0 0
       where
-        go :: Ptr Word8 -> Word64 -> Word64 -> Word64 -> Word64 -> Word64 -> IO (BalVal, Ptr Word8)
+        go :: Ptr Word8 -> Word64 -> Word64 -> Word64 -> Word64 -> Word64 -> IO Totals
         go !at !before !confirmed !utxo !txs !received = do
           mine <- if at < end then sameKey at else pure False
           if not mine
-            then pure (BalVal {confirmed, unconfirmed = 0, utxo, txs, received}, at)
+            then pure (Totals BalVal {confirmed, unconfirmed = 0, utxo, txs, received} at)
             else do
               -- above every inverted number of 4 bytes, so never 'before'
               -- the first one
@@ -221,39 +221,39 @@ addressRows path bits count also give = do
           let sp = spanOf bits number
           copyBytes out at addressKeySize
           pokeBE32 out addressKeySize (complement sp)
-          (next, after) <- row sp at end (out `plusPtr` valueAt)
+          Row next after <- row sp at end (out `plusPtr` valueAt)
           closeRecord out after >>= nextRecord buffer >>= rows buffer next end
 
-    -- Writes the entries of a span, and gives the end of what it read and
-    -- of what it wrote
-    row :: Word32 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO (Ptr Word8, Ptr Word8)
-    row sp !at !end !out
-      | at >= end = pure (at, out)
-      | otherwise = do
-          number <- numberAt at
-          if spanOf bits number /= sp
-            then pure (at, out)
-            else do
-              (entry, next) <- transaction number at end
-              pokeEntry bits entry out >>= row sp next end
-
-    -- The entry of a transaction, from its address records
-    transaction number start end = go start 0 0
+    -- Writes the entries of a span: one for each transaction, of all its
+    -- address records, which are together
+    row :: Word32 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO Row
+    row sp start end = \out -> numberAt start >>= \number -> go start number 0 0 out
       where
-        go !at !paid !spent = do
-          same <- if at < end then (== number) <$> numberAt at else pure False
-          if not same
-            then pure (Entry {number, paid, spent}, at)
-            else do
-              amount <- peekBE64 at 16
-              kind <- peekBE32 at 24
-              let next = at `plusPtr` recordSize
-              if kind == spend
-                then go next paid (spent + amount)
-                else go next (paid + amount) spent
+        go :: Ptr Word8 -> Word64 -> Word64 -> Word64 -> Ptr Word8 -> IO Row
+        go !at !number !paid !spent !out
+          | at >= end = Row at <$> pokeEntry bits Entry {number, paid, spent} out
+          | otherwise = do
+              here <- numberAt at
+              if here == number
+                then do
+                  amount <- peekBE64 at 16
+                  kind <- peekBE32 at 24
+                  let next = at `plusPtr` recordSize
+                  if kind == spend
+                    then go next number paid (spent + amount) out
+                    else go next number (paid + amount) spent out
+                else do
+                  after <- pokeEntry bits Entry {number, paid, spent} out
+                  if spanOf bits here == sp then go at here 0 0 after else pure (Row at after)
 
     numberAt :: Ptr Word8 -> IO Word64
     numberAt at = fromIntegral . complement <$> peekBE32 at 12
+
+-- | The balance of an address, and the end of its address records.
+data Totals = Totals !BalVal !(Ptr Word8)
+
+-- | The end of the address records of a row, and the end of its entries.
+data Row = Row !(Ptr Word8) !(Ptr Word8)
 
 -- | Writes the size of the value of the record at a place, by the place
 -- where the value ends, and gives the end of the record. The value is moved
