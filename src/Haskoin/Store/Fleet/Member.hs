@@ -241,7 +241,7 @@ import Haskoin.Store.Database.Query.Pooled
     refPagesOf,
     refsPast,
     rowsInHand,
-    withCoinJoin,
+    coinSource,
     withJoin,
   )
 import Haskoin.Store.Database.Reader
@@ -1593,7 +1593,7 @@ answeringFrom m given tip action = case decodeSmall tip of
 --   short ('refsPast'). An offset of one key past its pool passes over
 --   whole ranges of its tree (@rangesPast@).
 -- * __Unspent outputs:__ the pages with coins, and the join of coins
---   ('withCoinJoin'), or the coins in hand if they are few ('coinsPast').
+--   ('coinSource'), or the coins in hand if they are few ('coinsPast').
 -- * __The balances of a key__ come from every page; __its totals__ from
 --   the roots and the pool alone, kept for the other reads of the key in
 --   the request. The balances that a caller gives to a read of its
@@ -1616,9 +1616,9 @@ fleetQuery member pin reader pool = do
         xPubTxPages = \x _ -> keyTxPages q x,
         xPubUnspents = \x _ -> coinPagesFrom q (curry keyedCoin) [x] [],
         walletJoin = joinOf q,
-        walletCoins = \xs as action -> do
+        walletCoins = \xs as -> do
           w <- walletOf q T.Funded xs as
-          withCoinJoin reader Top w.coinParts action
+          coinSource reader Top 0 w.coinParts
       }
 
 -- | What the queries of a request read from ('fleetQuery'), and the totals
@@ -1926,7 +1926,7 @@ data Wallet (n :: Net) = Wallet
     more :: ![More n],
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
-    -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
+    -- ('Haskoin.Store.Database.Query.Pooled.coinSource'); all of a key's are there only if read one was asked
     -- for all its pages, and the loose addresses only with 'Haskoin.Store.XPub.Tree.Funded'
     coinParts :: ![CoinPart n],
     -- | the loose addresses that a key has, with their place: those below

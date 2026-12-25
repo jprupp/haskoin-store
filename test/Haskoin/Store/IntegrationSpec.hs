@@ -158,7 +158,6 @@ import Haskoin.Store.Api.Addresses qualified as Api
     getTokenTxs,
     getTokenUnspent,
   )
-import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
 import Haskoin.Store.Api.Blocks qualified as Api (getBlockBest)
 import Haskoin.Store.Api.Client qualified as Client
 import Haskoin.Store.Api.Errors (ApiError (..))
@@ -209,6 +208,7 @@ import Haskoin.Store.Records (loggingTo)
 import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
+import Haskoin.Store.Web.BinfoParts qualified as BinfoParts
 import Haskoin.Store.Web.Health (dbStatsEndpoint)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State (maxFormBytes)
@@ -2092,7 +2092,7 @@ trialsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 trialsTest env = do
   let described =
         Api.storeApi env.net (apiLimits defaultWebLimits) True
-          <> [document (rawAddrAt n (Api.getBinfoRawAddr @n)) | n <- ["address", "xpub"]]
+          <> [document (rawAddrAt n (BinfoParts.getBinfoRawAddr @n)) | n <- ["address", "xpub"]]
       trials = trialRequests described
   -- the operations tried are those of the reference that the store serves
   (_, reference) <- getJSON env.plain "/openapi.json"

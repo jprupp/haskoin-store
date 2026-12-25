@@ -148,7 +148,7 @@ import Haskoin.Store.Database.Query.Pooled
     PoolReads (..),
     groupRefs,
     pooledRead,
-    withCoinJoin,
+    coinSource,
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withFixed)
@@ -250,7 +250,7 @@ spec = do
       (`withBed` bodiesTest)
   -- The join of a wallet: the histories of the addresses of its keys and of
   -- its loose addresses, and the postings of the pool, merged in one stream
-  -- ('withJoin', 'withCoinJoin'), from two reads of Redis ('walletRead').
+  -- ('withJoin', 'coinSource'), from two reads of Redis ('walletRead').
   describe "the join of a wallet" $ sequential $ aroundAll withRedis $ do
     it "gives the transactions, coins and totals that the scan of the chain and the pool gives" $
       (`withBed` joinTest)
@@ -2155,7 +2155,7 @@ groupsOf r start skip w = withJoin r start skip w.parts w.more (\c -> runConduit
 joined :: (KnownNetwork n) => DatabaseReader n -> Wallet n -> IO (Joined n)
 joined r w = do
   txs <- groupsOf r FromTop 0 w >>= groupRefs r
-  us <- withCoinJoin r Top w.coinParts (\c -> runConduit (c .| sinkList))
+  us <- coinSource r Top 0 w.coinParts >>= \c -> runConduit (c .| sinkList)
   return (Joined txs (map snd us) [(t.summary, t.txs) | t <- w.totals])
 
 -- | What the scan of the chain at the fleet tip and of the pool gives of a

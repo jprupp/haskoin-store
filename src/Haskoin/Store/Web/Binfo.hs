@@ -117,15 +117,16 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Log (Logger (..), logError, logWarn)
+import Haskoin.Store.Web.BinfoParts (inParts)
 import Haskoin.Store.Web.Paging (countLimit)
-import Haskoin.Store.Web.Pieces (evenly, named)
+import Haskoin.Store.Web.Pieces (evenly, named, pieced)
 import Haskoin.Store.Web.State
 import Haskoin.Transaction
 import Haskoin.Util
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types (hContentType, hUserAgent, renderSimpleQuery)
 import Numeric.Natural (Natural)
-import Warpy (Part (..), Stream, stream)
+import Warpy (Part (..), Stream, stream, streamOf, streamUntil)
 
 -- | Historical prices of the coin of the network in a currency at several times. Returns an empty list on failure.
 --
@@ -323,9 +324,13 @@ activeSets st w = (xspecs, addrs)
 -- | The unspent outputs of a wallet, as Blockchain.info: at most 1000, and
 -- only those with as many confirmations as asked. From the join of unspent
 -- outputs of its keys and loose addresses ('walletCoins').
-binfoUnspents :: WebState n -> Pinned n -> Api.BinfoUnspentRequest n -> IO (BinfoUnspents n)
+binfoUnspents ::
+  WebState n ->
+  Pinned n ->
+  Api.BinfoUnspentRequest n ->
+  IO (Stream (Part (BinfoUnspents n) (BinfoUnspent n)))
 binfoUnspents st p r =
-  withMetrics st (.binfoUnspent) $ do
+  do
     checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
         keys = HashSet.toList xspecs
@@ -336,14 +341,21 @@ binfoUnspents st p r =
     -- the confirmations are counted at the block of the request
     height <- requestHeight p
     let mn u = min_conf > u.confirmations
-    bus <-
-      withResult (p.query.walletCoins keys (HashSet.toList addrs)) $ \c ->
-        runConduit $
-          c
+    coins <- p.query.walletCoins keys (HashSet.toList addrs)
+    Pages us more <-
+      conduitPages
+        100
+        ( coins
             .| pickOrigins addrs
             .| mapC (binfoUnspent numtxid height keys)
-            .| (dropWhileC mn >> takeC limit .| sinkList)
-    return (BinfoUnspents bus)
+            .| (dropWhileC mn >> takeC limit)
+        )
+        return
+    let bare = BinfoUnspents []
+        first = Opens bare : map Inside us
+    return $ case more of
+      [] -> streamOf first
+      _ -> streamUntil (return (Just first) : map (fmap (fmap (map Inside))) more)
 
 -- | The origin that @unspent@ gives an output of an address that is both
 -- loose in the wallet and of one of its keys, as master gives it: master
@@ -464,8 +476,41 @@ moved ts = sum [fromIntegral t.paid - fromIntegral t.spent | t <- ts]
 -- of one key, all shown, passes over whole ranges of its chain after the
 -- pool, by what they count for the filter and what they move (@past@ of
 -- t'WalletJoin'), when it has an offset or a filter other than all.
-binfoTxs :: (KnownNetwork n) => StoreRead n -> TxView n -> WalletJoin n -> IO [BinfoTx n]
-binfoTxs q v w = case (w.past, counter) of
+--
+-- The answer is how many transactions the list has, and its pages, read as
+-- they are sent, from the request's view. Those of the pool come first and
+-- are read before the answer begins, all of them: one that is not found is
+-- neither in the list nor in its count.
+binfoTxs :: (KnownNetwork n) => StoreRead n -> TxView n -> WalletJoin n -> IO (Int, [IO [BinfoTx n]])
+binfoTxs q v w = do
+  (pool, chained) <- span (inPool . fst) <$> binfoPicked bodies v w
+  shown <- bodies (map fst pool)
+  let pooled = [made x t | x@(g, _) <- pool, Just t <- [lookupBody g shown]]
+      pages = map snd (pieced txSizes (\xs -> zipWith made xs <$> bodiesThere (map fst xs)) chained)
+  return (length pooled + length chained, [return pooled | not (null pooled)] <> pages)
+  where
+    made (g, bb) = toBinfoTx v.numtxid (addressBook v g) v.prune bb
+    -- the bodies of some groups, by the place of each in the join
+    bodies [] = return HashMap.empty
+    bodies gs = do
+      ts <- found gs
+      return (HashMap.fromList [(groupKey g, t) | (g, Just t) <- zip gs ts])
+    found gs = w.refs gs >>= C.getTransactions q . map (.txid)
+    bodiesThere gs = do
+      ts <- found gs
+      when (any isNothing ts) $
+        throwIO (userError "A wallet names a transaction that its view lacks")
+      return (catMaybes ts)
+
+-- | The transactions that 'binfoTxs' lists, each with the balance before
+-- it, found with a function that reads the bodies of some.
+binfoPicked ::
+  forall n.
+  ([Group n] -> IO (HashMap (Either (UnixTime, TxHash) Word64) (Transaction n))) ->
+  TxView n ->
+  WalletJoin n ->
+  IO [(Group n, Int64)]
+binfoPicked bodies v w = case (w.past, counter) of
   (Just past, Just by)
     | v.whole && (v.offset > 0 || v.filter /= BinfoFilterAll) ->
         runConduit (w.groups .| skipping past by)
@@ -502,9 +547,6 @@ binfoTxs q v w = case (w.past, counter) of
         Just g | inPool g -> (g :) <$> poolGroups
         Just g -> leftover g >> return []
         Nothing -> return []
-    inPool g = case g.at of
-      PoolAt _ _ -> True
-      ChainAt _ -> False
     -- what a range counts for the filter, 'Nothing' for one that must be
     -- read; 'Nothing' for a filter that ranges do not count
     counter :: Maybe (Counted -> Maybe Word64)
@@ -517,11 +559,7 @@ binfoTxs q v w = case (w.past, counter) of
       BinfoFilterMempool -> Nothing
     decided f c = if c.unknown == 0 then Just (fromIntegral (f c)) else Nothing
     page = max 16 (min 1000 (v.offset + v.count))
-    book g = [t | t <- HashMap.elems (touchesOf g), inBook t]
-    inBook t = case t.origin of
-      OfKey {} -> True
-      Loose -> t.address `HashSet.member` v.loose
-    result = moved . book
+    result = moved . bookOf v
     change g = moved (filter v.shown (HashMap.elems (touchesOf g)))
     feeFilter = v.filter `elem` [BinfoFilterSent, BinfoFilterReceived, BinfoFilterMoved]
     -- a filter that passes a transaction of this result, the fee aside: a
@@ -536,10 +574,7 @@ binfoTxs q v w = case (w.past, counter) of
             else do
               fees <- lift (bodies [g | g <- gs, needsFee g])
               let (b', left', picked, stop) = walk b left n (zip gs (map (`lookupBody` fees) gs))
-              shown <- lift (bodies [g | (g, _) <- picked])
-              mapM_
-                yield
-                [toBinfoTx v.numtxid (abook g) v.prune bb t | (g, bb) <- picked, Just t <- [lookupBody g shown]]
+              mapM_ yield picked
               if stop then return Nothing else loop b' left' (n - length picked)
     -- the groups of a chunk that pass the filter after the offset, each with
     -- the balance before it, and whether the list ends in the chunk
@@ -571,18 +606,32 @@ binfoTxs q v w = case (w.past, counter) of
             BinfoFilterMoved -> Just (r == 0)
             BinfoFilterConfirmed -> Just inChain
             BinfoFilterMempool -> if inChain then Nothing else Just True
-    abook g =
-      let m = HashMap.fromList [(t.address, bookEntry v.keys t.origin) | t <- book g]
-       in case v.spare of
-            Just a | HashMap.null m -> HashMap.singleton a Nothing
-            _ -> m
-    -- the bodies of some groups, by the place of each in the join
-    bodies [] = return HashMap.empty
-    bodies gs = do
-      refs <- w.refs gs
-      ts <- C.getTransactions q (map (.txid) refs)
-      return (HashMap.fromList [(groupKey g, t) | (g, Just t) <- zip gs ts])
-    lookupBody g = HashMap.lookup (groupKey g)
+
+-- | The body of a group, of those read.
+lookupBody :: Group n -> HashMap (Either (UnixTime, TxHash) Word64) a -> Maybe a
+lookupBody g = HashMap.lookup (groupKey g)
+
+-- | Whether a group is of the pool.
+inPool :: Group n -> Bool
+inPool g = case g.at of
+  PoolAt _ _ -> True
+  ChainAt _ -> False
+
+-- | The touches of a transaction that are of the wallet.
+bookOf :: TxView n -> Group n -> [Touch n]
+bookOf v g = filter inBook (HashMap.elems (touchesOf g))
+  where
+    inBook t = case t.origin of
+      OfKey {} -> True
+      Loose -> t.address `HashSet.member` v.loose
+
+-- | The address book of a transaction shown.
+addressBook :: TxView n -> Group n -> HashMap (Address n) (Maybe (BinfoXPubPath n))
+addressBook v g = case v.spare of
+  Just a | HashMap.null m -> HashMap.singleton a Nothing
+  _ -> m
+  where
+    m = HashMap.fromList [(t.address, bookEntry v.keys t.origin) | t <- bookOf v g]
 
 -- | Where a group is in its join, to find it again.
 groupKey :: Group n -> Either (UnixTime, TxHash) Word64
@@ -718,9 +767,14 @@ binfoBlocksDay _ p r = do
     infos hs = map toBinfoBlockInfo . catMaybes <$> (mainHashes p.query hs >>= blocks.getBlocks)
 
 -- | The balances and transactions of a wallet, as Blockchain.info.
-binfoMultiAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMultiAddrRequest n -> IO (BinfoMultiAddr n)
+binfoMultiAddr ::
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
+  Api.BinfoMultiAddrRequest n ->
+  IO (Stream (Part (BinfoMultiAddr n) (BinfoAddrForm, BinfoTx n)))
 binfoMultiAddr st p r =
-  withMetrics st (.binfoMultiaddr) $ do
+  do
     checkWallet st r.wallet
     -- the part to show may name others than the wallet, which are read too
     checkNamed st "onlyShow" (length r.onlyShow)
@@ -771,10 +825,10 @@ binfoMultiAddr st p r =
                   [x] -> shownKey x && HashSet.null addrs && null extra
                   _ -> False
               }
-      ftxs <- binfoTxs p.query view w
+      (listed, pages) <- binfoTxs p.query view w
       -- n_tx and n_tx_filtered of the wallet are the number of transactions
       -- in this answer
-      let ntx = fromIntegral (length ftxs)
+      let ntx = fromIntegral listed
           nfiltered = ntx
       let net = st.net
       best <- get_best_block
@@ -808,15 +862,16 @@ binfoMultiAddr st p r =
                 crypto = coin,
                 head = block
               }
-      return
-        BinfoMultiAddr
-          { addresses = baddrs,
-            wallet = wallet,
-            txs = ftxs,
-            info = info,
-            recommendFee = True,
-            cashAddr = cashaddr
-          }
+          bare =
+            BinfoMultiAddr
+              { addresses = baddrs,
+                wallet = wallet,
+                txs = [],
+                info = info,
+                recommendFee = True,
+                cashAddr = cashaddr
+              }
+      inParts bare (map (fmap (map (binfoAddrForm cashaddr,))) pages)
   where
     get_best_block =
       p.query.getBestBlock >>= \case
@@ -892,12 +947,16 @@ binfoCount st i =
 
 -- | The balance and transactions of an address or of an extended key, as
 -- Blockchain.info.
-binfoRawAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoRawAddrRequest n -> IO (BinfoRawAddr n)
+binfoRawAddr ::
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
+  Api.BinfoRawAddrRequest n ->
+  IO (Stream (Part (BinfoRawAddr n) (BinfoTx n)))
 binfoRawAddr st p r =
-  withMetrics st (.binfoAddressRaw) $
-    case r.address of
-      BinfoAddr addr -> do_addr addr
-      BinfoXpub xpub -> do_xpub xpub
+  case r.address of
+    BinfoAddr addr -> do_addr addr
+    BinfoXpub xpub -> do_xpub xpub
   where
     numtxid = not r.txidIndex
     n = binfoCount st r.limit
@@ -910,7 +969,7 @@ binfoRawAddr st p r =
       let amnt = summary.confirmed.get + summary.unconfirmed.get
           view = rawView off [xspec] HashSet.empty (const True) (fromIntegral amnt)
       let hint = fromIntegral (off + n)
-      txs <- withResult (p.query.walletJoin [xspec] [] Nothing Nothing hint) (binfoTxs p.query view)
+      (_, pages) <- withResult (p.query.walletJoin [xspec] [] Nothing Nothing hint) (binfoTxs p.query view)
       -- n_tx is the sum of the counts of the xpub's addresses, not the
       -- number on this page: a transaction counts once for each of the
       -- xpub's addresses that it touches ('xPubTxCount')
@@ -922,15 +981,17 @@ binfoRawAddr st p r =
                 utxo = summary.utxo,
                 received = summary.received,
                 sent = fromIntegral summary.received.get - fromIntegral amnt,
-                txs = txs
+                txs = []
               }
-      return ra
+      inParts ra pages
     do_addr addr = do
       off <- fromIntegral <$> checkOffset st r.offset
       bal <- fromMaybe (zeroBalance addr) <$> p.query.getBalance addr
       let balance = Satoshi (bal.confirmed.get + bal.unconfirmed.get)
           view = rawView off [] (HashSet.singleton addr) (const True) (fromIntegral balance.get)
-      txs <- withResult (p.query.walletJoin [] [addr] Nothing Nothing (fromIntegral (off + n))) (binfoTxs p.query view)
+      (_, pages) <-
+        withResult (p.query.walletJoin [] [addr] Nothing Nothing (fromIntegral (off + n)))
+          (binfoTxs p.query view)
       let ra =
             BinfoRawAddr
               { address = BinfoAddr addr,
@@ -939,9 +1000,9 @@ binfoRawAddr st p r =
                 utxo = bal.utxo,
                 received = bal.received,
                 sent = fromIntegral bal.received.get - fromIntegral balance.get,
-                txs
+                txs = []
               }
-      return ra
+      inParts ra pages
     rawView off keys loose shown balance =
       TxView
         { keys,

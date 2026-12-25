@@ -264,6 +264,7 @@ import Haskoin.Store.Web.Admission
     turned,
   )
 import Haskoin.Store.Web.Binfo
+import Haskoin.Store.Web.BinfoParts qualified as BinfoParts
 import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
 import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
@@ -1574,12 +1575,12 @@ webRoutes config feeds healthKept st n =
     lims = apiLimits st.limits
     -- the endpoints of Blockchain.info exist only on a store with prices
     binfoRoutes pricing =
-      [ long Api.getBinfoMultiAddr binfoMultiAddr,
+      [ streamed Long (.binfoMultiaddr) BinfoParts.getBinfoMultiAddr binfoMultiAddr,
         long Api.getBinfoBalance binfoBalances,
-        long Api.getBinfoRawAddr binfoRawAddr,
-        long (rawAddrAt "address" Api.getBinfoRawAddr) binfoRawAddr,
-        long (rawAddrAt "xpub" Api.getBinfoRawAddr) binfoRawAddr,
-        long Api.getBinfoUnspent binfoUnspents,
+        streamed Long (.binfoAddressRaw) BinfoParts.getBinfoRawAddr binfoRawAddr,
+        streamed Long (.binfoAddressRaw) (rawAddrAt "address" BinfoParts.getBinfoRawAddr) binfoRawAddr,
+        streamed Long (.binfoAddressRaw) (rawAddrAt "xpub" BinfoParts.getBinfoRawAddr) binfoRawAddr,
+        streamed Long (.binfoUnspent) BinfoParts.getBinfoUnspent binfoUnspents,
         short Api.getBinfoRawTx binfoTx,
         binfoBlockRoute,
         short Api.getBinfoLatest binfoLatest,
