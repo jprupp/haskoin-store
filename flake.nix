@@ -38,7 +38,7 @@
     # TEMPORARY: sediment, the store's folder of flat files, from its master
     # until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/715b824e57b51e9cdda1266fbba7a113fb125a5c";
+      url = "github:jprupp/sediment/f80e1e46eaf5d7ac4959de7b31feaa1c028441be";
       flake = false;
     };
     warpy = {
