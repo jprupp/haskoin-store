@@ -26,7 +26,6 @@ module Haskoin.Store.Web.Blocks
   )
 where
 
-import Conduit (ConduitT, liftIO, yield)
 import Control.Exception (throwIO)
 import Control.Monad ((<=<))
 import Data.ByteString (ByteString)
@@ -36,7 +35,6 @@ import Data.Maybe (catMaybes)
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
-import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -49,7 +47,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Web.Pieces (named, pagesStream)
+import Haskoin.Store.Web.Pieces (Sizes, evenly, named)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy (Stream, stream, streamEncoded)
@@ -66,12 +64,13 @@ handleBlock st p (GetBlock h (NoTx noTx)) = withMetrics st (.block) $ do
 
 -- | Blocks by hash, in their order, leaving out unknown ones.
 knownBlocks :: Pinned n -> Bool -> [H.BlockHash] -> IO [BlockData n]
-knownBlocks p notx = fmap catMaybes . mapM (coinbaseOnly notx p.query).getBlock
+knownBlocks p notx = fmap catMaybes . (coinbaseOnly notx p.query).getBlocks
 
 -- | How many blocks of a list are read at once: one with the ids of its
--- transactions, which can be thousands, and many without them.
-blocksAtOnce :: Bool -> Int
-blocksAtOnce notx = if notx then 64 else 1
+-- transactions, which can be thousands, and many without them, whose reads
+-- wait for the drive together ('Haskoin.Store.Common.getBlocks').
+blocksAtOnce :: Bool -> Sizes
+blocksAtOnce notx = evenly (if notx then 64 else 1)
 
 -- | Handler for @GET \/blocks?blocks=…@: several blocks by hash, each once,
 -- read as they are sent.
@@ -113,7 +112,9 @@ handleBlockBestRaw _ p _ =
     Just h -> stream <$> getRawBlock p h
 
 -- | Handler for @GET \/block\/latest@: the best block and its ancestors, up
--- to 100 blocks, read as they are sent.
+-- to 100 blocks, read as they are sent: those of the main chain at the
+-- heights below it, which are in memory, so that no block waits for the
+-- header of the one after it. The genesis block is not listed.
 handleBlockLatest ::
   WebState n ->
   Pinned n ->
@@ -122,16 +123,13 @@ handleBlockLatest ::
 handleBlockLatest _ p (GetBlockLatest (NoTx notx)) =
   p.query.getBestBlock >>= \case
     Nothing -> throwIO ThingNotFound
-    Just best ->
-      pagesStream <$> conduitPages (blocksAtOnce notx) (hashes 100 best) (knownBlocks p notx)
+    Just best -> do
+      top <- maybe (throwIO ThingNotFound) return =<< p.query.getBlockHeight best
+      let heights = takeWhile (> 0) (take 100 (iterate pred' top))
+      named (blocksAtOnce notx) (knownBlocks p notx <=< mainHashes p.query) heights
   where
-    -- the genesis block is not listed
-    hashes :: Int -> H.BlockHash -> ConduitT () H.BlockHash IO ()
-    hashes 0 _ = return ()
-    hashes left h =
-      liftIO (p.query.getBlockHead h) >>= \case
-        Just b | b.height > 0 -> yield h >> hashes (left - 1) b.header.prev
-        _ -> return ()
+    -- the heights end at 0, below which there is no number
+    pred' h = if h == 0 then 0 else h - 1
 
 -- | Handler for @GET \/block\/height\/:height@: the blocks at a height.
 handleBlockHeight ::

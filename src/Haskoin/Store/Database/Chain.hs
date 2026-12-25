@@ -119,7 +119,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -156,7 +156,7 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
 import Haskoin.Store.Common (Pages, PagesOf (..), orderedPages)
-import Haskoin.Store.Cores (Fan, Grain (..), shared)
+import Haskoin.Store.Cores (Fan, Grain (..), manyReads, shared)
 import Haskoin.Store.Data
   ( Balance,
     BlockData,
@@ -698,7 +698,7 @@ numbersTogether ::
   [(Address n, Maybe Word64, Int)] ->
   IO (VU.Vector Word64)
 numbersTogether fan c known asked = do
-  found <- shared fan Grain {least = 16, size = 4} (fmap union . mapM numbers) asked
+  found <- shared fan Grain {least = 16, size = 4} (fmap union . manyReads numbers) asked
   return (union (known <> found))
   where
     numbers (a, from, most) = do
@@ -887,7 +887,7 @@ findTx c th = do
 -- | Those of some transactions that the main chain has, in their order.
 findTxs :: Chain n -> [TxHash] -> IO [(TxHash, Placed)]
 findTxs c ths = do
-  found <- catMaybes <$> mapM (\th -> fmap (th,) <$> findTx c th) ths
+  found <- catMaybes <$> manyReads (\th -> fmap (th,) <$> findTx c th) ths
   count c $ \s -> incrementCounter s.dataTxCount (length found)
   return found
 
@@ -944,26 +944,32 @@ instance Exception PlaceUnknown where
 -- | The ids of transactions by their slots, which are their numbers, in
 -- the order asked, a number asked twice too. The numbers are read in their
 -- own order, each once: one read for each run of them close together (each
--- within 100 of the one before, the run at most 1,024 long).
+-- within 100 of the one before, the run at most 1,024 long). The runs are
+-- read many at once ('manyReads').
 getTxIdsIn :: Chain n -> [(Word64, BlockRef)] -> IO [TxHash]
 getTxIdsIn c refs = idsOfNumbers c (map fst refs)
 
 -- | The ids of transactions by their numbers, as 'getTxIdsIn' reads them.
 idsOfNumbers :: Chain n -> [Word64] -> IO [TxHash]
 idsOfNumbers c asked = do
-  found <- IntMap.fromDistinctAscList . concat <$> mapM ofRun (runs (IntSet.toAscList (IntSet.fromList numbers)))
+  found <- IntMap.fromDistinctAscList . concat <$> manyReads (idsOfRun c) (runs distinct)
   mapM (\n -> maybe (throwIO (TxIdsMissing (fromIntegral n) 1)) return (IntMap.lookup n found)) numbers
   where
     numbers = map fromIntegral asked
+    distinct = IntSet.toAscList (IntSet.fromList numbers)
     runs [] = []
     runs (lo : more) = let (run, rest) = close lo lo more in (lo, lo : run) : runs rest
     close lo before (n : more)
       | n - before <= 100, n - lo < 1024 = let (run, rest) = close lo n more in (n : run, rest)
     close _ _ more = ([], more)
-    ofRun (lo, run) = do
-      bytes <- c.view.element txsName (fromIntegral lo) (last run - lo + 1)
-      forM [(n, BS.drop ((n - lo) * txRecordSize) bytes) | n <- run, BS.length bytes >= (n - lo + 1) * txRecordSize] $
-        \(n, one) -> orFail "txs" (idIn one) >>= \ !h -> return (n, h)
+
+-- | The ids of some numbers of transactions, in one read from the first of
+-- them, given with them, to the last. A number past the end has none.
+idsOfRun :: Chain n -> (Int, [Int]) -> IO [(Int, TxHash)]
+idsOfRun c (lo, run) = do
+  bytes <- c.view.element txsName (fromIntegral lo) (last run - lo + 1)
+  forM [(n, BS.drop ((n - lo) * txRecordSize) bytes) | n <- run, BS.length bytes >= (n - lo + 1) * txRecordSize] $
+    \(n, one) -> orFail "txs" (idIn one) >>= \ !h -> return (n, h)
 
 -- | The transactions of numbers, in the order given: the numbers of a
 -- history, newest first, read as 'getTxIdsIn' reads them, but with no
@@ -973,14 +979,16 @@ idsOfNumbers c asked = do
 refPage :: Chain n -> VU.Vector Word64 -> IO RefPage
 refPage c numbers = do
   places <- either (throwIO . NumberUnknown) return (Blocks.placesOf c.blocks numbers)
-  ids <- BI.create (32 * total) (`readFrom` 0)
+  ids <- BI.create (32 * total) $ \out -> void (manyReads (readRun out) (runsFrom 0))
   return RefPage {ids, places}
   where
     total = VU.length numbers
     number = VU.unsafeIndex numbers
-    readFrom out start = when (start < total) $ do
-      let end = runEnd (number start) (start + 1)
-          lowest = number (end - 1)
+    runsFrom start
+      | start >= total = []
+      | otherwise = let end = runEnd (number start) (start + 1) in (start, end) : runsFrom end
+    readRun out (start, end) = do
+      let lowest = number (end - 1)
           recordOf i = fromIntegral (number i - lowest) * txRecordSize
       bytes <- c.view.element txsName lowest (fromIntegral (number start - lowest) + 1)
       -- the first number is the highest, whose record is the last
@@ -989,7 +997,6 @@ refPage c numbers = do
         forM_ [start .. end - 1] $ \i ->
           -- a record starts with the id
           copyBytes (out `plusPtr` (32 * i)) (castPtr from `plusPtr` recordOf i) 32
-      readFrom out end
     -- the differences wrap for a number that is not below the one before
     runEnd highest i
       | i < total, number (i - 1) - number i <= 100, highest - number i < 1024 = runEnd highest (i + 1)
@@ -1113,7 +1120,7 @@ outputPlaces c p =
 -- a block, only the first is read in @txs@: the outputs of a block follow
 -- each other. A transaction of the pool has no spender in the chain.
 chainSpendersOf :: Chain n -> [TxData n] -> IO [IntMap.IntMap Spender]
-chainSpendersOf c tds = concat <$> mapM placesOf (runs tds) >>= spendersAt c
+chainSpendersOf c tds = concat <$> manyReads placesOf (runs tds) >>= spendersAt c
   where
     -- the transactions from a place of a block on
     runs [] = []
@@ -1135,10 +1142,11 @@ chainSpendersOf c tds = concat <$> mapM placesOf (runs tds) >>= spendersAt c
 -- output, given the output number of its first output and how many it has:
 -- the slots of its outputs in @spenders@, and the ids of all the spenders
 -- together ('getTxIdsIn'). Transactions whose outputs follow each other
--- share one read of the slots.
+-- share one read of the slots. The outputs of one large transaction are
+-- spent all over the chain, so each id is mostly a read of its own.
 spendersAt :: Chain n -> [(Word64, Int)] -> IO [IntMap.IntMap Spender]
 spendersAt c places = do
-  found <- concat <$> mapM ofRun (runs places)
+  found <- concat <$> manyReads ofRun (runs places)
   ids <- idsOfNumbers c [fromIntegral s.tx | outs <- found, (_, s) <- outs]
   return (spread found ids)
   where
@@ -1181,7 +1189,7 @@ getBalances :: (KnownNetwork n) => Fan -> Chain n -> [Address n] -> IO [Balance 
 getBalances _ _ [] = return []
 getBalances fan c as = do
   count c $ \s -> incrementCounter s.dataBalanceCount (length as)
-  concat <$> shared fan Grain {least = 32, size = 8} (mapM (\a -> fromMaybe (zeroBalance a) <$> balanceOf c a)) as
+  concat <$> shared fan Grain {least = 32, size = 8} (manyReads (\a -> fromMaybe (zeroBalance a) <$> balanceOf c a)) as
 
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
@@ -1355,7 +1363,7 @@ unspentsTogether ::
   [(Address n, Int, Unspent n -> Maybe a)] ->
   IO [a]
 unspentsTogether fan c from asked = do
-  found <- shared fan Grain {least = 16, size = 4} (fmap (inOrder . concat) . mapM outputs) asked
+  found <- shared fan Grain {least = 16, size = 4} (fmap (inOrder . concat) . manyReads outputs) asked
   return [x | Ordered _ x <- inOrder (concat found)]
   where
     outputs (a, most, keep) = do

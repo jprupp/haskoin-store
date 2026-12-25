@@ -48,7 +48,7 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Database.RefPage (refAt, refCount, refJson)
-import Haskoin.Store.Web.Pieces (named, pagesStream)
+import Haskoin.Store.Web.Pieces (evenly, named, pagesStream)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy.Stream (Encoded (..), Stream (..), defaultReadAhead, streamOf, streamOfEncoded, streamUntil)
@@ -158,7 +158,7 @@ handleAddrsBalance ::
   IO (Stream (Balance n))
 handleAddrsBalance st p (GetAddrsBalance addrs) = do
   checkNamed st "addresses" (length addrs)
-  named pieceSize p.query.getBalances addrs
+  named (evenly pieceSize) p.query.getBalances addrs
 
 -- | Handler for @GET \/address\/:address\/unspent@: unspent outputs of an address.
 handleAddrUnspent ::

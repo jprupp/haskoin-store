@@ -85,7 +85,7 @@ import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
-import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pieces (evenly, pieced)
 import Haskoin.Store.Web.Pinned (Pinned (..), ProofReads (..), newOnce, requestHeight)
 import Haskoin.Store.Web.State (bestAnswer, keptBest, newBestBlock, rawBlock)
 import System.FilePath ((</>))
@@ -273,11 +273,11 @@ spec = sequential $ aroundAll withWorld $ do
 -- raw bytes, and the count of each piece.
 sameAnswers :: StoreRead 'BtcRegTest -> BlockHead -> BlockData 'BtcRegTest -> IO Bool
 sameAnswers q h b = do
-  let oldPieces = pieced 100 (fmap catMaybes . getTransactions q) b.txs
+  let oldPieces = pieced (evenly 100) (fmap catMaybes . getTransactions q) b.txs
   newPieces <- q.getBlockTransactions 100 h
   old <- mapM snd oldPieces
   new <- mapM snd newPieces
-  oldRaw <- mapM snd (pieced 100 (fmap catMaybes . q.getManyTxBytes) b.txs)
+  oldRaw <- mapM snd (pieced (evenly 100) (fmap catMaybes . q.getManyTxBytes) b.txs)
   newRaw <- mapM snd =<< q.getBlockTxBytes 100 h
   -- each item as warpy encodes it in a page
   let json = map (Json.encode) :: [Transaction 'BtcRegTest] -> [L.ByteString]

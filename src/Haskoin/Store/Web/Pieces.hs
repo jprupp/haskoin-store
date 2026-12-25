@@ -69,7 +69,9 @@
 -- which is the usual case: it shortens the wait, and does not make more
 -- answers out of the same cores.
 module Haskoin.Store.Web.Pieces
-  ( pieced,
+  ( Sizes (..),
+    evenly,
+    pieced,
     named,
     namedEncoded,
     pagesStream,
@@ -91,34 +93,48 @@ rendered b = do
   _ <- evaluate (L.length bytes)
   return bytes
 
--- | Cut a list of keys into pieces of a size, each read with the action
--- given, with how many keys it has: the pages of items that are read by
--- key.
-pieced :: Int -> ([k] -> IO b) -> [k] -> [(Int, IO b)]
-pieced size fetch = map (\ks -> (length ks, fetch ks)) . cut
+-- | How many keys the pieces of a list have.
+data Sizes = Sizes
+  { -- | the first piece, which the client waits for before anything is
+    -- sent: few keys, for items that take long to read
+    first :: !Int,
+    -- | each piece after it, read while the one before it is sent
+    next :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Pieces of one size, for items that are read in no time.
+evenly :: Int -> Sizes
+evenly n = Sizes {first = n, next = n}
+
+-- | Cut a list of keys into pieces of the sizes given, each read with the
+-- action given, with how many keys it has: the pages of items that are read
+-- by key.
+pieced :: Sizes -> ([k] -> IO b) -> [k] -> [(Int, IO b)]
+pieced sizes fetch = map (\ks -> (length ks, fetch ks)) . cut sizes.first
   where
-    cut [] = []
-    cut ks = let (part, more) = splitAt (max 1 size) ks in part : cut more
+    cut _ [] = []
+    cut size ks = let (part, more) = splitAt (max 1 size) ks in part : cut sizes.next more
 
 -- | The answer with what a client names by a list of keys, read so many at
 -- a time as it is sent. The action leaves out what is not there. A list of
--- one piece at most is answered in hand, as one body: a server cannot tell
+-- one piece at most, the first, is answered in hand, as one body: a server cannot tell
 -- that a stream is short, and would make room to compress one of any length.
-named :: Int -> ([k] -> IO [a]) -> [k] -> IO (Stream a)
+named :: Sizes -> ([k] -> IO [a]) -> [k] -> IO (Stream a)
 named = namedBy streamOf stream
 
 -- | 'named' for items whose JSON is at hand.
-namedEncoded :: Int -> ([k] -> IO [Encoded a]) -> [k] -> IO (Stream a)
+namedEncoded :: Sizes -> ([k] -> IO [Encoded a]) -> [k] -> IO (Stream a)
 namedEncoded = namedBy streamOfEncoded streamEncoded
 
 namedBy ::
   ([b] -> Stream a) ->
   ([IO [b]] -> Stream a) ->
-  Int ->
+  Sizes ->
   ([k] -> IO [b]) ->
   [k] ->
   IO (Stream a)
-namedBy inHand inPages size fetch ks = case pieced size fetch ks of
+namedBy inHand inPages sizes fetch ks = case pieced sizes fetch ks of
   [] -> return (inHand [])
   [(_, piece)] -> inHand <$> piece
   pieces -> return (inPages (map snd pieces))

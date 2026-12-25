@@ -123,6 +123,7 @@ import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..), headerChainView)
+import Haskoin.Store.Cores (manyReads)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -311,6 +312,9 @@ data StoreRead (n :: Net) = StoreRead
     -- ids of all its transactions: an answer that lists them reads them a
     -- page at a time instead ('getBlockHead', 'getBlockTxIds')
     getBlock :: BlockHash -> IO (Maybe (BlockData n)),
+    -- | blocks as 'getBlock' gives them, in the order asked, whose reads
+    -- wait for the drive together
+    getBlocks :: [BlockHash] -> IO [Maybe (BlockData n)],
     -- | a block as 'getBlock' gives it, without the ids of its
     -- transactions, and with how many it has
     getBlockHead :: BlockHash -> IO (Maybe BlockHead),
@@ -830,8 +834,9 @@ blockAtOrAfterMTP r q =
 -- block and one id, however many transactions the block has.
 coinbaseOnly :: Bool -> StoreRead n -> StoreRead n
 coinbaseOnly False r = r
-coinbaseOnly True r = r {getBlock = \h -> r.getBlockHead h >>= mapM short}
+coinbaseOnly True r = r {getBlock = one, getBlocks = manyReads one}
   where
+    one h = r.getBlockHead h >>= mapM short
     short b = withTxIds b . concat <$> sequence (take 1 (r.getBlockTxIds 1 b))
 
 -- | The subsidy of the block after the one at a height of the main chain of

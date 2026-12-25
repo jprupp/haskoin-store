@@ -1365,7 +1365,7 @@ heldAddresses :: Int
 heldAddresses = 100
 
 -- | The most transactions that a request may name and be answered on the
--- thread of its connection ('asksLittle'): those that are read at once
+-- thread of its connection ('asksLittle'): those of one body
 -- ('namedTxs'). Staying on that thread is there to save the wake of another
 -- core, which the pieces of a longer list need anyway.
 heldTxs :: Int

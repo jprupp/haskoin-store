@@ -118,7 +118,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Log (Logger (..), logError, logWarn)
 import Haskoin.Store.Web.Paging (countLimit)
-import Haskoin.Store.Web.Pieces (named, pagesStream)
+import Haskoin.Store.Web.Pieces (evenly, named)
 import Haskoin.Store.Web.State
 import Haskoin.Transaction
 import Haskoin.Util
@@ -645,7 +645,7 @@ binfoHistory pricing st p r = do
   let url = st.priceHistoryURL
   let logger = st.logger
   rates <- map (.price) <$> getRates logger net pricing url code (map (timeOf . snd) txs)
-  named pieceSize (moves cur) (zip txs (rates <> repeat 0.0))
+  named txSizes (moves cur) (zip txs (rates <> repeat 0.0))
   where
     moves cur piece = do
       found <- C.getTransactions p.query [ref.txid | ((_, ref), _) <- piece]
@@ -703,15 +703,19 @@ binfoBlocksDay :: WebState n -> Pinned n -> Api.BinfoBlocksDayRequest -> IO (Str
 binfoBlocksDay _ p r = do
   let t = min h (r.milliseconds `div` 1000)
   m <- C.blockAtOrBefore blocks t
-  pagesStream <$> conduitPages 64 (from (t - 24 * 3600) m .| mapC toBinfoBlockInfo) return
+  heights <- maybe (return []) (\b -> since (t - 24 * 3600) b.height) m
+  named (evenly 64) infos heights
   where
     blocks = coinbaseOnly True p.query
     h = fromIntegral (maxBound :: H.Timestamp)
-    from t = \case
-      Just b | b.header.timestamp > fromIntegral t -> do
-        yield b
-        lift (blocks.getBlock b.header.prev) >>= from t
-      _ -> return ()
+    -- the heights down from one, to the first block that is not after the
+    -- time: the times of the blocks are in memory
+    since t height = do
+      time <- p.query.getBlockTime height
+      if time <= fromIntegral t
+        then return []
+        else (height :) <$> if height == 0 then return [] else since t (height - 1)
+    infos hs = map toBinfoBlockInfo . catMaybes <$> (mainHashes p.query hs >>= blocks.getBlocks)
 
 -- | The balances and transactions of a wallet, as Blockchain.info.
 binfoMultiAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMultiAddrRequest n -> IO (BinfoMultiAddr n)

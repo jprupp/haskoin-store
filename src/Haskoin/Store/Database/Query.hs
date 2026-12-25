@@ -252,7 +252,7 @@ getChainSpender r p = withChain r (`C.getChainSpender` p)
 
 -- | The inputs of blocks that spend the outputs of transactions.
 chainSpendersOf :: DatabaseReader n -> [TxData n] -> IO [IntMap.IntMap Spender]
-chainSpendersOf r tds = withChain r (`C.chainSpendersOf` tds)
+chainSpendersOf r tds = withChain r $ \c -> C.chainSpendersOf c tds
 
 -------------------------------------------------------------------------------
 -- Addresses
