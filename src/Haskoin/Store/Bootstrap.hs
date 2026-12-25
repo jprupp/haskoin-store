@@ -139,7 +139,6 @@ module Haskoin.Store.Bootstrap
   )
 where
 
-import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
 import Control.Monad (forM, when)
@@ -533,21 +532,10 @@ bootstrapFolder keep s tell = do
 folderMemory :: Machine -> Int
 folderMemory machine = min machine.memory (1024 * mebibyte + 320 * mebibyte * machine.processors)
 
--- | The records of an index that are sorted in memory at once, in bytes.
--- The library takes about three times that.
+-- | The records of an index that a task sorts in memory at once, in bytes:
+-- small, so that all the tasks have room for one.
 indexPart :: Int
 indexPart = 64 * mebibyte
-
--- | The memory, in bytes, that the build of the index of the ids takes:
--- that of a part, and the buffers of its files.
-indexMemory :: Int
-indexMemory = 4 * indexPart
-
--- | The most files that the build of the index has open for a chain of so many
--- transactions: one for each part, whose records take 12 bytes each, and the
--- parts are a power of two.
-indexFiles :: Word64 -> Int
-indexFiles transactions = 1 + 2 * 12 * fromIntegral transactions `div` indexPart
 
 mebibyte :: Int
 mebibyte = 1024 * 1024
@@ -596,13 +584,14 @@ folderWith f b node = do
       firstOutputs
       facts
     mapM_ (removeFile . fst) facts
+    b.tell "writing the index of the transaction ids"
+    addIndexWith indexPart builder txidsName cores memory [txidsPath]
+    removeFile txidsPath
     b.tell "writing the history and the balance of each address"
     machine <- readMachine cores (Just memory)
     let recordBytes = addressRecordSize * marker.fundings
         addressBucketCount = addressBucketsFor bucketFiles recordBytes
-        bucketFiles = machine.openFiles - reservedFiles cores - indexFiles txCount
-        -- What the tasks share while the index is built beside them
-        beside = max 1 (memory - indexMemory)
+        bucketFiles = machine.openFiles - reservedFiles cores
     -- Every input spends an output, but those of the coinbases. At most: an
     -- output with no address has no record
     let unspent = marker.outputs - (marker.inputs - (fromIntegral top + 1))
@@ -613,30 +602,22 @@ folderWith f b node = do
         "coins"
         (coinsKeySize, plainCoinSize)
         (keyBucketsFor addressBucketBytes (plainCoinSize * unspent + scriptBytes))
-    -- The index takes one thread for long, and nothing before the commit
-    -- needs it
-    (found, ()) <-
-      concurrently
-        ( do
-            (addressBuckets, found) <-
-              spreadAddresses
-                b
-                keyed
-                cores
-                beside
-                addressBucketCount
-                chain
-                firstOutputs
-                firstTxs
-                (pathOf builder txsName)
-                (pathOf builder spendersName)
-                coinBuckets
-            addressParts b.spanBits addressBuckets >>= addRunParts builder addressesName cores beside
-            b.tell "writing the coins"
-            keyBucketParts coinBuckets >>= addRunParts builder coinsName cores beside
-            pure found
-        )
-        (addIndexWith indexPart builder txidsName [txidsPath] <* removeFile txidsPath)
+    (addressBuckets, found) <-
+      spreadAddresses
+        b
+        keyed
+        cores
+        memory
+        addressBucketCount
+        chain
+        firstOutputs
+        firstTxs
+        (pathOf builder txsName)
+        (pathOf builder spendersName)
+        coinBuckets
+    addressParts b.spanBits addressBuckets >>= addRunParts builder addressesName cores memory
+    b.tell "writing the coins"
+    keyBucketParts coinBuckets >>= addRunParts builder coinsName cores memory
     when cashTokens $ do
       b.tell "writing the tokens"
       bits <- B.readFile (unspentFile folders)
