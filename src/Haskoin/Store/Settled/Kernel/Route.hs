@@ -11,9 +11,9 @@
 -- == The problem
 --
 -- The first build is a bucket sort on disk. Step 2 gives billions of spend
--- records, and each goes to the bucket file of the range of the height of
--- the output that it spends. A bucket file is written from start to end by
--- large writes, so a task holds a buffer for each bucket and writes a
+-- records, and each goes to the bucket of the range of the height of the
+-- output that it spends. The records of a bucket are written by large
+-- writes, so a task holds a buffer for each bucket and writes a
 -- buffer when it is full. Nothing may be done for one record in Haskell.
 --
 -- == The design

@@ -140,13 +140,13 @@ spec = do
       -- 1,000 of the ids and the places. Blocks: 16 × 11 = 176.
       rangeMemory (work 10 1000 3000) `shouldBe` 7388224
     it
-      "counts the ids and the places when they are larger than the part and the piece: 40,001,632 bytes for 1,000,000 \
+      "counts the ids, the places and the rows when they are larger than the part and the piece: 41,050,196 bytes for 1,000,000 \
       \transactions with 1,000,000 outputs in 100 blocks"
       $
       -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 16 ×
-      -- 1,000,000, above 8 × 1,000,000 + 7,340,032. Blocks: 16 × 101 =
+      -- 1,000,000, and 23,831 rows of 44, 1,048,564, above 8 × 1,000,000 + 7,340,032. Blocks: 16 × 101 =
       -- 1,616.
-      rangeMemory (work 100 1000000 1000000) `shouldBe` 40001632
+      rangeMemory (work 100 1000000 1000000) `shouldBe` 41050196
 
   describe "heldOnce"
     $ it

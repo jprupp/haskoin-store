@@ -16,7 +16,8 @@ module Haskoin.Store.Settled.Build.Runs
     unpacked,
     writtenFiles,
     overwriteAt,
-    overwritePacked,
+    spendsOf,
+    overwriteSpends,
 
     -- * Step 2
     planWith,
@@ -38,6 +39,7 @@ import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
+import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Marshal.Alloc (allocaBytes)
@@ -55,6 +57,7 @@ import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders qualified as Spenders
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
+import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -91,12 +94,43 @@ packedRecordsOf :: (Storable a) => Form -> FilePath -> IO [a]
 packedRecordsOf form path =
   maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< unpackedFile form path
 
--- | 'overwriteAt' for a file of packed records: the offset is one in the
--- records as they are in memory.
-overwritePacked :: Form -> FilePath -> Int -> ByteString -> IO ()
-overwritePacked form path at bytes = do
-  records <- unpackedFile form path
-  BS.writeFile path . BS.concat =<< packed form (replacedAt at bytes records)
+-- | The bytes of the spend records of a range of heights that a scan
+-- wrote: its pieces, one after the other.
+spendBytes :: ScanFolders -> Marker -> Int -> IO ByteString
+spendBytes folders marker range =
+  maybe (fail "a piece of the spend records is not whole blocks") pure
+    =<< unpacked spendForm . BS.concat
+    =<< forM (marker.spendPieces V.! range) (\piece -> BS.take piece.size . BS.drop piece.offset <$> BS.readFile (spendsFile folders piece.file))
+
+-- | The spend records of a range of heights that a scan wrote.
+spendsOf :: ScanFolders -> Marker -> Int -> IO [SpendRecord]
+spendsOf folders marker range =
+  maybe (fail "the spend records are not whole") (pure . VS.toList) . storedRecords =<< spendBytes folders marker range
+
+-- | Puts these bytes at an offset of the spend records of a range, in the
+-- place of the bytes that are there. The range gets a file of its own, which
+-- the marker that this gives names.
+overwriteSpends :: ScanFolders -> Marker -> Int -> Int -> ByteString -> IO Marker
+overwriteSpends folders marker range at bytes = do
+  blocks <- packed spendForm . replacedAt at bytes =<< spendBytes folders marker range
+  BS.writeFile (spendsFile folders own) (BS.concat blocks)
+  let sizes = map BS.length blocks
+      pieces = zipWith (Piece own) (scanl (+) 0 sizes) sizes
+  pure
+    Marker
+      { tipHeight = marker.tipHeight,
+        tipHash = marker.tipHash,
+        transactions = marker.transactions,
+        inputs = marker.inputs,
+        outputs = marker.outputs,
+        fundings = marker.fundings,
+        heightRanges = marker.heightRanges,
+        spendCounts = marker.spendCounts,
+        spendPieces = marker.spendPieces V.// [(range, pieces)]
+      }
+  where
+    -- More than any test has scans
+    own = 10000 + range
 
 -- | Every file under a folder, by its path from the folder, with its
 -- bytes.
@@ -182,7 +216,7 @@ spendersInto :: FilePath -> Int -> Int -> FilePath -> Marker -> IO (Either Spend
 spendersInto out processors memory path marker = do
   (folder, survey) <- surveyed path
   let chain = bestChain survey.tree survey.pairing
-  Spenders.spendersToFiles (stepSettings out processors memory) folder marker chain (\_ -> pure ())
+  Spenders.spendersToFiles (stepSettings out processors memory) folder marker chain
 
 -- | Steps 2 and 3 on the regtest folder into a new temporary folder,
 -- with a plan of step 2, and this count of processors and this memory

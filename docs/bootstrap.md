@@ -106,12 +106,14 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    by its id; for each block file, the outputs that pay an address (the fundings); and the counts of each block
    (its size, fees and outputs). The map says how many transactions the chain has before each block, so the scan
    also writes the `txs` table of the database as it goes, the id and the place of each transaction at the place of
-   its number, and the records that the index of the ids is made of. Each task reads its own files, past the cache
+   its number, and the records that the index of the ids is made of. Each scan writes the spends that it finds to one file of
+   its own, from start to end, in pieces of one range of heights each; where the pieces of a range are stays in memory
+   for the join. Each task reads its own files, past the cache
    of the system where the file system allows it, so that they do not push the temporary files out of it.
    No later step reads the blocks for the addresses or
    the coins, so the scan also keeps what the fundings lack: the outputs that a node holds as coins and that pay no
    address, and the scripts with a token prefix of Bitcoin Cash.
-4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is placed at its output, which gives the
+4. **The join** (`Haskoin.Store.Settled.Build.Spenders`), one range of heights for each task: each spend is placed at its output, which gives the
    spender of every output in one flat file, 8 bytes an output, and one bit for each output that nothing spends. It
    refuses a spend of an output that does not exist, an output spent twice, and a spend before its output.
 5. **The blocks, transactions and spenders** (`Haskoin.Store.Bootstrap.Blocks`): the `blocks` table, one record
@@ -207,9 +209,9 @@ checks the files as they are now, and says nothing of what the store read before
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
-are largest when the join starts: some 300 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
-`Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, 16 for each of 1.3 billion transactions, about 32
-for each of 4.2 billion outputs with an address, 55 for each transaction in its table and the records of the index,
+are largest when the join ends: some 310 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
+`Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, about 32
+for each of 4.2 billion outputs with an address, 55 for each of 1.3 billion transactions in its table and the records of the index,
 8 for each output in the flat file of the join). The spends and the outputs with an address are packed on the drive
 (`Haskoin.Store.Settled.Build.Packed`): a number is written as its step from the one of the record before, in as few
 bytes as it needs, and an address without the zeros after it. Each step deletes the files that no later step

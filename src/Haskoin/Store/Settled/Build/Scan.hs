@@ -13,11 +13,11 @@
 -- == What it does
 --
 -- 'scanToFiles' takes the map of a chain and leaves, on the drive, all
--- that the later steps need from the blocks: the place and the start of
--- the id of each transaction in two flat files, the spend records in a
--- file for each range of heights, the outputs with an address and the
--- facts of the blocks in two files for each block file, and the totals of
--- each block. The join reads a block again in one rare case only: two blocks
+-- that the later steps need from the blocks: the row and the index record of
+-- each transaction in two flat files, the spend records in a file for each
+-- scan, with the pieces that each range of heights has in them, the outputs
+-- with an address and the kept outputs in files for each block file, and the
+-- totals of each block. The join reads a block again in one rare case only: two blocks
 -- for each spend of a transaction of a block that has another
 -- transaction with the same first 8 bytes of id (none on mainnet).
 --
@@ -31,15 +31,17 @@
 -- arrays:
 --
 -- * the router kernel copies each spend record to the buffer of its range
---   of heights, and a buffer that is full is packed and written at the end
---   of the file of its range ("Haskoin.Store.Settled.Build.Packed",
---   "Haskoin.Store.Settled.Build.BucketFiles");
+--   of heights, and a buffer that is full is packed
+--   ("Haskoin.Store.Settled.Build.Packed") and written at the end of the file
+--   of the scan. Each scan has one file of its own and writes it from start
+--   to end, which a drive takes several times faster than writes to a file
+--   for each range. Which range a piece of a file is of stays in memory, for
+--   the join: a t'Haskoin.Store.Settled.Build.ScanFiles.Piece';
 -- * the address records, packed too, the kept outputs with their scripts,
 --   and the facts of the blocks are appended to the files of the block file;
--- * the places and the starts of the ids are written as they are, at 8
---   times the number of their first transaction. The blocks of a file
---   are scanned in the order of their heights, so that those of many
---   blocks are one write;
+-- * the row and the index record of each transaction are written at the
+--   place of its number. The blocks of a file are scanned in the order of
+--   their heights, so that those of many blocks are one write;
 -- * the totals of each block go to an array in memory, 56 bytes for each
 --   block of the chain, which is written once at the end.
 --
@@ -82,7 +84,7 @@ module Haskoin.Store.Settled.Build.Scan
   )
 where
 
-import Control.Concurrent.Async (replicateConcurrently)
+import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (Exception, bracket, throwIO, try)
 import Control.Monad (filterM, forM_, unless, void, when)
@@ -90,7 +92,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Bytewise (decode)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
@@ -123,7 +125,6 @@ import Haskoin.Store.NodeFiles.ChainMap
     chainByFile,
     chainLength,
   )
-import Haskoin.Store.Settled.Build.BucketFiles
 import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
 import Haskoin.Store.Settled.Build.Drive
   ( createFlat,
@@ -194,7 +195,7 @@ data ScanCost = ScanCost
     -- | the bytes read from the undo files
     undoRead :: !Int,
     -- | the bytes written to the files of the spend records
-    bucketsWritten :: !Int,
+    spendsWritten :: !Int,
     -- | the bytes written to the two flat files and to the file of the
     -- totals
     flatWritten :: !Int,
@@ -221,7 +222,7 @@ instance Semigroup ScanCost where
     ScanCost
       { blocksRead = a.blocksRead + b.blocksRead,
         undoRead = a.undoRead + b.undoRead,
-        bucketsWritten = a.bucketsWritten + b.bucketsWritten,
+        spendsWritten = a.spendsWritten + b.spendsWritten,
         flatWritten = a.flatWritten + b.flatWritten,
         reading = a.reading + b.reading,
         unmasking = a.unmasking + b.unmasking,
@@ -391,9 +392,9 @@ data Run (n :: Net) = Run
     -- | where the records of the doubts end in each undo file that has
     -- some
     doubtEnds :: !(IntMap Int),
-    spends :: !BucketFiles,
-    -- | the spend records written to the file of each range
-    spendCounts :: !(V.Vector (IORef Int)),
+    -- | the spend records written of each range of heights, and the pieces
+    -- of the files that hold them, the last one first
+    spends :: !(V.Vector (IORef (Int, [Piece]))),
     -- | the fundings written, of all the block files
     fundingCount :: !(IORef Int),
     -- | the totals of each block, by height
@@ -417,54 +418,46 @@ scanFromNothing ::
 scanFromNothing plan folders node chain doubts files report = do
   totals <- VSM.new blocks
   settled <- newIORef []
-  spendCounts <- V.replicateM (VU.length plan.heightRanges) (newIORef 0)
+  spends <- V.replicateM (VU.length plan.heightRanges) (newIORef (0, []))
   fundingCount <- newIORef 0
-  createFlat (txsFile folders) (8 * transactions)
-  createFlat (txIdsFile folders) (8 * transactions)
   createFlat (txRecordsFile folders) (txRecordSize * transactions)
   createFlat (idRecordsFile folders) (idRecordSize * transactions)
-  forM_ [fundingsFile, keptFile, scriptsFile] $ \path ->
+  forM_ [fundingsFile, keptFile, scriptsFile, spendsFile] $ \path ->
     createDirectoryIfMissing True (takeDirectory (path folders 0))
-  withSpendFiles $ \spends -> do
-    let run =
-          Run
-            { plan,
-              folders,
-              node,
-              chain,
-              firstTxs,
-              addresses = addressKinds node.network,
-              ranges = rangeTable blocks plan.heightRanges,
-              doubtful =
-                Map.fromListWith (<>) [(hash, map undoData doubt.records) | doubt <- doubts, hash <- doubt.blocks],
-              doubtEnds =
-                IntMap.fromListWith
-                  max
-                  [ (place.file, place.offset + place.size + checksumSize)
-                  | doubt <- doubts,
-                    place <- doubt.records
-                  ],
-              spends,
-              spendCounts,
-              fundingCount,
-              totals,
-              settled
-            }
-    scanCost <- runTasks run files report
-    (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
-    bucketsWritten <- VU.sum <$> bucketSizes spends
-    let totalsBytes = sizeOf (undefined :: BlockResult) * blocks
-        flatWritten = (16 + txRecordSize + idRecordSize) * marker.transactions + totalsBytes
-    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
+  let run =
+        Run
+          { plan,
+            folders,
+            node,
+            chain,
+            firstTxs,
+            addresses = addressKinds node.network,
+            ranges = rangeTable blocks plan.heightRanges,
+            doubtful =
+              Map.fromListWith (<>) [(hash, map undoData doubt.records) | doubt <- doubts, hash <- doubt.blocks],
+            doubtEnds =
+              IntMap.fromListWith
+                max
+                [ (place.file, place.offset + place.size + checksumSize)
+                | doubt <- doubts,
+                  place <- doubt.records
+                ],
+            spends,
+            fundingCount,
+            totals,
+            settled
+          }
+  scanCost <- runTasks run files report
+  (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
+  let totalsBytes = sizeOf (undefined :: BlockResult) * blocks
+      spendsWritten = sum [piece.size | pieces <- V.toList marker.spendPieces, piece <- pieces]
+      flatWritten = (txRecordSize + idRecordSize) * marker.transactions + totalsBytes
+  pure (marker, scanCost <> mempty {spendsWritten, flatWritten, finishing})
   where
     blocks = chainLength chain
     firstTxs = firstTxNumbers chain
     transactions = VU.last firstTxs
     undoData place = UndoPlace place.offset place.size
-    withSpendFiles =
-      bracket
-        (createBuckets (spendsFolder folders) (map (spendsFile folders) [0 .. VU.length plan.heightRanges - 1]))
-        closeBuckets
 
 -- | Runs the scans of a plan over these files, and gives what they cost.
 -- Each scan takes the next file of the list until there is none, and the
@@ -475,7 +468,7 @@ runTasks run files report = do
   reporting <- newMVar ()
   let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); file : rest -> (rest, Just file))
       told blocks = withMVar reporting (const (report blocks.file))
-  mconcat <$> replicateConcurrently (max 1 run.plan.scanners) (scanner run files next told)
+  mconcat <$> forConcurrently [0 .. max 1 run.plan.scanners - 1] (scanner run files next told)
 
 -- | A block file and its undo file in the memory of a scan, unmasked. The
 -- bytes are valid until the scan loads its next file.
@@ -518,66 +511,82 @@ undoWanted run blocks = max (undoEnd blocks) (IntMap.findWithDefault 0 blocks.fi
 -- | One scan: takes files until there is none, reads and scans each, and
 -- then writes out what its buffers still hold. The action is called for
 -- each file that was scanned. The memory of the scan has the room of the
--- largest of all these files.
-scanner :: (KnownChain n) => Run n -> [FileBlocks] -> IO (Maybe FileBlocks) -> (FileBlocks -> IO ()) -> IO ScanCost
-scanner run files next told =
+-- largest of all these files. The rank of the scan names its file of spend
+-- records.
+scanner ::
+  (KnownChain n) => Run n -> [FileBlocks] -> IO (Maybe FileBlocks) -> (FileBlocks -> IO ()) -> Int -> IO ScanCost
+scanner run files next told rank =
   withBuckets (VU.length run.plan.heightRanges) run.plan.bufferBytes $ \spendBuffers ->
     withMemory packBufferBytes $ \packed ->
       withReadMemory (largest recordsEnd) $ \blockMemory ->
         withReadMemory (largest (undoWanted run)) $ \undoMemory ->
           withScanArrays (recordCapacity files) $ \arrays ->
-            withFlat (txsFile run.folders) $ \txs ->
-              withFlat (txIdsFile run.folders) $ \txIds ->
-                withFlat (txRecordsFile run.folders) $ \txRecords ->
-                  withFlat (idRecordsFile run.folders) $ \idRecords -> do
-                    cost <- newIORef mempty
-                    let task =
-                          Task
-                            { spendBuffers,
-                              packed,
-                              txs,
-                              txIds,
-                              txRecords,
-                              idRecords,
-                              cost,
-                              blockMemory,
-                              undoMemory,
-                              arrays
-                            }
-                        go =
-                          next >>= \case
-                            Nothing -> pure ()
-                            Just blocks -> do
-                              loaded <- loadFile run task blocks
-                              modifyIORef' cost (<> loaded.cost)
-                              scanLoaded run task loaded
-                              told blocks
-                              go
-                    go
-                    ((), writing) <- timed (drain spendBuffers (appendSpends run task))
-                    (<> mempty {writing}) <$> readIORef cost
+            withNew (spendsFile run.folders rank) $ \spendsOut ->
+              withFlat (txRecordsFile run.folders) $ \txRecords ->
+                withFlat (idRecordsFile run.folders) $ \idRecords -> do
+                  cost <- newIORef mempty
+                  spendsEnd <- newIORef 0
+                  let task =
+                        Task
+                          { spendBuffers,
+                            packed,
+                            rank,
+                            spendsOut,
+                            spendsEnd,
+                            txRecords,
+                            idRecords,
+                            cost,
+                            blockMemory,
+                            undoMemory,
+                            arrays
+                          }
+                      go =
+                        next >>= \case
+                          Nothing -> pure ()
+                          Just blocks -> do
+                            loaded <- loadFile run task blocks
+                            modifyIORef' cost (<> loaded.cost)
+                            scanLoaded run task loaded
+                            told blocks
+                            go
+                  go
+                  ((), writing) <- timed (drain spendBuffers (appendSpends run task))
+                  (<> mempty {writing}) <$> readIORef cost
   where
     largest size = maximum (0 : map size files)
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
+    withNew path =
+      bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd . (. (path,))
+
 -- | Packs the spend records of a range of heights and writes them at the
--- end of the file of the range: this count of bytes of whole records.
+-- end of the file of the scan: this count of bytes of whole records. A
+-- piece of the file is one block of packed records.
 appendSpends :: Run n -> Task -> Int -> Ptr Word8 -> Int -> IO ()
 appendSpends run task range records size = do
-  packBlocks spendForm task.packed records count (appendTo run.spends range)
-  atomicModifyIORef' (run.spendCounts V.! range) (\before -> (before + count, ()))
+  packBlocks spendForm task.packed records count $ \block bytes -> do
+    at <- readIORef task.spendsEnd
+    uncurry writeAt task.spendsOut at block bytes
+    writeIORef task.spendsEnd (at + bytes)
+    let !piece = Piece {file = task.rank, offset = at, size = bytes}
+    changed (\(written, pieces) -> (written, piece : pieces))
+  changed (\(written, pieces) -> let !after = written + count in (after, pieces))
   where
     count = size `div` spendForm.recordBytes
+    changed change = atomicModifyIORef' (run.spends V.! range) (\before -> (change before, ()))
 
 -- | What one scan holds: its buffers for the ranges of heights, the memory
--- that it packs in, its own descriptors of the flat files of the transactions, and its cost
--- so far.
+-- that it packs in, its file of spend records, its own descriptors of the
+-- flat files of the transactions, and its cost so far.
 data Task = Task
   { spendBuffers :: !Buckets,
     -- | the memory that records are packed in, 'packBufferBytes'
     packed :: !(Ptr Word8),
-    txs :: !(FilePath, Fd),
-    txIds :: !(FilePath, Fd),
+    -- | the rank of the scan, which names its file of spend records
+    rank :: !Int,
+    spendsOut :: !(FilePath, Fd),
+    -- | the bytes written to that file so far
+    spendsEnd :: !(IORef Int),
     txRecords :: !(FilePath, Fd),
     idRecords :: !(FilePath, Fd),
     cost :: !(IORef ScanCost),
@@ -638,7 +647,7 @@ data FileParts = FileParts
 storeBatch :: Run n -> Task -> FileParts -> ByteString -> [(BlockJob, BlockResult)] -> Batch -> IO ScanCost
 storeBatch run task files blockBytes blocks batch = do
   writes <- newIORef 0
-  let -- A full buffer, written at the end of its bucket file
+  let -- A full buffer, written at the end of the file of the scan
       flush bucket bytes size = do
         ((), time) <- timed (appendSpends run task bucket bytes size)
         modifyIORef' writes (+ time)
@@ -657,10 +666,6 @@ storeBatch run task files blockBytes blocks batch = do
       forM_ (zip blocks (batchBlocks batch)) $ \((job, _), records) ->
         forM_ records $ \these -> mapM_ (BS.hPut files.scripts) (keptScripts blockBytes job these.kept)
     forM_ (placedRuns blocks) $ \(firstTx, from, count) -> do
-      VS.unsafeWith batch.txPlaces $ \places ->
-        uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count)
-      VS.unsafeWith batch.txIds $ \ids ->
-        uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count)
       -- As many at a time as the memory of the task has room for
       let most = packBufferBytes `div` (txRecordSize + idRecordSize)
           ids = task.packed `plusPtr` (txRecordSize * most)
@@ -813,7 +818,8 @@ finish :: Run n -> Int -> IO Marker
 finish run transactions = do
   totals <- VS.unsafeFreeze run.totals
   let summed field = VS.foldl' (\total block -> total + field block) 0 totals
-  spendCounts <- VU.fromList <$> mapM readIORef (V.toList run.spendCounts)
+  spends <- mapM readIORef run.spends
+  let spendCounts = V.convert (V.map fst spends)
   fundings <- readIORef run.fundingCount
   keptBytes <- sum <$> mapM (getFileSize . keptFile run.folders . fst) (chainByFile run.chain)
   let checked =
@@ -827,7 +833,7 @@ finish run transactions = do
       printf "%d %s were scanned, and the files hold %d" scanned (what :: String) written
   bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
     VS.unsafeWith totals $ \bytes ->
-      writeWhole path descriptor (castPtr bytes) (sizeOf (undefined :: BlockResult) * VS.length totals)
+      writeAt path descriptor 0 (castPtr bytes) (sizeOf (undefined :: BlockResult) * VS.length totals)
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (BS.writeFile (settledFile run.folders) (encodeSettled settled))
   pure
@@ -839,7 +845,8 @@ finish run transactions = do
         outputs = summed (.outputCount),
         fundings,
         heightRanges = run.plan.heightRanges,
-        spendCounts
+        spendCounts,
+        spendPieces = V.map (reverse . snd) spends
       }
   where
     (tipHeight, tipHash) = chainEnd run.node.network run.chain

@@ -44,6 +44,7 @@ module Haskoin.Store.Settled.Build.SpendersPlan
     -- * Memory
     pieceRecords,
     packedBytes,
+    rowsRead,
     rangeMemory,
     heldOnce,
     sharedMemory,
@@ -55,6 +56,7 @@ import Control.Monad (unless)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Store.Database.Records (txRecordSize)
 import Haskoin.Store.Settled.Build.Packed (packBufferBytes)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (RangeBlocks (..))
@@ -64,7 +66,7 @@ import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize, spendSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
 data RangeWork = RangeWork
-  { -- | the rank of the range, which names its file of spend records
+  { -- | the rank of the range, which finds its spend records
     range :: !Int,
     -- | the height of its first block
     firstHeight :: !BlockHeight,
@@ -154,17 +156,23 @@ blocksOfRange firstTxs firstOutputs work =
 pieceRecords :: Int
 pieceRecords = 131072
 
--- | The bytes that a task reads from its file of spend records at once:
--- they are packed, and a block of them is smaller
+-- | The most bytes of the files of spend records that a task holds at
+-- once: they are packed, and a piece of them is smaller
 -- ("Haskoin.Store.Settled.Build.Packed").
 packedBytes :: Int
 packedBytes = 4 * packBufferBytes
+
+-- | The rows of the table of transactions that a task reads at once while
+-- it fills its index.
+rowsRead :: Int
+rowsRead = packBufferBytes `div` txRecordSize
 
 -- | The memory, in bytes, that the task of a range holds at its peak.
 --
 -- The index of the transactions stays for the whole task: 16 bytes for
 -- each slot. While it is filled, the task also holds the starts of the
--- ids and the places of the transactions, 16 bytes for each. After
+-- ids and the places of the transactions, 16 bytes for each, and the rows
+-- that it takes them from, some at a time. After
 -- that, it holds its part of the file of spenders, 8 bytes for each
 -- output, one piece of spend records, and the packed bytes that they are
 -- read from. The arrays of the blocks are
@@ -172,7 +180,7 @@ packedBytes = 4 * packBufferBytes
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (16 * work.txs) (spenderSize * work.outputs + spendSize * pieceRecords + packedBytes)
+    + max (16 * work.txs + txRecordSize * min rowsRead work.txs) (spenderSize * work.outputs + spendSize * pieceRecords + packedBytes)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

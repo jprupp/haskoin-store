@@ -15,10 +15,10 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $ do
-    it "puts txs.dat in the index folder, and the other files in the folder scan of the build folder" $
-      map ($ folders) [txsFile, txIdsFile, totalsFile]
-        `shouldBe` ["/index/txs.dat", "/build/scan/txids.dat", "/build/scan/totals.dat"]
-    it "names the file of the spends of a range by its rank in 5 digits, in the folder spends" $
+    it "puts the files in the folder scan of the build folder" $
+      map ($ folders) [txRecordsFile, idRecordsFile, totalsFile]
+        `shouldBe` ["/build/scan/records.dat", "/build/scan/ids.dat", "/build/scan/totals.dat"]
+    it "names the file of the spends of a scan by its rank in 5 digits, in the folder spends" $
       map (spendsFile folders) [0, 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/spends/12345.dat"]
 

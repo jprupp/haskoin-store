@@ -5,8 +5,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- What the steps of the first build ask of the drive, beside the bucket
--- files of "Haskoin.Store.Settled.Build.BucketFiles".
+-- What the steps of the first build ask of the drive.
 --
 -- == The problem
 --
@@ -118,10 +117,8 @@ readAt path descriptor at memory size = do
 -- system takes no byte, as on a drive that is full: the path is for
 -- that message.
 --
--- Unlike a write at the end of a bucket file
--- ('Haskoin.Store.Settled.Build.BucketFiles.writeWhole'), a write at a place
--- that the system cut short is completed by a second call: nobody else
--- writes these bytes of the file.
+-- A write that the system cut short is completed by a second call: nobody
+-- else writes these bytes of the file.
 writeAt :: FilePath -> Fd -> Int -> Ptr Word8 -> Int -> IO ()
 writeAt path descriptor at bytes size = do
   _ <- fdSeek descriptor AbsoluteSeek (fromIntegral at)

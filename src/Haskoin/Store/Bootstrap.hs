@@ -229,12 +229,10 @@ import Haskoin.Store.Settled.Build.ScanFiles
     idRecordsFile,
     keptFile,
     scriptsFile,
-    spendsFile,
+    spendsFolder,
     storedRecords,
     totalsFile,
-    txIdsFile,
     txRecordsFile,
-    txsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
@@ -249,7 +247,7 @@ import Haskoin.Store.Settled.Files.Spenders (spenderSize)
 import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, addRunParts, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
 import Sediment.Seeded (Seed, keyed128)
-import System.Directory (createDirectoryIfMissing, getFileSize, removeFile, removePathForcibly, renameFile)
+import System.Directory (createDirectoryIfMissing, getFileSize, removeDirectoryRecursive, removeFile, removePathForcibly, renameFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hClose, openBinaryFile)
 import System.Posix.IO (OpenMode (ReadOnly))
@@ -352,11 +350,10 @@ scanFront b node = do
   let marker = scanned.marker
       top = marker.tipHeight
   b.tell "joining every spend with its output"
-  -- A file that no step reads again is deleted, so that the system has its
-  -- pages and the drive its room for the files that follow
-  let joined range = removeFile (spendsFile settings.folders range)
-  _ <- spendersToFiles settings node marker chainMap joined >>= either (failed . describeSpendersFailure) pure
-  mapM_ removeFile [txIdsFile settings.folders, txsFile settings.folders]
+  _ <- spendersToFiles settings node marker chainMap >>= either (failed . describeSpendersFailure) pure
+  -- Files that no step reads again are deleted, so that the system has their
+  -- pages and the drive their room for the files that follow
+  removeDirectoryRecursive (spendsFolder settings.folders)
   blocks <- either failed pure . blocksTable (fromIntegral top + 1) =<< B.readFile (blocksFile (foldersOf b))
   entries <- forM [0 .. top] $ \h -> maybe (failed ("no entry for block " <> show h)) pure (blockAt blocks h)
   let chain = V.fromList [ChainBlock {block = c.block, undo = e.undo} | (c, e) <- zip (chainBlocks chainMap) entries]

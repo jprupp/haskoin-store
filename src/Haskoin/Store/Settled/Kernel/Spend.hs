@@ -89,8 +89,7 @@ spendSize = 24
 -- | Fills the index of the transactions of a range.
 --
 -- The starts of the ids are 8 bytes for each transaction of the range,
--- in the order of the chain, as @txids.dat@ of step 2 has them, and the
--- places 8 bytes for each, as @txs.dat@ has them
+-- in the order of the chain, and the places 8 bytes for each
 -- ('Haskoin.Store.Settled.Scan.BuildRecord.TxPlace'). The table is memory for
 -- this count of slots of 'slotSize' bytes, at least 'slotCount' of the
 -- transactions. Gives the count of the transactions that have the

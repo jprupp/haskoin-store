@@ -15,19 +15,14 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (encode)
-import Data.Either (isRight)
-import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (elemIndex, isPrefixOf, sort)
+import Data.List (elemIndex, isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
-import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.NodeFiles.ChainMap (bestChain)
-import Haskoin.Store.Settled.Build.Packed (spendForm)
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), describeFailure)
 import Haskoin.Store.Settled.Build.ScanFiles
-import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
+import Haskoin.Store.Settled.Build.ScanPlan (Plan (..))
 import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Store.Settled.Build.Spenders
 import Haskoin.Store.Settled.Build.SpendersFiles
@@ -285,22 +280,12 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
     spent (planWith [0, 10 .. 240] 136) 4 1 $ \folders done -> do
       fmap (\cost -> (cost.ranges, cost.mostAtOnce)) done.cost `shouldBe` Just (25, 1)
       results folders `shouldReturn` plenty
-  it "tells the caller each of the 3 ranges once" $ \_ ->
-    scanned plain blocksFolder $ \folders scan -> do
-      (folder, survey) <- surveyed blocksFolder
-      told <- newIORef []
-      let settings = ScanSettings {folders, machine = Machine {processors = 3, memory = ample, openFiles = 1024}}
-          chain = bestChain survey.tree survey.pairing
-      result <- spendersToFiles settings folder scan.marker chain (\range -> modifyIORef' told (range :))
-      result `shouldSatisfy` isRight
-      sort <$> readIORef told `shouldReturn` [0, 1, 2]
-  it "reads the files of the ids, the places and the spends, and writes 54,292 bytes" $ \_ ->
-    -- Read: the ids and the places, 2 × 8 × 530 = 8,480, and the files
-    -- of the spends. Written: 43,380 of
-    -- blocks.dat, 10,744 of spenders.dat and 168 of bits.
+  it "reads the rows of the transactions and the spends, and writes 54,292 bytes" $ \_ ->
+    -- Read: the rows, 44 × 530 = 23,320, and the files of the spends.
+    -- Written: 43,380 of blocks.dat, 10,744 of spenders.dat and 168 of bits.
     spent plain 2 ample $ \folders done -> do
       spends <- sum <$> mapM (getFileSize . spendsFile folders) [0 .. 2]
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (8480 + fromIntegral spends, 54292)
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (23320 + fromIntegral spends, 54292)
   it "finds no twins in the regtest chain" $ \_ ->
     spent plain 2 ample $ \_ done ->
       fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (0, 0)
@@ -342,18 +327,14 @@ refused record why spender first = Left (SpendRefused (RefusedSpend record why s
 blockHundred :: ByteString
 blockHundred = hex "00000064"
 
--- | The file of the spends of the first range.
-firstSpends :: ScanFolders -> FilePath
-firstSpends folders = spendsFile folders 0
-
 -- | Step 2 with a plan into a new folder, a change of its files, then
 -- step 3: what step 3 gives.
-afterChange :: Plan -> (ScanFolders -> IO ()) -> IO (Either SpendersFailure ())
+afterChange :: Plan -> (ScanFolders -> Marker -> IO Marker) -> IO (Either SpendersFailure ())
 afterChange plan change =
   withFolderOf [] $ \out -> do
     scan <- scanInto out plan blocksFolder >>= either (fail . describeFailure) pure
-    change (foldersIn out)
-    result <- spendersInto out 2 ample blocksFolder scan.marker
+    changed <- change (foldersIn out) scan.marker
+    result <- spendersInto out 2 ample blocksFolder changed
     pure (fmap (const ()) result)
 
 -- | The first spend records of the chain, in the file of a scan in the
@@ -369,18 +350,18 @@ afterChange plan change =
 refusedSpec :: Spec
 refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
   it "is not one of the scan of the regtest chain, whose first two records are those of transactions 122 and 124" $
-    scanned (ordered [0]) blocksFolder $ \folders _ ->
-      take 2 <$> packedRecordsOf spendForm (spendsFile folders 0)
+    scanned (ordered [0]) blocksFolder $ \folders done ->
+      take 2 <$> spendsOf folders done.marker 0
         `shouldReturn` [SpendRecord "a91df09c9aacb4d6" 1 0 122 0, SpendRecord "22488efb894b3fa9" 2 0 124 0]
   it "is one that names, in block 2, the coinbase of block 1: the build stops, and names the spend and its spender" $
-    afterChange (ordered [0]) (\folders -> overwritePacked spendForm (spendsFile folders 0) 0 (hex "00000002"))
+    afterChange (ordered [0]) (\folders marker -> overwriteSpends folders marker 0 0 (hex "00000002"))
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 2 0 122 0)
         NoTransaction
         (Just (TxPosition 121 1))
         Nothing
   it "is one that names output 2 of the coinbase of block 1, which has 2 outputs" $
-    afterChange (ordered [0]) (\folders -> overwritePacked spendForm (spendsFile folders 0) 12 (hex "00000002"))
+    afterChange (ordered [0]) (\folders marker -> overwriteSpends folders marker 0 12 (hex "00000002"))
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 1 2 122 0)
         NoOutput
@@ -391,14 +372,14 @@ refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
     -- of the first
     afterChange
       (ordered [0])
-      (\folders -> overwritePacked spendForm (spendsFile folders 0) 24 (hex "00000001" <> hex "a91df09c9aacb4d6"))
+      (\folders marker -> overwriteSpends folders marker 0 24 (hex "00000001" <> hex "a91df09c9aacb4d6"))
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 1 0 124 0)
         (SpentTwice 122)
         (Just (TxPosition 122 1))
         (Just (TxPosition 121 1))
   it "is one of an output of block 100 in the file of the heights below 100" $
-    afterChange (ordered [0, 100, 200]) (\folders -> overwritePacked spendForm (firstSpends folders) 0 blockHundred)
+    afterChange (ordered [0, 100, 200]) (\folders marker -> overwriteSpends folders marker 0 0 blockHundred)
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 100 0 122 0)
         HeightOutside
@@ -406,15 +387,15 @@ refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
         Nothing
   it "is one whose spender is transaction number 530 of a chain of 530 transactions, which are numbered from 0" $
     -- 530 = 0212
-    afterChange (ordered [0]) (\folders -> overwritePacked spendForm (spendsFile folders 0) 16 (hex "00000212"))
+    afterChange (ordered [0]) (\folders marker -> overwriteSpends folders marker 0 16 (hex "00000212"))
       `shouldReturn` refused
         (SpendRecord "a91df09c9aacb4d6" 1 0 530 0)
         UnknownSpender
         Nothing
         Nothing
 
--- | Two transactions of block 127 with the same start of id: the file
--- of the starts of the ids is changed after step 2, so that the
+-- | Two transactions of block 127 with the same start of id: the row
+-- of the first one is changed after step 2, so that the
 -- coinbase of block 127, transaction 141, has the start of id of
 -- transaction 142, f697acc97c05d5b2. Two records name that start of id
 -- in block 127: output 0, spent by transaction 143, and output 1, spent
@@ -446,10 +427,10 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
           (Just (TxPosition 127 2))
     )
       . afterChange (ordered [0])
-    $ \folders -> do
+    $ \folders marker -> do
       makeTwins folders
-      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
-      overwritePacked spendForm (spendsFile folders 0) (24 * rank + 12) (hex "00000000" <> hex "0000008f")
+      rank <- rankOf folders marker (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
+      overwriteSpends folders marker 0 (24 * rank + 12) (hex "00000000" <> hex "0000008f")
   it
     "stop the build for a record that no input of its spender names: output 0, for transaction 144, which spends \
     \output 1"
@@ -461,16 +442,16 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
             Nothing
       )
       . afterChange (ordered [0])
-    $ \folders -> do
+    $ \folders marker -> do
       makeTwins folders
-      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
-      overwritePacked spendForm (spendsFile folders 0) (24 * rank + 12) (hex "00000000")
+      rank <- rankOf folders marker (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
+      overwriteSpends folders marker 0 (24 * rank + 12) (hex "00000000")
   where
     -- Transaction 141 gets the start of id of transaction 142
-    makeTwins folders = overwriteAt (txIdsFile folders) (8 * 141) (hex "f697acc97c05d5b2")
-    rankOf folders record =
+    makeTwins folders = overwriteAt (txRecordsFile folders) (44 * 141) (hex "f697acc97c05d5b2")
+    rankOf folders marker record =
       maybe (fail "the scan did not write the record") pure . elemIndex record
-        =<< packedRecordsOf spendForm (spendsFile folders 0)
+        =<< spendsOf folders marker 0
 
 messagesSpec :: Spec
 messagesSpec = describe "describeSpendersFailure" $ do

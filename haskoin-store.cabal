@@ -178,7 +178,6 @@ library
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.BlocksFile
-      Haskoin.Store.Settled.Build.BucketFiles
       Haskoin.Store.Settled.Build.Doubt
       Haskoin.Store.Settled.Build.Drive
       Haskoin.Store.Settled.Build.Machine
@@ -498,7 +497,6 @@ test-suite spec
       Haskoin.Store.Services
       Haskoin.Store.ServicesSpec
       Haskoin.Store.Settled.Build.BlocksFileSpec
-      Haskoin.Store.Settled.Build.BucketFilesSpec
       Haskoin.Store.Settled.Build.DoubtSpec
       Haskoin.Store.Settled.Build.DriveSpec
       Haskoin.Store.Settled.Build.MachineSpec

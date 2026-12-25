@@ -7,7 +7,7 @@
 --
 -- The plan of step 2 of the first build, the scan that writes its
 -- records to files: how many files are scanned at once, how
--- many files the spend records go to, and how large the buffers are.
+-- many ranges of heights the spend records go to, and how large the buffers are.
 --
 -- == The problem
 --
@@ -16,7 +16,7 @@
 -- in the memory that it is given. And it decides how large the inputs of
 -- step 3 are, which loads what one range of heights needs. A range that
 -- does not fit in the memory of its task cannot be made smaller once its
--- file is written. So the count of the ranges comes from the memory too,
+-- records are written. So the count of the ranges comes from the memory too,
 -- before the first block is read.
 --
 -- == What is known, and what is estimated
@@ -153,8 +153,7 @@ data Plan = Plan
   { -- | the files that are read and scanned at once
     scanners :: !Int,
     -- | The ranges of heights of the spend records: the first height of
-    -- each, rising, from 0. Each range has a file, which step 2 holds
-    -- open. Step 3 loads what one range needs.
+    -- each, rising, from 0. Step 3 loads what one range needs.
     heightRanges :: !(VU.Vector BlockHeight),
     -- | bytes of the buffer of each range, for each scan
     bufferBytes :: !Int
@@ -178,8 +177,8 @@ scansApart :: Int
 scansApart = 2
 
 -- | The smallest buffer of a range that a plan has, in bytes. Below it,
--- a write to the file of a range is a few blocks of the file system, and the
--- calls of the system cost more than the copies.
+-- a write of the records of a range is a few blocks of the file system, and
+-- the calls of the system cost more than the copies.
 smallestBuffer :: Int
 smallestBuffer = 16 * 1024
 
@@ -201,16 +200,15 @@ largestBuffer = 256 * 1024
 --
 -- The count is also at least @tasksApart@ times the processors, so that
 -- the tasks of step 3, one for each processor, end at about the same
--- time. The files of the ranges are open all at once in step 2, so their
--- count is then cut down to what the process may open, less those of
--- 'reservedFiles'. The scans at once and the buffers then come from the
--- memory: see the head of the module.
+-- time, and otherwise at most what the memory has the smallest buffers of
+-- one scan for. The scans at once and the buffers then come from the memory: see
+-- the head of the module.
 planScan :: Machine -> ChainSize -> VU.Vector Int -> Plan
 planScan machine size firstTxs =
   Plan
     { scanners,
       heightRanges = ranges,
-      bufferBytes = max smallestBuffer (min largestBuffer (spare `div` (scanners * files)))
+      bufferBytes = max smallestBuffer (min largestBuffer (spare `div` (scanners * ranged)))
     }
   where
     processors = max 1 machine.processors
@@ -218,24 +216,24 @@ planScan machine size firstTxs =
     -- What one task of step 3 may hold
     share = max 1 ((machine.memory - estimate.outputs `div` 8 - 256 * size.blocks) `div` processors)
     rangeBytes = 16 * size.transactions + 8 * estimate.outputs + 24 * estimate.spends
-    wanted = max (tasksApart * processors) (ceilDiv (margin * rangeBytes) share)
-    -- Cut down to the files that may be open
-    allowed = max 1 (machine.openFiles - reservedFiles processors)
-    ranges = heightRanges (min allowed wanted) firstTxs
+    wanted = max (tasksApart * processors) (min buffered (ceilDiv (margin * rangeBytes) share))
+    -- The ranges whose smallest buffers fit beside one scan
+    buffered = (machine.memory - fixedMemory size - scanMemory size) `div` smallestBuffer
+    ranges = heightRanges wanted firstTxs
     -- A chain of no block has no range
-    files = max 1 (VU.length ranges)
+    ranged = max 1 (VU.length ranges)
     -- The memory of so many scans, with the smallest buffers
-    needs scans = fixedMemory size + scans * (scanMemory size + files * smallestBuffer)
+    needs scans = fixedMemory size + scans * (scanMemory size + ranged * smallestBuffer)
     scanners =
       case filter ((<= machine.memory) . needs) [most, most - 1 .. 1] of
         fitting : _ -> fitting
         [] -> 1
     most = scansApart * processors
-    spare = machine.memory - needs scanners + scanners * files * smallestBuffer
+    spare = machine.memory - needs scanners + scanners * ranged * smallestBuffer
 
 -- | The open files that the program keeps for its other work, with this
 -- many processors: those of the database, the logs and the sockets. The
--- plan leaves them out of what a step may open, and a store that follows
+-- steps leave them out of what they open, and a store that follows
 -- its node checks that they fit beside the node's files
 -- ('Haskoin.Store.Settled.Build.Machine.filesShort').
 reservedFiles :: Int -> Int

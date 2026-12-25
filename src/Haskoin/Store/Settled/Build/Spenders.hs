@@ -22,9 +22,9 @@
 -- from the same counts, in memory, and not from the file. For each
 -- range of heights of step 2, a task:
 --
--- * loads the starts of the ids and the places of the transactions of
---   the range, and makes an index of them;
--- * reads the spend records of the range, a piece at a time, and writes
+-- * takes the start of the id and the place of each transaction of the
+--   range from the rows that step 2 wrote, and makes an index of them;
+-- * reads the spend records of the range, some pieces at a time, and writes
 --   each spender, with its input, at the place of its output, in a part
 --   of the file of spenders that it holds in memory;
 -- * sets the bits of the outputs of the range that have no spender;
@@ -107,16 +107,18 @@ import Data.Bytewise (decode)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Monoid (Sum (..))
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
-import Foreign.Marshal.Utils (fillBytes)
+import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Network.Kind (KnownChain, Net)
 import Haskoin.Store.BlockFiles (BlockReader, Kind (..), notHeld, readBlockBytes)
+import Haskoin.Store.Database.Records (txRecordSize)
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
 import Haskoin.Store.Settled.Build.BlocksFile (blockEntries, runningCounts)
 import Haskoin.Store.Settled.Build.Drive
@@ -127,18 +129,18 @@ import Haskoin.Store.Settled.Build.Drive
     withMemory,
     writeAt,
   )
-import Haskoin.Store.Settled.Build.Numbers (turnNumbers)
+import Haskoin.Store.Settled.Build.Numbers (peekBE32, pokeLE32, turnNumbers)
 import Haskoin.Store.Settled.Build.Packed (PackedBlock (..), blockAt, spendForm, unpackBlock)
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
+    Piece (..),
     ScanFolders (..),
     ScanSettings (..),
     readSettled,
     spendsFile,
     storedRecords,
     totalsFile,
-    txIdsFile,
-    txsFile,
+    txRecordsFile,
   )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (IndexError, RangeBlocks (..), SpendRefusal (..), Stop (..))
@@ -150,6 +152,7 @@ import Haskoin.Store.Settled.Build.SpendersPlan
     pieceRecords,
     rangeMemory,
     rangeWorks,
+    rowsRead,
     sharedMemory,
     taskShare,
   )
@@ -169,7 +172,7 @@ import Haskoin.Store.Settled.Kernel.Spend
   )
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
 import Haskoin.Util (encodeHex)
-import System.Directory (createDirectoryIfMissing, getFileSize)
+import System.Directory (createDirectoryIfMissing)
 import System.IO (IOMode (WriteMode), withBinaryFile)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import Text.Printf (printf)
@@ -341,22 +344,17 @@ describeSpendersFailure = \case
 -- | Step 3 of the first build, on the files of a complete step 2, with
 -- what it left and the chain that it scanned. See the head of the
 -- module.
---
--- The action is called with the rank of each range of heights when its
--- task is done, by one thread at a time: nothing reads the file of the
--- spends of the range after that, and the caller may delete it.
 spendersToFiles ::
   (KnownChain n) =>
   ScanSettings ->
   BlockReader n ->
   Marker ->
   ChainMap ->
-  (Int -> IO ()) ->
   IO (Either SpendersFailure Spent)
-spendersToFiles settings node scanned chain report = try $ do
+spendersToFiles settings node scanned chain = try $ do
   inputs <- readInputs settings.folders scanned chain
   mapM_ (createDirectoryIfMissing True) [settings.folders.index, spendersFolder settings.folders]
-  (marker, cost) <- spendersFromNothing settings node scanned chain inputs report
+  (marker, cost) <- spendersFromNothing settings node scanned chain inputs
   pure (Spent marker (Just cost))
 
 -- | What step 3 reads of step 2 in memory, before it writes anything.
@@ -415,6 +413,9 @@ data Run (n :: Net) = Run
     firstOutputs :: !(VU.Vector Int),
     -- | the bits of the unspent outputs of the chain
     bits :: !(Ptr Word8),
+    -- | the pieces of the files of spend records that hold those of each
+    -- range
+    pieces :: !(V.Vector [Piece]),
     -- | held by the task that sets bits at the border of its range
     borders :: !(MVar ()),
     -- | the memory that the tasks share, in bytes, and how much is free
@@ -432,9 +433,8 @@ spendersFromNothing ::
   Marker ->
   ChainMap ->
   Inputs ->
-  (Int -> IO ()) ->
   IO (SpendersMarker, SpendersCost)
-spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTxs, firstOutputs, works} report = do
+spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTxs, firstOutputs, works} = do
   let blocks = VS.length totals
       outputs = VU.last firstOutputs
       spends = VU.sum scanned.spendCounts
@@ -456,6 +456,7 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
               firstTxs,
               firstOutputs,
               bits,
+              pieces = scanned.spendPieces,
               borders,
               shared,
               room = gate
@@ -464,7 +465,7 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
     (((), tabling), (unspent, cost)) <-
       concurrently
         (timed writeTable)
-        (runTasks run (max 1 (min settings.machine.processors (length works))) works report)
+        (runTasks run (max 1 (min settings.machine.processors (length works))) works)
     let marker =
           SpendersMarker
             { tipHeight = scanned.tipHeight,
@@ -494,17 +495,15 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
 --
 -- Each thread takes the next range, waits until the memory of its task
 -- is free, and gives it back when the task ends, however it ends.
-runTasks :: (KnownChain n) => Run n -> Int -> [RangeWork] -> (Int -> IO ()) -> IO (Int, SpendersCost)
-runTasks run threads works report = do
+runTasks :: (KnownChain n) => Run n -> Int -> [RangeWork] -> IO (Int, SpendersCost)
+runTasks run threads works = do
   running <- newIORef (0 :: Int)
-  reporting <- newMVar ()
   let counted change = atomicModifyIORef' running (\tasks -> (tasks + change, tasks + change))
       task () work = do
         let share = taskShare run.shared work
         (mostAtOnce, (found, spent)) <-
           withRoom run.room share $
             bracket (counted 1) (const (counted (-1))) (\tasks -> (tasks,) <$> rangeTask run work)
-        withMVar reporting (const (report work.range))
         pure (Sum found, spent <> mempty {ranges = 1, largestTask = rangeMemory work, mostAtOnce})
   -- The ranges need no order: a thread waits for its memory inside its
   -- task, and a smaller range can pass a larger one that waits
@@ -539,26 +538,47 @@ rangeTask run work =
     blocks = blocksOfRange run.firstTxs run.firstOutputs work
     slots = slotCount work.txs
 
--- | Loads the starts of the ids and the places of the transactions of a
--- range and fills its index. The two arrays are freed when the index
--- is made.
+-- | Takes the starts of the ids and the places of the transactions of a
+-- range from their rows, and fills its index. The two arrays are freed when
+-- the index is made.
 indexRange :: Run n -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> IORef SpendersCost -> IO ()
 indexRange run work blocks table slots cost =
   withMemory size $ \ids -> withMemory size $ \places -> do
-    ((), reading) <- timed $ do
-      load (txIdsFile run.folders) ids
-      load (txsFile run.folders) places
+    ((), reading) <- timed . withFd path ReadOnly $ \descriptor ->
+      withMemory (txRecordSize * min rowsRead work.txs) $ \rows ->
+        forM_ [0, rowsRead .. work.txs - 1] $ \done -> do
+          let count = min rowsRead (work.txs - done)
+          readAt path descriptor (txRecordSize * (work.firstTx + done)) rows (txRecordSize * count)
+          takeRows rows count (ids `plusPtr` (8 * done)) (places `plusPtr` (8 * done))
     (indexed, indexing) <- timed (indexTxs blocks ids places slots table)
     twins <- either (throwIO . ScanFilesDiffer . unindexed) pure indexed
-    modifyIORef' cost (<> mempty {bytesRead = 2 * size, reading, indexing, twins})
+    modifyIORef' cost (<> mempty {bytesRead = txRecordSize * work.txs, reading, indexing, twins})
   where
     size = 8 * work.txs
-    load path memory = withFd path ReadOnly (\descriptor -> readAt path descriptor (8 * work.firstTx) memory size)
+    path = txRecordsFile run.folders
     unindexed :: IndexError -> String
     unindexed why = printf "the transactions of the range of heights %d could not be indexed: %s" work.range (show why)
 
--- | Reads the spend records of a range, unpacks them a piece at a time,
--- and joins each piece with the index of the range.
+-- | Takes from this many rows of the table of transactions the start of
+-- each id, 8 bytes, and the place of the transaction as a
+-- t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace'. There are millions in
+-- a range, so no value is made for any of them.
+takeRows :: Ptr Word8 -> Int -> Ptr Word8 -> Ptr Word8 -> IO ()
+takeRows rows count ids places = go 0
+  where
+    go i = when (i < count) $ do
+      let row = rows `plusPtr` (txRecordSize * i)
+          place = places `plusPtr` (8 * i)
+      copyBytes (ids `plusPtr` (8 * i)) row 8
+      -- A row is the id, the offset in the block, that in the undo data, and
+      -- the first output
+      peekBE32 row 32 >>= pokeLE32 place 0
+      peekBE32 row 40 >>= pokeLE32 place 4
+      go (i + 1)
+
+-- | Reads the spend records of a range, as many pieces at a time as the
+-- memory for them holds, unpacks them, and joins them with the index of the
+-- range.
 joinRange ::
   (KnownChain n) =>
   Run n ->
@@ -570,45 +590,52 @@ joinRange ::
   IORef SpendersCost ->
   IO ()
 joinRange run work blocks table slots part cost =
-  withFd path ReadOnly $ \descriptor -> do
-    size <- fromIntegral <$> getFileSize path
-    withMemory (min size packedBytes) $ \packed ->
-      withMemory (spendSize * pieceRecords) $ \piece -> do
-        let -- Reads from an offset of the file on, with this count of
-            -- records in the piece, and gives the count of all of them
-            readFrom at waiting joined
-              | at >= size = joinNow waiting >> pure (joined + waiting)
-              | otherwise = do
-                  let count = min packedBytes (size - at)
-                  ((), reading) <- timed (readAt path descriptor at packed count)
-                  modifyIORef' cost (<> mempty {reading})
-                  (used, waiting', joined') <- unpackFrom packed count 0 waiting joined
-                  when (used == 0) (differ "a file of spend records is cut")
-                  readFrom (at + used) waiting' joined'
-            -- Unpacks the whole blocks of what was read, from an offset on.
-            -- A block that is cut is read again, with what follows it
-            unpackFrom from count used waiting joined =
-              blockAt (from `plusPtr` used) (count - used) >>= \case
-                Nothing -> pure (used, waiting, joined)
-                Just block
-                  | waiting > 0 && waiting + block.records > pieceRecords -> do
-                      joinNow waiting
-                      unpackFrom from count used 0 (joined + waiting)
-                  | otherwise -> do
-                      ((), unpacking) <-
-                        timed (unpackBlock spendForm block (piece `plusPtr` (spendSize * waiting)))
-                      modifyIORef' cost (<> mempty {bytesRead = block.bytes, joining = unpacking})
-                      unpackFrom from count (used + block.bytes) (waiting + block.records) joined
-            joinNow count = do
-              (twinSpends, joining) <- timed (joinPiece piece count 0 0)
-              modifyIORef' cost (<> mempty {joining, twinSpends})
-        found <- readFrom 0 0 0
-        unless (found == work.spends) . differ $
-          printf "the file of the range of heights %d has %d spend records, not %d" work.range found work.spends
+  withMemory (min packedBytes (sum (map (.size) pieces))) $ \packed ->
+    withMemory (spendSize * pieceRecords) $ \records -> do
+      let -- Reads and joins these pieces, with this count of records in
+          -- memory, and gives the count of all of them
+          readFrom [] waiting joined = joinNow waiting >> pure (joined + waiting)
+          readFrom left waiting joined = do
+            ((count, later), reading) <- timed (load packed 0 left)
+            modifyIORef' cost (<> mempty {bytesRead = count, reading})
+            (waiting', joined') <- unpackFrom packed count 0 waiting joined
+            readFrom later waiting' joined'
+          -- Unpacks the blocks of what was read, from an offset on
+          unpackFrom from count used waiting joined
+            | used == count = pure (waiting, joined)
+            | otherwise =
+                blockAt (from `plusPtr` used) (count - used) >>= \case
+                  Nothing -> differ "a piece of the spend records is not a whole block"
+                  Just block
+                    | waiting > 0 && waiting + block.records > pieceRecords -> do
+                        joinNow waiting
+                        unpackFrom from count used 0 (joined + waiting)
+                    | otherwise -> do
+                        ((), unpacking) <-
+                          timed (unpackBlock spendForm block (records `plusPtr` (spendSize * waiting)))
+                        modifyIORef' cost (<> mempty {joining = unpacking})
+                        unpackFrom from count (used + block.bytes) (waiting + block.records) joined
+          joinNow count = do
+            (twinSpends, joining) <- timed (joinPiece records count 0 0)
+            modifyIORef' cost (<> mempty {joining, twinSpends})
+      found <- readFrom pieces 0 0
+      unless (found == work.spends) . differ $
+        printf "the pieces of the range of heights %d have %d spend records, not %d" work.range found work.spends
   where
-    differ :: String -> IO ()
+    differ :: String -> IO a
     differ = throwIO . ScanFilesDiffer
-    path = spendsFile run.folders work.range
+    pieces = run.pieces V.! work.range
+    -- Reads pieces one after the other into the memory for them until the
+    -- next one does not fit: the bytes read, and the pieces left
+    load :: Ptr Word8 -> Int -> [Piece] -> IO (Int, [Piece])
+    load packed held (piece : later)
+      | held + piece.size <= packedBytes = do
+          let path = spendsFile run.folders piece.file
+          -- A descriptor of its own: 'readAt' moves the place of it, and other
+          -- ranges read the same file at once
+          withFd path ReadOnly $ \descriptor -> readAt path descriptor piece.offset (packed `plusPtr` held) piece.size
+          load packed (held + piece.size) later
+    load _ held left = pure (held, left)
     -- Joins the records of a piece from a rank, and gives the count of
     -- those that the whole ids settled
     joinPiece :: Ptr Word8 -> Int -> Int -> Int -> IO Int
