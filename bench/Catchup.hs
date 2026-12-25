@@ -75,7 +75,14 @@ import Haskoin.Store.Node.Shared (Fetched (..), checkBytes, describeFetched, fet
 import Haskoin.Store.Node.Watch (Located (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import System.Directory (copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, getFileSize, listDirectory)
+import System.Directory
+  ( copyFile,
+    createDirectory,
+    createDirectoryIfMissing,
+    doesDirectoryExist,
+    getFileSize,
+    listDirectory,
+  )
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
