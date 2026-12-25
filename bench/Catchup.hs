@@ -48,14 +48,16 @@ import Data.Bytewise (putBE, runPut)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
+import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockFiles (openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Database.Folder (storeOptions)
+import Haskoin.Store.Database.Folder (putLayerBack, storeOptions)
 import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockAt, importBlockTimed, initBest)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
+import Haskoin.Store.Database.BlockIndex (readerFolder)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
@@ -66,13 +68,14 @@ import Haskoin.Store.Integration.BlockWriter
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.Node.Shared (Fetched (..), checkBytes, fetchBlock, refresh, startsSeen)
+import Haskoin.Store.Node.Shared (Fetched (..), checkBytes, describeFetched, fetchBlock, refresh, startsSeen)
 import Haskoin.Store.Node.Watch (Located (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import System.Directory (copyFile, createDirectory, createDirectoryIfMissing, getFileSize, listDirectory)
+import System.Directory (copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, getFileSize, listDirectory)
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
@@ -171,7 +174,11 @@ open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 open dir folder f =
   withStoreReader net False 32 dir storeOptions Nothing $ \db0 -> do
     reader <- openNodeReader net folder >>= either (fail . show) return
+    -- the newest blocks, which are not in the tables yet, as at a start
+    void (putLayerBack quiet (readerFolder db0))
     f db0 {blockFiles = Just reader}
+  where
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = const (return ())}
 
 -- | A block read at the place where it was written, and checked as the
 -- follower checks what it reads.
@@ -203,7 +210,7 @@ measure _ dir folder index how measured = open dir folder $ \db -> do
       let fetcher w =
             fetchBlock shared since Nothing (headerHash w.node.header) >>= \case
               Fetched blk located -> return (blk, BlockFileVal {block = located.block, undo = located.undo})
-              _ -> fail "the watch did not find a block"
+              other -> fail (T.unpack (describeFetched (headerHash w.node.header) other))
       return (1, fetcher)
     n -> return (read n, \w -> (,w.places) <$> readAt db folder w)
   sums <- newIORef (Sums 0 0 0 0 0 0)
@@ -266,10 +273,16 @@ copyDirectory :: FilePath -> FilePath -> IO ()
 copyDirectory from to = do
   createDirectory to
   names <- listDirectory from
-  forM_ names $ \name -> copyFile (from </> name) (to </> name)
+  forM_ names $ \name -> do
+    folder <- doesDirectoryExist (from </> name)
+    (if folder then copyDirectory else copyFile) (from </> name) (to </> name)
 
 directorySize :: FilePath -> IO Integer
-directorySize d = listDirectory d >>= fmap sum . mapM (getFileSize . (d </>))
+directorySize d = listDirectory d >>= fmap sum . mapM (size . (d </>))
+  where
+    size path = do
+      folder <- doesDirectoryExist path
+      (if folder then directorySize else getFileSize) path
 
 -------------------------------------------------------------------------------
 -- The chain
