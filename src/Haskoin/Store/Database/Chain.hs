@@ -952,10 +952,11 @@ getTxIdsIn c refs = idsOfNumbers c (map fst refs)
 -- | The ids of transactions by their numbers, as 'getTxIdsIn' reads them.
 idsOfNumbers :: Chain n -> [Word64] -> IO [TxHash]
 idsOfNumbers c asked = do
-  found <- IntMap.fromDistinctAscList . concat <$> manyReads (idsOfRun c) (runs (IntSet.toAscList (IntSet.fromList numbers)))
+  found <- IntMap.fromDistinctAscList . concat <$> manyReads (idsOfRun c) (runs distinct)
   mapM (\n -> maybe (throwIO (TxIdsMissing (fromIntegral n) 1)) return (IntMap.lookup n found)) numbers
   where
     numbers = map fromIntegral asked
+    distinct = IntSet.toAscList (IntSet.fromList numbers)
     runs [] = []
     runs (lo : more) = let (run, rest) = close lo lo more in (lo, lo : run) : runs rest
     close lo before (n : more)
