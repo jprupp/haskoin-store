@@ -47,13 +47,14 @@ module Haskoin.Store.Bootstrap.Rows
 where
 
 import Control.Concurrent.MVar (MVar, withMVar)
-import Control.Exception (throwIO)
+import Control.Exception (bracket, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
+import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (copyBytes, moveBytes)
 import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
@@ -62,6 +63,7 @@ import Haskoin.Store.Bootstrap.Spread (Spread, addressRecordSize, addressRecords
 import Haskoin.Store.Database.Records (BalVal (..), Entry (..), addressKeySize, pokeBalance, pokeEntry, spanOf)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
+import Haskoin.Store.Settled.Build.Packed (countRecords, fundingForm, unpackAll)
 import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import Sediment.Build (RunPart (..))
@@ -79,24 +81,34 @@ import System.Posix.IO (OpenMode (ReadOnly))
 -- records, both in the order of the scan, and their count.
 spreadFile :: Spread -> [MVar Handle] -> FilePath -> (Ptr Word8 -> Ptr Word8 -> Int -> IO a) -> IO a
 spreadFile spread buckets path also = do
-  size <- fromIntegral <$> getFileSize path
-  let count = size `div` fundingSize
-  unless (size `mod` fundingSize == 0) $
-    throwIO (FileError path "a file of fundings does not hold whole records")
-  given <- withMemory (count * addressRecordSize) $ \out -> do
-    (given, counts) <- withMemory (count * addressRecordSize) $ \records -> do
-      given <- withMemory size $ \fundings -> do
-        withFd path ReadOnly $ \fd -> readAt path fd 0 fundings size
-        addressRecords spread fundings count records
-        also fundings records count
-      (,) given <$> bucketRecords (length buckets) records count out
-    let starts = VS.prescanl' (+) 0 counts
-    forM_ (zip3 buckets (VS.toList starts) (VS.toList counts)) $ \(bucket, start, n) ->
-      unless (n == 0) . withMVar bucket $ \h ->
-        hPutBuf h (out `plusPtr` (start * addressRecordSize)) (n * addressRecordSize)
-    pure given
+  given <- bracket (loadFundings path) (free . fst) $ \(fundings, count) ->
+    withMemory (count * addressRecordSize) $ \records -> do
+      addressRecords spread fundings count records
+      given <- also fundings records count
+      withMemory (count * addressRecordSize) $ \out -> do
+        counts <- bucketRecords (length buckets) records count out
+        let starts = VS.prescanl' (+) 0 counts
+        forM_ (zip3 buckets (VS.toList starts) (VS.toList counts)) $ \(bucket, start, n) ->
+          unless (n == 0) . withMVar bucket $ \h ->
+            hPutBuf h (out `plusPtr` (start * addressRecordSize)) (n * addressRecordSize)
+      pure given
   removeFile path
   pure given
+
+-- | The fundings of a file of the scan, unpacked
+-- ("Haskoin.Store.Settled.Build.Packed"), in memory that the caller frees,
+-- and their count.
+loadFundings :: FilePath -> IO (Ptr Word8, Int)
+loadFundings path = do
+  size <- fromIntegral <$> getFileSize path
+  withMemory size $ \packed -> do
+    withFd path ReadOnly $ \fd -> readAt path fd 0 packed size
+    count <-
+      countRecords packed size
+        >>= maybe (throwIO (FileError path "a file of fundings does not hold whole records")) pure
+    fundings <- mallocBytes (max 1 (count * fundingSize))
+    unpackAll fundingForm packed size fundings
+    pure (fundings, count)
 
 -- | How many buckets the fundings of a chain are spread to, for address
 -- records of so many bytes in all: about 'addressBucketBytes' each, and

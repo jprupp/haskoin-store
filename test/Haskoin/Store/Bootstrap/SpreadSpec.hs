@@ -8,7 +8,7 @@ import Control.Monad (forM, forM_, replicateM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
-import Data.Bytewise (putBE, putByteString, putLE, runPut)
+import Data.Bytewise (putBE, putByteString, runPut)
 import Data.Maybe (fromMaybe)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
@@ -206,8 +206,8 @@ spreadRecords chain (partFirst, part) buckets records =
     count = length records
     room = max 1 (count * addressRecordSize)
     partBytes = runPut . forM_ part $ \case
-      Nothing -> putLE @Word32 maxBound >> putLE @Word32 maxBound
-      Just (s, input) -> putLE s >> putLE input
+      Nothing -> putBE @Word32 maxBound >> putBE @Word32 maxBound
+      Just (s, input) -> putBE s >> putBE input
     chunks b
       | B.null b = []
       | otherwise = B.take addressRecordSize b : chunks (B.drop addressRecordSize b)

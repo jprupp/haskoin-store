@@ -45,9 +45,10 @@
 --    what the coins need besides (the kept outputs), and the facts of each
 --    block.
 -- 3. __The join__ ("Haskoin.Store.Settled.Build.Spenders"): the spender
---    of each output, in a flat file, and a bit for each unspent output.
+--    of each output, in a flat file that becomes the table of the spenders
+--    of the folder as it is, and a bit for each unspent output.
 -- 4. __The files__: the arrays of the blocks and the transactions, and the
---    index of the ids ("Haskoin.Store.Bootstrap.Blocks"); the spenders; the
+--    index of the ids ("Haskoin.Store.Bootstrap.Blocks"); the
 --    fundings, each with its spender, spread to the buckets of their
 --    addresses, and those that nothing spends made coins
 --    ("Haskoin.Store.Bootstrap.Coins"); the history and the balance of each
@@ -139,7 +140,7 @@ where
 
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, when)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
@@ -177,7 +178,7 @@ import Haskoin.Store.Bootstrap.Rows
     addressParts,
     spreadFile,
   )
-import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize, fundingSize)
+import Haskoin.Store.Bootstrap.Spread (Spread (..), addressRecordSize)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenRecords)
 import Haskoin.Store.Database.Reader (productionSpanBits)
@@ -210,7 +211,6 @@ import Haskoin.Store.NodeFiles.ChainMap
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
-import Haskoin.Store.Settled.Build.Numbers (peekLE32, pokeBE32)
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), scanToFiles)
 import Haskoin.Store.Settled.Build.Scan qualified as Scan
 import Haskoin.Store.Settled.Build.ScanFiles
@@ -234,9 +234,9 @@ import Haskoin.Store.Settled.Files.Spenders (spenderSize)
 import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, addRunParts, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
 import Sediment.Seeded (keyed128)
-import System.Directory (createDirectoryIfMissing, getFileSize, removeFile, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, getFileSize, removeFile, removePathForcibly, renameFile)
 import System.FilePath ((</>))
-import System.IO (IOMode (ReadMode, WriteMode), hClose, hFileSize, hGetBuf, hPutBuf, openBinaryFile, withBinaryFile)
+import System.IO (IOMode (WriteMode), hClose, openBinaryFile)
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
@@ -250,7 +250,8 @@ data Settings (n :: Net) = Settings
     rpc :: !RpcConfig,
     -- | the folder of the database, which has no manifest
     dbDir :: !FilePath,
-    -- | the folder of the temporary files, deleted at the end
+    -- | the folder of the temporary files, on the drive of the database,
+    -- deleted at the end
     buildDir :: !FilePath,
     processors :: !Int,
     logger :: !Logger
@@ -282,6 +283,7 @@ data Build (n :: Net) = Build
     -- | the last block to build, which the node's files must hold
     end :: !BlockHash,
     dbDir :: !FilePath,
+    -- | the folder of the temporary files, on the drive of @dbDir@
     buildDir :: !FilePath,
     -- | the bits of a number that a row of a history leaves out
     -- ("Haskoin.Store.Database.Schema"): those of the store that opens the
@@ -389,7 +391,7 @@ leftForGood chain = minimum [c.block.place.file | c :: ChainBlock <- toList (V.d
 -- | The fundings of each block file, each with its spender, into the
 -- buckets of the addresses, and those that nothing spends into the buckets
 -- of the coins. The spenders of the outputs of the blocks of a file are one
--- range of the file of the spenders, read from start to end. Gives the paths
+-- range of the table of the spenders, read from start to end. Gives the paths
 -- of the buckets of the addresses, and the count and the amount of the
 -- coins, with those that have no address.
 spreadAddresses ::
@@ -403,14 +405,14 @@ spreadAddresses ::
   V.Vector ChainBlock ->
   VS.Vector Word64 ->
   VS.Vector Word64 ->
-  -- | the @txs@ table
+  -- | the @txs@ table and the @spenders@ table
+  FilePath ->
   FilePath ->
   KeyBuckets ->
   IO ([FilePath], Coins)
-spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs coinBuckets = do
+spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs spenders coinBuckets = do
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
-      joined = spendersFile folders
       largestBlock = VS.foldl' max 0 (VS.zipWith (\from to -> fromIntegral (to - from)) firstTxs (VS.drop 1 firstTxs))
   -- the handles are closed on every exit, an exception too
   opened <- newIORef []
@@ -428,8 +430,8 @@ spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs coinBuckets
           let first = firstOutputs VS.! fromIntegral (minimum heights)
               outputs = fromIntegral (firstOutputs VS.! (fromIntegral (maximum heights) + 1) - first)
           withMemory (spenderSize * outputs) $ \part -> do
-            withFd joined ReadOnly $ \fd ->
-              readAt joined fd (spenderSize * fromIntegral first) part (spenderSize * outputs)
+            withFd spenders ReadOnly $ \fd ->
+              readAt spenders fd (spenderSize * fromIntegral first) part (spenderSize * outputs)
             let it =
                   Spread
                     { partFirst = first,
@@ -534,6 +536,8 @@ folderWith f b node = do
   builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
   flip onException (abandon builder) $ do
     let keyed = keyed128 (seedOf builder)
+    -- The join wrote the table of the spenders as it is, on the same drive
+    renameFile (spendersFile folders) (pathOf builder spendersName)
     b.tell "writing the blocks"
     let txidsPath = tables </> "txids.dat"
     blockArrays
@@ -550,12 +554,9 @@ folderWith f b node = do
       (map (factsFile folders) (fileNumbers chain))
     addIndexWith indexPart builder txidsName [txidsPath]
     removeFile txidsPath
-    b.tell "writing the spender of each output"
-    spenderSlots (spendersFile folders) (pathOf builder spendersName) outputCount
     b.tell "writing the history and the balance of each address"
-    fundings <- sum <$> mapM (fmap fromIntegral . getFileSize . fundingsFile folders) (fileNumbers chain)
     machine <- readMachine cores (Just memory)
-    let recordBytes = addressRecordSize * (fundings `div` fundingSize)
+    let recordBytes = addressRecordSize * marker.fundings
         addressBucketCount = addressBucketsFor (machine.openFiles - reservedFiles cores) recordBytes
     -- Every input spends an output, but those of the coinbases. At most: an
     -- output with no address has no record
@@ -577,6 +578,7 @@ folderWith f b node = do
         firstOutputs
         firstTxs
         (pathOf builder txsName)
+        (pathOf builder spendersName)
         coinBuckets
     addressParts b.spanBits addressBuckets >>= addRunParts builder addressesName cores memory
     b.tell "writing the coins"
@@ -615,30 +617,6 @@ folderWith f b node = do
     folders = foldersOf b
     tables = tablesOf b
     hexOf = B8.pack . concatMap (printf "%02x") . B.unpack
-
--- | The table of the spenders of a folder from the file of the join: each
--- record with its numbers most significant byte first
--- ('Haskoin.Store.Database.Records.encodeSpender'), and an output that
--- nothing spends an empty slot, all @ff@. A million records at a time.
---
--- The join has all @ff@ for such an output too, so to turn the bytes of
--- each number around is enough for every record.
-spenderSlots :: FilePath -> FilePath -> Word64 -> IO ()
-spenderSlots from to count =
-  withBinaryFile from ReadMode $ \input -> withBinaryFile to WriteMode $ \output -> do
-    size <- hFileSize input
-    unless (size == 8 * fromIntegral count) $
-      failed ("the file of the spenders has " <> show size <> " bytes, for " <> show count <> " outputs")
-    withMemory chunk $ \buffer -> do
-      let go = do
-            got <- hGetBuf input buffer chunk
-            unless (got == 0) $ do
-              forM_ [0, 4 .. got - 4] $ \at -> peekLE32 buffer at >>= pokeBE32 buffer at
-              hPutBuf output buffer got
-              go
-      go
-  where
-    chunk = 8 * 1024 * 1024
 
 -- | Whether the coins of the block files are the node's.
 agreesWithNode :: BlockHeight -> (Int, Integer) -> (Int, Integer) -> Either String ()

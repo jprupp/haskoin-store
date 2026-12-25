@@ -39,7 +39,8 @@
 -- == The memory of step 2
 --
 -- A file that is scanned holds its block file, its undo file, the arrays
--- of the scanner, and one buffer for each range. A file that is read
+-- of the scanner, one buffer for each range, and the memory that its
+-- records are packed in ('packBufferBytes'). A file that is read
 -- ahead holds its two files. 'planScan' gives each processor a scan,
 -- then as many files read ahead as scans, then the largest buffers that
 -- fit, up to @largestBuffer@. With less memory it gives up the reads
@@ -85,6 +86,7 @@ import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap (LinkedBlock (..))
+import Haskoin.Store.Settled.Build.Packed (packBufferBytes)
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks, fileBlocks, recordsEnd, recordsPeak, undoEnd)
 
 -- | What the first build may take from the machine.
@@ -237,7 +239,7 @@ planScan machine size firstTxs =
     -- The memory of so many scans with so many files in memory, with the
     -- smallest buffers
     needs scans held =
-      fixedMemory size + scans * (size.largestScan + files * smallestBuffer) + (held - scans) * size.largestFile
+      fixedMemory size + scans * (scanMemory size + files * smallestBuffer) + (held - scans) * size.largestFile
     (scanners, filesInMemory) =
       case [ (scans, held)
            | scans <- [processors, processors - 1 .. 1],
@@ -257,14 +259,19 @@ reservedFiles :: Int -> Int
 reservedFiles processors = 4 * processors + 64
 
 -- | The memory, in bytes, that step 2 holds with a plan: for each scan
--- its two files, the arrays of the scanner and its buffers, for each
--- other file in memory its two files, and what is held once: 60 bytes
+-- its two files, the arrays of the scanner, its buffers and the memory
+-- that it packs in, for each other file in memory its two files, and what is held once: 60 bytes
 -- for each block, and 256 MiB for the collector of the runtime.
 planMemory :: Plan -> ChainSize -> Int
 planMemory plan size =
   fixedMemory size
-    + plan.scanners * (size.largestScan + VU.length plan.heightRanges * plan.bufferBytes)
+    + plan.scanners * (scanMemory size + VU.length plan.heightRanges * plan.bufferBytes)
     + (plan.filesInMemory - plan.scanners) * size.largestFile
+
+-- | What one scan holds beside its buffers, in bytes: its largest file with
+-- the arrays, and the memory that it packs records in.
+scanMemory :: ChainSize -> Int
+scanMemory size = size.largestScan + packBufferBytes
 
 -- | What step 2 holds once, in bytes: for each block, 56 bytes of totals
 -- and the 4 bytes of the table of the ranges of heights, and

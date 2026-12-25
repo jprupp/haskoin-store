@@ -183,6 +183,7 @@ library
       Haskoin.Store.Settled.Build.Drive
       Haskoin.Store.Settled.Build.Machine
       Haskoin.Store.Settled.Build.Numbers
+      Haskoin.Store.Settled.Build.Packed
       Haskoin.Store.Settled.Build.Scan
       Haskoin.Store.Settled.Build.ScanFiles
       Haskoin.Store.Settled.Build.ScanPlan
@@ -501,6 +502,7 @@ test-suite spec
       Haskoin.Store.Settled.Build.DoubtSpec
       Haskoin.Store.Settled.Build.DriveSpec
       Haskoin.Store.Settled.Build.MachineSpec
+      Haskoin.Store.Settled.Build.PackedSpec
       Haskoin.Store.Settled.Build.Runs
       Haskoin.Store.Settled.Build.ScanFilesSpec
       Haskoin.Store.Settled.Build.ScanPlanSpec

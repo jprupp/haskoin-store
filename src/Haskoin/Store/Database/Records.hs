@@ -584,9 +584,8 @@ decodeTxNumber bytes
 
 -- | A record of the slots @spenders@: the spender's tx number (the stamp)
 -- and its input index, 4 bytes each, most significant first: the
--- library reads a stamp most significant byte first. (The file of
--- spenders of the bootstrap, "Haskoin.Store.Settled.Files.Spenders",
--- still has them least significant first.)
+-- library reads a stamp most significant byte first. The bootstrap writes
+-- the same records ("Haskoin.Store.Settled.Files.Spenders").
 encodeSpender :: Spender -> ByteString
 encodeSpender s = runPut (putBE @Word32 s.tx >> putBE @Word32 s.input)
 

@@ -11,8 +11,12 @@ module Haskoin.Store.Settled.Build.Runs
     foldersIn,
     surveyed,
     recordsOf,
+    packedRecordsOf,
+    packed,
+    unpacked,
     writtenFiles,
     overwriteAt,
+    overwritePacked,
 
     -- * Step 2
     planWith,
@@ -30,15 +34,21 @@ where
 import Control.Monad (forM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BSI
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles.ChainMap (Pairing (..), bestChain)
+import Haskoin.Store.Settled.Build.Packed
 import Haskoin.Store.Settled.Build.Scan
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
@@ -52,6 +62,41 @@ import System.FilePath ((</>))
 recordsOf :: (Storable a) => FilePath -> IO [a]
 recordsOf path =
   maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< BS.readFile path
+
+-- | The blocks that the records are packed in.
+packed :: Form -> ByteString -> IO [ByteString]
+packed form records = do
+  blocks <- newIORef []
+  allocaBytes packBufferBytes $ \buffer ->
+    unsafeUseAsCStringLen records $ \(from, size) ->
+      packBlocks form buffer (castPtr from) (size `div` form.recordBytes) $ \block bytes -> do
+        copied <- BS.packCStringLen (castPtr block, bytes)
+        modifyIORef' blocks (copied :)
+  reverse <$> readIORef blocks
+
+-- | The records of a file of packed records, or 'Nothing' if it is cut.
+unpacked :: Form -> ByteString -> IO (Maybe ByteString)
+unpacked form file =
+  unsafeUseAsCStringLen file $ \(from, size) ->
+    countRecords (castPtr from) size
+      >>= traverse (\count -> BSI.create (count * form.recordBytes) (unpackAll form (castPtr from) size))
+
+-- | The bytes of the records of a file that a step wrote.
+unpackedFile :: Form -> FilePath -> IO ByteString
+unpackedFile form path =
+  BS.readFile path >>= unpacked form >>= maybe (fail (path <> " does not end with a whole block")) pure
+
+-- | The records of a file of packed records.
+packedRecordsOf :: (Storable a) => Form -> FilePath -> IO [a]
+packedRecordsOf form path =
+  maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< unpackedFile form path
+
+-- | 'overwriteAt' for a file of packed records: the offset is one in the
+-- records as they are in memory.
+overwritePacked :: Form -> FilePath -> Int -> ByteString -> IO ()
+overwritePacked form path at bytes = do
+  records <- unpackedFile form path
+  BS.writeFile path . BS.concat =<< packed form (replacedAt at bytes records)
 
 -- | Every file under a folder, by its path from the folder, with its
 -- bytes.
@@ -71,7 +116,10 @@ writtenFiles root = sortOn fst <$> go ""
 overwriteAt :: FilePath -> Int -> ByteString -> IO ()
 overwriteAt path at bytes = do
   file <- BS.readFile path
-  BS.writeFile path (BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file)
+  BS.writeFile path (replacedAt at bytes file)
+
+replacedAt :: Int -> ByteString -> ByteString -> ByteString
+replacedAt at bytes file = BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file
 
 -- | A plan of three scans, with these ranges of heights and these bytes
 -- for each buffer.

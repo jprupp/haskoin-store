@@ -18,9 +18,14 @@ module Haskoin.Store.Settled.Build.Numbers
     -- * Least significant byte first
     peekLE32,
     pokeLE32,
+
+    -- * From one order to the other
+    turnNumbers,
   )
 where
 
+import Control.Monad (when)
+import Data.Bits (rotate)
 import Data.Word (Word32, Word64, Word8, byteSwap32, byteSwap64)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
@@ -50,6 +55,16 @@ peekLE32 from offset = little32 <$> peekByteOff from offset
 pokeLE32 :: Ptr Word8 -> Int -> Word32 -> IO ()
 pokeLE32 to offset = pokeByteOff to offset . little32
 {-# INLINE pokeLE32 #-}
+
+-- | Turns around the 4 bytes of each number in this many bytes of memory,
+-- a multiple of 8.
+turnNumbers :: Ptr Word8 -> Int -> IO ()
+turnNumbers numbers size = go 0
+  where
+    go !at = when (at < size) $ do
+      two <- peekByteOff numbers at :: IO Word64
+      pokeByteOff numbers at (byteSwap64 two `rotate` 32)
+      go (at + 8)
 
 -- | A number of the machine as the bytes in one order, and back.
 big32, little32 :: Word32 -> Word32

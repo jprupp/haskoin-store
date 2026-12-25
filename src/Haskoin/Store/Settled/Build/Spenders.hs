@@ -28,7 +28,9 @@
 --   each spender, with its input, at the place of its output, in a part
 --   of the file of spenders that it holds in memory;
 -- * sets the bits of the outputs of the range that have no spender;
--- * writes its part of the file of spenders, in one piece.
+-- * writes its part of the file of spenders, in one piece, with the most
+--   significant byte of each number first, as the table of the database
+--   has it.
 --
 -- The outputs of a range of heights follow each other in the files, so
 -- the parts of the tasks do not overlap, and no write is at a random
@@ -98,7 +100,7 @@ where
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (Exception, bracket, throwIO, try)
-import Control.Monad (forM, forM_, unless, void)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
 import Data.Bytewise (decode)
@@ -125,6 +127,8 @@ import Haskoin.Store.Settled.Build.Drive
     withMemory,
     writeAt,
   )
+import Haskoin.Store.Settled.Build.Numbers (turnNumbers)
+import Haskoin.Store.Settled.Build.Packed (PackedBlock (..), blockAt, spendForm, unpackBlock)
 import Haskoin.Store.Settled.Build.ScanFiles
   ( Marker (..),
     ScanFolders (..),
@@ -142,6 +146,7 @@ import Haskoin.Store.Settled.Build.SpendersFiles
 import Haskoin.Store.Settled.Build.SpendersPlan
   ( RangeWork (..),
     blocksOfRange,
+    packedBytes,
     pieceRecords,
     rangeMemory,
     rangeWorks,
@@ -164,7 +169,7 @@ import Haskoin.Store.Settled.Kernel.Spend
   )
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
 import Haskoin.Util (encodeHex)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, getFileSize)
 import System.IO (IOMode (WriteMode), withBinaryFile)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import Text.Printf (printf)
@@ -523,7 +528,8 @@ rangeTask run work =
         whole <- packUnspent (castPtr part) work.firstOutput work.outputs run.bits
         border <- withMVar run.borders (const (markUnspent (castPtr part) work.firstOutput work.outputs run.bits))
         pure (whole + border)
-      ((), writing) <- timed . withFd path WriteOnly $ \descriptor ->
+      ((), writing) <- timed . withFd path WriteOnly $ \descriptor -> do
+        turnNumbers part size
         writeAt path descriptor (spenderSize * work.firstOutput) part size
       spent <- readIORef cost
       pure (unspent, spent <> mempty {bytesWritten = size, joining = filling, packing, writing})
@@ -551,8 +557,8 @@ indexRange run work blocks table slots cost =
     unindexed :: IndexError -> String
     unindexed why = printf "the transactions of the range of heights %d could not be indexed: %s" work.range (show why)
 
--- | Reads the spend records of a range, a piece at a time, and joins
--- each piece with the index of the range.
+-- | Reads the spend records of a range, unpacks them a piece at a time,
+-- and joins each piece with the index of the range.
 joinRange ::
   (KnownChain n) =>
   Run n ->
@@ -564,14 +570,44 @@ joinRange ::
   IORef SpendersCost ->
   IO ()
 joinRange run work blocks table slots part cost =
-  withFd path ReadOnly $ \descriptor ->
-    withMemory (spendSize * pieceRecords) $ \piece ->
-      forM_ [0, pieceRecords .. work.spends - 1] $ \from -> do
-        let count = min pieceRecords (work.spends - from)
-        ((), reading) <- timed (readAt path descriptor (spendSize * from) piece (spendSize * count))
-        (twinSpends, joining) <- timed (joinPiece piece count 0 0)
-        modifyIORef' cost (<> mempty {bytesRead = spendSize * count, reading, joining, twinSpends})
+  withFd path ReadOnly $ \descriptor -> do
+    size <- fromIntegral <$> getFileSize path
+    withMemory (min size packedBytes) $ \packed ->
+      withMemory (spendSize * pieceRecords) $ \piece -> do
+        let -- Reads from an offset of the file on, with this count of
+            -- records in the piece, and gives the count of all of them
+            readFrom at waiting joined
+              | at >= size = joinNow waiting >> pure (joined + waiting)
+              | otherwise = do
+                  let count = min packedBytes (size - at)
+                  ((), reading) <- timed (readAt path descriptor at packed count)
+                  modifyIORef' cost (<> mempty {reading})
+                  (used, waiting', joined') <- unpackFrom packed count 0 waiting joined
+                  when (used == 0) (differ "a file of spend records is cut")
+                  readFrom (at + used) waiting' joined'
+            -- Unpacks the whole blocks of what was read, from an offset on.
+            -- A block that is cut is read again, with what follows it
+            unpackFrom from count used waiting joined =
+              blockAt (from `plusPtr` used) (count - used) >>= \case
+                Nothing -> pure (used, waiting, joined)
+                Just block
+                  | waiting > 0 && waiting + block.records > pieceRecords -> do
+                      joinNow waiting
+                      unpackFrom from count used 0 (joined + waiting)
+                  | otherwise -> do
+                      ((), unpacking) <-
+                        timed (unpackBlock spendForm block (piece `plusPtr` (spendSize * waiting)))
+                      modifyIORef' cost (<> mempty {bytesRead = block.bytes, joining = unpacking})
+                      unpackFrom from count (used + block.bytes) (waiting + block.records) joined
+            joinNow count = do
+              (twinSpends, joining) <- timed (joinPiece piece count 0 0)
+              modifyIORef' cost (<> mempty {joining, twinSpends})
+        found <- readFrom 0 0 0
+        unless (found == work.spends) . differ $
+          printf "the file of the range of heights %d has %d spend records, not %d" work.range found work.spends
   where
+    differ :: String -> IO ()
+    differ = throwIO . ScanFilesDiffer
     path = spendsFile run.folders work.range
     -- Joins the records of a piece from a rank, and gives the count of
     -- those that the whole ids settled

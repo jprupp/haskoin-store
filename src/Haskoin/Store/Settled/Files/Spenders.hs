@@ -34,11 +34,13 @@
 -- |      |      | use for an output that nothing spends              |
 -- +------+------+----------------------------------------------------+
 --
--- The numbers have their least significant byte first, on every machine,
--- as the numbers of the other flat files. The record is the part of a
--- range of the spend kernel as it is ("Haskoin.Store.Settled.Kernel.Spend"),
--- which writes both numbers, so that a spender is a key of the database
--- with no read of its transaction. Transaction number @ffffffff@
+-- The numbers have their most significant byte first: the file is the table
+-- of the spenders of the database
+-- ('Haskoin.Store.Database.Records.encodeSpender'), and the bootstrap
+-- moves it to its place there. In memory, the part of a range of the spend
+-- kernel has the least significant byte first
+-- ("Haskoin.Store.Settled.Kernel.Spend"), and the join turns the numbers
+-- around before it writes the part. Transaction number @ffffffff@
 -- ('noSpender') is never used, since the count that follows it does not
 -- fit in 4 bytes.
 --

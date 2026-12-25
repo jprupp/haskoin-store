@@ -114,8 +114,7 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    each core: the `blocks` table, one record for each height, with the places of the block and its undo record in
    the node's files; the `txs` table, one record for each transaction, its id and its place, in the order of the
    chain, so that the position of a record is the tx number; the `txids` index, from the ids of the facts; and the
-   `spenders` table, from the file of the join, with each stamp turned to the order of the other tables (most
-   significant byte first).
+   `spenders` table, which is the file of the join, moved to the folder of the database.
 6. **The addresses** (`Haskoin.Store.Bootstrap.Spread` and `Haskoin.Store.Bootstrap.Rows`): the fundings of each block
    file are spread to the buckets of their addresses. A funding becomes a record of 28 bytes that has all that the
    history of its address needs: the key that stands for the address in the database, the tx number and the amount of
@@ -204,10 +203,12 @@ checks the files as they are now, and says nothing of what the store read before
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
-are largest after the join: some 510 GB on Bitcoin, a rough estimate, higher than the one that the memory plan in
-`Bootstrap.hs` uses (24 bytes for each of 3.7 billion spends, 40 for each of 1.3 billion transactions, 68 for each
-of 4.2 billion outputs with an address, 40 for each transaction in the facts of the blocks, 8 for each output in
-the flat file of the join). Each later step deletes the files it has read, and writes table files about
+are largest after the join: some 300 GB on Bitcoin, a rough estimate, with higher counts than the memory plan in
+`Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, 16 for each of 1.3 billion transactions, about 32
+for each of 4.2 billion outputs with an address, 40 for each transaction in the facts of the blocks, 8 for each output
+in the flat file of the join). The spends and the outputs with an address are packed on the drive
+(`Haskoin.Store.Settled.Build.Packed`): a number is written as its step from the one of the record before, in as few
+bytes as it needs, and an address without the zeros after it. Each later step deletes the files it has read, and writes table files about
 as large as their buckets or smaller. The peak is the temporary files at their largest, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the

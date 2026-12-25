@@ -131,19 +131,20 @@ spec = do
 
   describe "rangeMemory" $ do
     it
-      "counts the index, the part of the file of spenders with one piece of records, and the arrays of the blocks: \
-      \3,193,920 bytes for 1,000 transactions with 3,000 outputs in 10 blocks"
+      "counts the index, the part of the file of spenders with one piece of records and of their packed file, \
+      \and the arrays of the blocks: \
+      \7,388,224 bytes for 1,000 transactions with 3,000 outputs in 10 blocks"
       $
       -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and piece: 8 ×
-      -- 3,000 + 24 × 131,072 = 3,169,728, above the 16 × 1,000 of the
-      -- ids and the places. Blocks: 16 × 11 = 176.
-      rangeMemory (work 10 1000 3000) `shouldBe` 3193920
+      -- 3,000 + 24 × 131,072 + 4,194,304 = 7,364,032, above the 16 ×
+      -- 1,000 of the ids and the places. Blocks: 16 × 11 = 176.
+      rangeMemory (work 10 1000 3000) `shouldBe` 7388224
     it
       "counts the ids and the places when they are larger than the part and the piece: 40,001,632 bytes for 1,000,000 \
       \transactions with 1,000,000 outputs in 100 blocks"
       $
       -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 16 ×
-      -- 1,000,000, above 8 × 1,000,000 + 3,145,728. Blocks: 16 × 101 =
+      -- 1,000,000, above 8 × 1,000,000 + 7,340,032. Blocks: 16 × 101 =
       -- 1,616.
       rangeMemory (work 100 1000000 1000000) `shouldBe` 40001632
 
@@ -165,7 +166,7 @@ spec = do
 
   describe "taskShare" $ do
     it "is the memory of the task when the shared memory holds it" $
-      taskShare 4000000 (work 10 1000 3000) `shouldBe` 3193920
+      taskShare 8000000 (work 10 1000 3000) `shouldBe` 7388224
     it "is the whole shared memory for a task that needs more, which then runs alone" $
       taskShare 3000000 (work 10 1000 3000) `shouldBe` 3000000
   where

@@ -30,10 +30,10 @@
 --   @txids.dat@ the first 8 bytes of an id.
 -- * @totals.dat@ is flat too: the record of a block is at 56 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A file of spends holds whole spend records, in no order, 24 bytes
---   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out, every
---   number with its most significant byte first.
--- * A file of fundings holds the 68-byte address records of the outputs
+-- * A file of spends holds spend records, and a file of fundings address
+--   records, both packed: "Haskoin.Store.Settled.Build.Packed" says how, and
+--   "Haskoin.Store.Settled.Scan.BuildRecord" what a record holds.
+-- * The spend records are in no order. The fundings are those of the outputs
 --   of one block file ('fundingsFile'), and a file of facts the
 --   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
 --   ('factsFile'): the spread and the rows of the blocks read them by
@@ -215,8 +215,8 @@ readSettled folders = do
 
 -- | The fundings of the blocks of a block file of the node, by its
 -- number: the address records of the scan
--- (@struct haskoin_store_scan_address@), in the order of the heights of
--- their blocks. The spread reads them with the spenders of the same
+-- (@struct haskoin_store_scan_address@), packed, in the order of the
+-- heights of their blocks. The spread reads them with the spenders of the same
 -- outputs ("Haskoin.Store.Bootstrap.Rows").
 fundingsFile :: ScanFolders -> Int -> FilePath
 fundingsFile folders file = scanFolder folders </> "fundings" </> printf "%05d.dat" file
@@ -260,6 +260,8 @@ data Marker = Marker
     -- | the outputs of the chain: the records that @spenders.dat@ will
     -- have
     outputs :: !Int,
+    -- | the outputs with an address: the records of the files of fundings
+    fundings :: !Int,
     -- | The first height of each range of heights, rising, from 0. A
     -- range ends before the next one starts, and the last one at the
     -- tip.
@@ -270,7 +272,7 @@ data Marker = Marker
   deriving (Eq, Show)
 
 -- | The records of the bytes of a file that holds whole records of one
--- kind, such as a file of spends: a copy. 'Nothing' when the bytes are not
+-- kind, such as a file of kept outputs: a copy. 'Nothing' when the bytes are not
 -- a whole count of records. For a file that fits in memory twice.
 storedRecords :: forall a. (Storable a) => ByteString -> Maybe (VS.Vector a)
 storedRecords bytes

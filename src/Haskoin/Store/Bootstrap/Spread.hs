@@ -63,11 +63,11 @@ import Foreign.Storable (peekByteOff, pokeByteOff, sizeOf)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Database.Records (addressKeySize)
-import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekLE32, pokeBE32)
+import Haskoin.Store.Settled.Build.Numbers (peekBE32, pokeBE32)
 import Haskoin.Store.Settled.Files.Spenders (noSpender, spenderSize)
 import Haskoin.Store.Settled.Scan.BuildRecord (AddressRecord, compactAddressSize)
 
--- | Bytes of a funding of the scan (an 'AddressRecord').
+-- | Bytes of a funding of the scan in memory (an 'AddressRecord').
 fundingSize :: Int
 fundingSize = sizeOf (undefined :: AddressRecord)
 
@@ -79,7 +79,7 @@ addressRecordSize = 28
 data Spread = Spread
   { -- | the part of the join that the fundings need: its first output,
     -- and its bytes, 'spenderSize' for each output
-    -- ('Haskoin.Store.Settled.Build.SpendersFiles.spendersFile')
+    -- ("Haskoin.Store.Settled.Files.Spenders")
     partFirst :: !Word64,
     part :: !(Ptr Word8),
     partOutputs :: !Word64,
@@ -151,7 +151,7 @@ outputSpender sp height inBlock = do
   let output = VS.unsafeIndex sp.firstOutputs at + fromIntegral inBlock
   when (output < sp.partFirst || output - sp.partFirst >= sp.partOutputs) $
     refuse "an output is outside the part of the join that was given"
-  spender <- peekLE32 (sp.part `plusPtr` (spenderSize * fromIntegral (output - sp.partFirst))) 0
+  spender <- peekBE32 (sp.part `plusPtr` (spenderSize * fromIntegral (output - sp.partFirst))) 0
   when (spender /= noSpender && fromIntegral spender >= VS.last sp.firstTxs) $
     refuse "a spender is past the transactions of the chain"
   pure spender
