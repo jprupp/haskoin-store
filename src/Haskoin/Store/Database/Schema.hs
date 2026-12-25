@@ -54,6 +54,7 @@ module Haskoin.Store.Database.Schema
     tokensName,
 
     -- * Sizes
+    txidKeySize,
     addressesKeySize,
     coinsKeySize,
     tokensKeySize,

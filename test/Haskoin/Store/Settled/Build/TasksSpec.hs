@@ -4,6 +4,7 @@
 module Haskoin.Store.Settled.Build.TasksSpec (spec) where
 
 import Control.Concurrent.Async (async, asyncThreadId, poll, wait)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -54,6 +55,26 @@ spec = do
               ($ ())
               (\() job -> if job == 7 then throwIO (ErrorCall "job 7") else pure [job])
           )
+      result `shouldBe` Left (ErrorCall "job 7")
+
+  describe "inOrder" $ do
+    it "uses what the jobs give in the order of the list, whichever job ends first" $ do
+      used <- newIORef []
+      later <- newEmptyMVar
+      -- the first job ends after the second one has
+      let make job = case job :: Int of
+            1 -> job <$ takeMVar later
+            2 -> job <$ putMVar later ()
+            _ -> pure job
+      inOrder 2 [1 .. 50] (const (pure ())) make (\job -> atomicModifyIORef' used (\jobs -> (job : jobs, ())))
+      reverse <$> readIORef used `shouldReturn` [1 .. 50]
+    it "ends when each result holds memory until it is used, and the room has the memory of one" $ do
+      room <- newRoom 10
+      timeout ending (inOrder 4 [1 .. 50 :: Int] (const (takeRoom room 10)) pure (const (giveRoom room 10)))
+        `shouldReturn` Just ()
+    it "ends with the exception of a job that throws" $ do
+      let make job = if job == 7 then throwIO (ErrorCall "job 7") else pure job
+      result <- try (inOrder 2 [1 .. 20 :: Int] (const (pure ())) make (const (pure ())))
       result `shouldBe` Left (ErrorCall "job 7")
 
   describe "a room" $ do

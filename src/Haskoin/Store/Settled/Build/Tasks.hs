@@ -30,6 +30,10 @@
 -- A job that throws stops the other threads, and its exception is the
 -- one of the call.
 --
+-- 'inOrder' is for jobs whose results go to one place in the order of the
+-- jobs, such as the records of a run: the jobs are made on the threads,
+-- and one more thread uses each result once those before it are used.
+--
 -- == The memory of the jobs
 --
 -- The jobs of a step share the memory that the machine gives the build,
@@ -39,6 +43,7 @@
 module Haskoin.Store.Settled.Build.Tasks
   ( -- * The threads
     inThreads,
+    inOrder,
 
     -- * The memory that the jobs share
     Room,
@@ -49,8 +54,8 @@ module Haskoin.Store.Settled.Build.Tasks
   )
 where
 
-import Control.Concurrent.Async (replicateConcurrently)
-import Control.Concurrent.MVar (modifyMVar, newMVar)
+import Control.Concurrent.Async (concurrently_, replicateConcurrently)
+import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, writeTVar)
 import Control.Exception (bracket_)
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -81,6 +86,20 @@ inThreads threads jobs admit withOwn one = do
         go
         readIORef work
   mconcat <$> replicateConcurrently (max 1 threads) (withOwn thread)
+
+-- | Makes the jobs on this count of threads, and uses what they give in
+-- the order of the list, one at a time, while later jobs are made.
+--
+-- The first action admits a job, as in 'inThreads'. The results that wait
+-- to be used are bounded by it alone: a job that takes memory there holds
+-- it until its result is used. Since the jobs are admitted in their order,
+-- those that hold the memory are always before the one that waits for it.
+inOrder :: Int -> [job] -> (job -> IO ()) -> (job -> IO made) -> (made -> IO ()) -> IO ()
+inOrder threads jobs admit make use = do
+  places <- mapM (\job -> (job,) <$> newEmptyMVar) jobs
+  concurrently_
+    (inThreads threads places (admit . fst) ($ ()) (\() (job, place) -> make job >>= putMVar place))
+    (mapM_ (\(_, place) -> takeMVar place >>= use) places)
 
 -- | The bytes of memory that the jobs of a step may still take.
 newtype Room = Room (TVar Int)
