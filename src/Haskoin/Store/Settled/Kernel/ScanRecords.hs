@@ -79,6 +79,8 @@ module Haskoin.Store.Settled.Kernel.ScanRecords
     scanBlockRecords,
 
     -- * The blocks of a file
+    ScanArrays,
+    withScanArrays,
     withRecordScans,
     Batch (..),
     batchBlocks,
@@ -206,8 +208,9 @@ data UndoPlace = UndoPlace
 scanBlockRecords :: AddressKinds -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
 scanBlockRecords kinds job blockBytes undoBytes = unsafePerformIO $ do
   scans <-
-    withRecordScans kinds (Capacity 0 0 0 0) blockBytes undoBytes [job] $
-      traverse (traverse copyRecords) . batchBlocks
+    withScanArrays (roomFor job.block.size) $ \arrays ->
+      withRecordScans kinds arrays blockBytes undoBytes [job] $
+        traverse (traverse copyRecords) . batchBlocks
   case concat scans of
     scan : _ -> pure scan
     -- Never: one job gives one result
@@ -239,13 +242,12 @@ copyRecords records = do
 -- The two strings of bytes are the block file and the undo file with the
 -- same number, unmasked, as far as the places of the jobs reach.
 --
--- The arrays have at least the capacity that is asked, and at least the
--- room of the largest block ('roomFor'), so every block fits. They are
--- memory of the C heap, which is freed when the scan ends, and each call
--- of the kernel writes over the records of the call before: the action
--- must keep nothing of a batch.
-withRecordScans :: AddressKinds -> Capacity -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
-withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
+-- The arrays must have the room of the largest block ('roomFor'): the
+-- kernel refuses a block that they have no room for. Each call of the
+-- kernel writes over the records of the call before: the action must keep
+-- nothing of a batch.
+withRecordScans :: AddressKinds -> ScanArrays -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
+withRecordScans (AddressKinds kinds) buffers blockBytes undoBytes jobs action =
   unsafeUseAsCStringLen blockBytes $ \(blockData, blockSize) ->
     unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
       -- Memory of the C heap, as the call is safe
@@ -254,35 +256,33 @@ withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
         -- kept from one call to the next: 0 until it is checked
         bracket (callocBytes count) free $ \checked ->
           bracket (mallocArray count) free $ \results ->
-            withBuffers capacity $ \buffers ->
-              let batchesFrom from
-                    | from >= count = pure []
-                    | otherwise = do
-                        (done, counts) <- callKernel buffers $ \records ->
-                          c_scanRecords
-                            (castPtr blockData)
-                            (fromIntegral blockSize)
-                            (castPtr undoData)
-                            (fromIntegral undoSize)
-                            (jobArray `advancePtr` from)
-                            (fromIntegral (count - from))
-                            kinds
-                            records
-                            (checked `plusPtr` from)
-                            (results `advancePtr` from)
-                        -- A call that does no job could not fit its first
-                        -- block, and gave it a refusal: the scan takes it
-                        -- as done, and goes on. This never happens, as
-                        -- the arrays have the room of the largest block.
-                        let taken = max 1 done
-                        blocks <- peekArray taken (results `advancePtr` from)
-                        batch <- batchOf buffers counts blocks
-                        (:) <$> action batch <*> batchesFrom (from + taken)
-               in batchesFrom 0
+            let batchesFrom from
+                  | from >= count = pure []
+                  | otherwise = do
+                      (done, counts) <- callKernel buffers $ \records ->
+                        c_scanRecords
+                          (castPtr blockData)
+                          (fromIntegral blockSize)
+                          (castPtr undoData)
+                          (fromIntegral undoSize)
+                          (jobArray `advancePtr` from)
+                          (fromIntegral (count - from))
+                          kinds
+                          records
+                          (checked `plusPtr` from)
+                          (results `advancePtr` from)
+                      -- A call that does no job could not fit its first
+                      -- block, and gave it a refusal: the scan takes it
+                      -- as done, and goes on. This never happens, as
+                      -- the arrays have the room of the largest block.
+                      let taken = max 1 done
+                      blocks <- peekArray taken (results `advancePtr` from)
+                      batch <- batchOf buffers counts blocks
+                      (:) <$> action batch <*> batchesFrom (from + taken)
+             in batchesFrom 0
   where
     kernelJobs = map kernelJob jobs
     count = length kernelJobs
-    capacity = asked `atLeast` roomFor (maximum (0 : [fromIntegral job.place.size | job <- kernelJobs]))
 
 -- | The records of the blocks that one call of the kernel scanned.
 --
@@ -344,11 +344,6 @@ data Capacity = Capacity
   }
   deriving (Eq, Show)
 
--- | The larger count of each array.
-atLeast :: Capacity -> Capacity -> Capacity
-atLeast a b =
-  Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.addresses b.addresses) (max a.kept b.kept)
-
 -- | The most records of each kind that a block of this size in bytes can
 -- have, which is the room that the kernel wants before it scans such a
 -- block: @haskoin_store_scan_room@. A transaction takes 60 bytes or
@@ -377,8 +372,10 @@ capacityBytes capacity =
     + sizeOf (undefined :: AddressRecord) * capacity.addresses
     + sizeOf (undefined :: KeptOutput) * capacity.kept
 
--- | The arrays of a scan, in memory of the C heap.
-data Buffers = Buffers
+-- | The arrays of a scan, in memory of the C heap. One thread at a time
+-- uses them, for one file after the other: memory that is new costs the
+-- system a zeroed page for each 4 KiB.
+data ScanArrays = ScanArrays
   { txPlaces :: !(Ptr TxPlace),
     txIds :: !(Ptr IdPrefix),
     txs :: !(Ptr TxRow),
@@ -390,8 +387,8 @@ data Buffers = Buffers
   }
 
 -- | Runs an action with arrays of this capacity, and frees them.
-withBuffers :: Capacity -> (Buffers -> IO a) -> IO a
-withBuffers capacity action =
+withScanArrays :: Capacity -> (ScanArrays -> IO a) -> IO a
+withScanArrays capacity action =
   array capacity.txs $ \txPlaces ->
     array capacity.txs $ \txIds ->
       array capacity.txs $ \txs ->
@@ -399,7 +396,7 @@ withBuffers capacity action =
           array capacity.spends $ \spends ->
             array capacity.addresses $ \addresses ->
               array capacity.kept $ \kept ->
-                action Buffers {txPlaces, txIds, txs, undoOffsets, spends, addresses, kept, capacity}
+                action ScanArrays {txPlaces, txIds, txs, undoOffsets, spends, addresses, kept, capacity}
   where
     array :: (Storable a) => Int -> (Ptr a -> IO b) -> IO b
     array size = bracket (mallocArray size) free
@@ -411,7 +408,7 @@ withBuffers capacity action =
 -- 15 numbers of the size of a pointer: the seven arrays, their four
 -- capacities, and the four counts, which the call writes. The C compiler
 -- checks that layout.
-callKernel :: Buffers -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
+callKernel :: ScanArrays -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
 callKernel buffers call =
   allocaArray 15 $ \fields -> do
     pokeArray fields $
@@ -438,7 +435,7 @@ data KernelRecords
 
 -- | The batch of a call: the records that the call wrote to the arrays,
 -- read where they are, and the result of each block that it did.
-batchOf :: Buffers -> Capacity -> [KernelBlock] -> IO Batch
+batchOf :: ScanArrays -> Capacity -> [KernelBlock] -> IO Batch
 batchOf buffers counts results = do
   txPlaces <- filled buffers.txPlaces counts.txs
   txIds <- filled buffers.txIds counts.txs

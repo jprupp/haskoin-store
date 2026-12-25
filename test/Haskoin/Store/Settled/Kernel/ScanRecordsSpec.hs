@@ -410,15 +410,15 @@ spec = do
     it
       "gives each block of the main chain in each regtest file, scanned with its whole files, the records of the \
       \block scanned alone"
-      $ forEachFile_ (Capacity 0 0 0 0)
+      $ forEachFile_ largestBlock
       $ \_ expected batches ->
         concat batches `shouldBe` expected
     it
       "scans the 128 blocks of blk00000.dat in several calls when the arrays have the room of its largest block only, \
       \and in one call when they have the room of a block of 4,000,000 bytes"
       $ do
-        few <- forEachFile (Capacity 0 0 0 0) (\file _ batches -> pure (file, length batches))
-        many <- forEachFile (roomFor 4000000) (\file _ batches -> pure (file, length batches))
+        few <- forEachFile largestBlock (\file _ batches -> pure (file, length batches))
+        many <- forEachFile (const (roomFor 4000000)) (\file _ batches -> pure (file, length batches))
         (lookup 0 few > Just 1, lookup 0 many) `shouldBe` (True, Just 1)
     it "leaves no record of a block that it refuses, and scans the blocks after it" $ do
       (chain, files) <- loadPlan
@@ -435,13 +435,17 @@ spec = do
             ]
       let scanAll these =
             concat
-              <$> withRecordScans
-                (addressKinds btcRegTest)
-                (Capacity 0 0 0 0)
-                blockBytes
-                undoBytes
-                these
-                (mapM (traverse copyRecords) . batchBlocks)
+              <$> withScanArrays
+                (largestBlock these)
+                ( \arrays ->
+                    withRecordScans
+                      (addressKinds btcRegTest)
+                      arrays
+                      blockBytes
+                      undoBytes
+                      these
+                      (mapM (traverse copyRecords) . batchBlocks)
+                )
       right <- scanAll jobs
       scanned <- scanAll wrong
       scanned
@@ -453,9 +457,9 @@ spec = do
       blockBytes <- loadUnmaskedBlockFile 2
       undoBytes <- loadUnmaskedUndoFile 2
       sizes <-
-        withRecordScans
+        withScanArrays (roomFor 4000000) $ \arrays -> withRecordScans
           (addressKinds btcRegTest)
-          (roomFor 4000000)
+          arrays
           blockBytes
           undoBytes
           (fileJobs (firstTxNumbers chain) (files !! 2))
@@ -1159,7 +1163,7 @@ loadPlan = (,) <$> chainOf blocksFolder <*> filesOf blocksFolder
 
 -- | 'forEachFile' for a check that gives nothing.
 forEachFile_ ::
-  Capacity ->
+  ([BlockJob] -> Capacity) ->
   (Int -> [Either ScanError BlockRecords] -> [[Either ScanError BlockRecords]] -> IO ()) ->
   IO ()
 forEachFile_ capacity check = () <$ forEachFile capacity check
@@ -1167,9 +1171,9 @@ forEachFile_ capacity check = () <$ forEachFile capacity check
 -- | Runs a check on each regtest file: its number, the records of each
 -- block of the main chain in it as the scan of the block alone gives
 -- them, in the order of the file, and the blocks of each batch of the
--- scan of the whole file with arrays of this capacity.
+-- scan of the whole file with arrays of the capacity for its jobs.
 forEachFile ::
-  Capacity ->
+  ([BlockJob] -> Capacity) ->
   (Int -> [Either ScanError BlockRecords] -> [[Either ScanError BlockRecords]] -> IO a) ->
   IO [a]
 forEachFile capacity check = do
@@ -1180,13 +1184,14 @@ forEachFile capacity check = do
     undoBytes <- loadUnmaskedUndoFile file.file
     let jobs = fileJobs (firstTxNumbers chain) file
     batches <-
-      withRecordScans
-        (addressKinds btcRegTest)
-        capacity
-        blockBytes
-        undoBytes
-        jobs
-        (mapM (traverse copyRecords) . batchBlocks)
+      withScanArrays (capacity jobs) $ \arrays ->
+        withRecordScans
+          (addressKinds btcRegTest)
+          arrays
+          blockBytes
+          undoBytes
+          jobs
+          (mapM (traverse copyRecords) . batchBlocks)
     check file.file [kernelRecords btcRegTest (asked !! fromIntegral job.height) | job <- jobs] batches
 
 -- | An output that a block spends, as the undo data stores it: the
@@ -1462,3 +1467,8 @@ shapes =
   ]
   where
     sizes = [252, 253, 65535, 65536]
+
+-- | The room of the largest block of these jobs: the least that arrays
+-- must have to scan them.
+largestBlock :: [BlockJob] -> Capacity
+largestBlock jobs = roomFor (maximum (0 : [job.block.size | job <- jobs]))

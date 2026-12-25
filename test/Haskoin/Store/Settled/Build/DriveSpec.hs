@@ -72,8 +72,8 @@ spec = do
       withFolderOf [] $ \out ->
         startOf (out </> "none") 0 `shouldReturn` ""
   where
-    startOf path wanted = withArena $ \arena -> do
-      (memory, got) <- readStart arena path wanted
+    startOf path wanted = withReadMemory wanted $ \memory -> do
+      got <- readStart memory path wanted
       BS.packCStringLen (castPtr memory, got)
     -- The bytes of a file at a place, or the message of the failure
     readBytes :: FilePath -> Int -> Int -> IO (Either String [Word8])

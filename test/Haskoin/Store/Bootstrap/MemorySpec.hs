@@ -15,7 +15,6 @@ mainnet =
     { blocks = 930000,
       transactions = 1400000000,
       blockBytes = 780000000000,
-      largestFile = 160000000,
       largestScan = 250000000
     }
 
@@ -32,5 +31,5 @@ spec = describe "the memory of a build of a sediment folder" $ do
     forM_ [1, 4, 8, 24, 64] $ \processors -> do
       let capped = machine processors (folderMemory (machine processors maxBound))
           plan = planOf capped
-      plan.scanners `shouldBe` processors
+      plan.scanners `shouldSatisfy` (>= processors)
       planMemory plan mainnet `shouldSatisfy` (<= capped.memory)

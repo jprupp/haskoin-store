@@ -330,8 +330,6 @@ ordered ranges = planWith ranges 4096 `scannedBy` 1
     scannedBy plan scanners =
       Plan
         { scanners,
-          readers = 1,
-          filesInMemory = 1,
           heightRanges = plan.heightRanges,
           bufferBytes = plan.bufferBytes
         }

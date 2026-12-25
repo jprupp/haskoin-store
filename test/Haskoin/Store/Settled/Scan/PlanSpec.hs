@@ -102,7 +102,7 @@ spec = do
       files <- filesOf blocksFolder
       -- 4,000,000 / 60 = 66,666, 4,000,000 / 41 = 97,560 and
       -- 4,000,000 / 13 = 307,692, and 4,000,000 / 9 = 444,444
-      recordCapacity (files !! 4)
+      recordCapacity [files !! 4]
         `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692, kept = 444444}
 
   describe "recordsPeak"
@@ -114,4 +114,4 @@ spec = do
       -- The arrays: 60 × 66,666 + 24 × 97,560 + 68 × 307,692 +
       -- 28 × 444,444 = 3,999,960 + 2,341,440 + 20,923,056 + 12,444,432 =
       -- 39,708,888. In all: 3,426 + 533 + 39,708,888 + 13,312
-      recordsPeak (files !! 4) `shouldBe` 39726159
+      recordsPeak [files !! 4] `shouldBe` 39726159

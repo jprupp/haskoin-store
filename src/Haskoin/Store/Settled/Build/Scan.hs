@@ -23,10 +23,12 @@
 --
 -- == How
 --
--- Readers load a block file and its undo file whole, into memory of the
--- C heap, ahead of the scans. Each scan takes a file that is ready and
--- gives it to the scanner kernel, which fills arrays with the records of
--- as many blocks as the arrays hold. The scan then empties the arrays:
+-- There are more scans than processors, and each takes the next block file
+-- until there is none. It reads the file and its undo file whole, into
+-- memory of the C heap that it keeps from one file to the next, unmasks
+-- them, and gives them to the scanner kernel, which fills arrays with the
+-- records of as many blocks as the arrays hold. The scan then empties the
+-- arrays:
 --
 -- * the router kernel copies each spend record to the buffer of its range
 --   of heights, and a buffer that is full is packed and written at the end
@@ -80,12 +82,10 @@ module Haskoin.Store.Settled.Build.Scan
   )
 where
 
-import Control.Concurrent.Async (concurrently, replicateConcurrently)
-import Control.Concurrent.Chan (newChan, readChan, writeChan)
+import Control.Concurrent.Async (replicateConcurrently)
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (Exception, bracket, finally, throwIO, try)
-import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
+import Control.Exception (Exception, bracket, throwIO, try)
+import Control.Monad (filterM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (unsafeCreate)
@@ -128,13 +128,11 @@ import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Store.Settled.Build.BucketFiles
 import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
 import Haskoin.Store.Settled.Build.Drive
-  ( Arena,
-    createFlat,
+  ( createFlat,
     readStart,
-    release,
     timed,
-    withArena,
     withMemory,
+    withReadMemory,
     writeAt,
   )
 import Haskoin.Store.Settled.Build.Numbers (pokeBE32)
@@ -147,11 +145,13 @@ import Haskoin.Store.Settled.Kernel.ScanRecords
   ( AddressKinds,
     Batch (..),
     BlockJob (..),
+    ScanArrays,
     UndoPlace (..),
     addressKinds,
     batchBlocks,
     scanBlockRecords,
     withRecordScans,
+    withScanArrays,
   )
 import Haskoin.Store.Settled.Kernel.Spend (spendSize)
 import Haskoin.Store.Settled.Scan.BuildRecord
@@ -159,7 +159,6 @@ import Haskoin.Store.Settled.Scan.BuildRecord
     BlockResult (..),
     KeptOutput (..),
     TxPlace (..),
-    TxRow (..),
     UndoOffset (..),
   )
 import Haskoin.Store.Settled.Scan.Plan
@@ -243,10 +242,8 @@ describePlan :: Plan -> Text
 describePlan plan =
   T.pack $
     printf
-      "%d scans at once, %d readers, %d files in memory, %d ranges of heights with buffers of %d KiB"
+      "%d files at once, %d ranges of heights with buffers of %d KiB"
       plan.scanners
-      plan.readers
-      plan.filesInMemory
       (VU.length plan.heightRanges)
       (plan.bufferBytes `div` 1024)
 
@@ -255,7 +252,7 @@ describeCost :: ScanCost -> Text
 describeCost cost =
   T.pack $
     printf
-      "scanned %d MB of blocks and %d MB of undo data; seconds of all the threads together: \
+      "done with the scan of %d MB of blocks and %d MB of undo data; seconds of all the threads together: \
       \reading %.0f, unmasking %.0f, scanning %.0f, routing %.0f, writing %.0f; finishing %.1f"
       (cost.blocksRead `div` 1000000)
       (cost.undoRead `div` 1000000)
@@ -404,9 +401,7 @@ data Run (n :: Net) = Run
     -- | the totals of each block, by height
     totals :: !(VSM.IOVector BlockResult),
     -- | the undo record that each block of a doubt got
-    settled :: !(IORef [SettledUndo]),
-    -- | the memory of the files that are loaded
-    arena :: !Arena
+    settled :: !(IORef [SettledUndo])
   }
 
 -- | Step 2 for these files of a chain, in folders that hold nothing of
@@ -430,7 +425,7 @@ scanFromNothing plan folders node chain doubts files report = do
   createFlat (txIdsFile folders) (8 * transactions)
   forM_ [fundingsFile, keptFile, scriptsFile, factsFile] $ \path ->
     createDirectoryIfMissing True (takeDirectory (path folders 0))
-  withSpendFiles $ \spends -> withArena $ \arena -> do
+  withSpendFiles $ \spends -> do
     let run =
           Run
             { plan,
@@ -453,8 +448,7 @@ scanFromNothing plan folders node chain doubts files report = do
               spendCounts,
               fundingCount,
               totals,
-              settled,
-              arena
+              settled
             }
     scanCost <- runTasks run files report
     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
@@ -472,101 +466,84 @@ scanFromNothing plan folders node chain doubts files report = do
         (createBuckets (spendsFolder folders) (map (spendsFile folders) [0 .. VU.length plan.heightRanges - 1]))
         closeBuckets
 
--- | Runs the readers and the scans of a plan over these files, and gives
--- what they cost.
---
--- A reader takes the next file of the list when the memory has room for
--- one more, loads it and puts it in the queue. A scan takes a file of
--- the queue, and makes room when it is done. When the readers are done,
--- each scan finds the end of the queue.
+-- | Runs the scans of a plan over these files, and gives what they cost.
+-- Each scan takes the next file of the list until there is none, and the
+-- caller is told of each file that was scanned.
 runTasks :: (KnownChain n) => Run n -> [FileBlocks] -> (Int -> IO ()) -> IO ScanCost
 runTasks run files report = do
   waiting <- newIORef files
-  ready <- newChan
-  room <- newQSem (max 1 run.plan.filesInMemory)
   reporting <- newMVar ()
   let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); file : rest -> (rest, Just file))
-      reader cost =
-        next >>= \case
-          Nothing -> pure cost
-          Just blocks -> do
-            waitQSem room
-            loaded <- loadFile run blocks
-            writeChan ready (Just loaded)
-            reader $! cost <> loaded.cost
-      readers = do
-        costs <- replicateConcurrently (max 1 run.plan.readers) (reader mempty)
-        replicateM_ scans (writeChan ready Nothing)
-        pure costs
-      scans = max 1 run.plan.scanners
-      -- The memory of a file is freed when its scan ends, however it
-      -- ends, and the caller is told of a file that was scanned
-      freed loaded = mapM_ (release run.arena) loaded.memory >> signalQSem room
-      told loaded = withMVar reporting (const (report loaded.blocks.file))
-      scan = scanner run (readChan ready) freed told
-  (loaded, scanned) <- concurrently readers (replicateConcurrently scans scan)
-  pure (mconcat loaded <> mconcat scanned)
+      told blocks = withMVar reporting (const (report blocks.file))
+  mconcat <$> replicateConcurrently (max 1 run.plan.scanners) (scanner run files next told)
 
--- | A block file and its undo file in memory, unmasked.
+-- | A block file and its undo file in the memory of a scan, unmasked. The
+-- bytes are valid until the scan loads its next file.
 data Loaded = Loaded
   { blocks :: !FileBlocks,
     blockBytes :: !ByteString,
     undoBytes :: !ByteString,
-    -- | the memory of the arena that the bytes of the two files are in
-    memory :: ![Ptr Word8],
     -- | the cost of the reads and of the unmasking
     cost :: !ScanCost
   }
 
 -- | Loads a block file up to its last block of the chain, and its undo
--- file up to the last undo record of these blocks, or of their doubts.
-loadFile :: Run n -> FileBlocks -> IO Loaded
-loadFile run blocks = do
-  (blockMemory, blockBytes, blockCost) <- start BlockFile (recordsEnd blocks)
-  (undoMemory, undoBytes, undoCost) <-
-    start UndoFile (max (undoEnd blocks) (IntMap.findWithDefault 0 blocks.file run.doubtEnds))
+-- file up to the last undo record of these blocks, or of their doubts,
+-- into the memory of a scan.
+loadFile :: Run n -> Task -> FileBlocks -> IO Loaded
+loadFile run task blocks = do
+  (blockBytes, blockCost) <- start BlockFile task.blockMemory (recordsEnd blocks)
+  (undoBytes, undoCost) <- start UndoFile task.undoMemory (undoWanted run blocks)
   pure
     Loaded
       { blocks,
         blockBytes,
         undoBytes,
-        memory = [blockMemory, undoMemory],
         cost = blockCost {blocksRead = BS.length blockBytes} <> undoCost {undoRead = BS.length undoBytes}
       }
   where
     -- A folder with no key masks nothing
     masked = BS.any (/= 0) (unmask run.node.key 0 (BS.replicate 8 0))
-    start kind wanted = do
-      let path = run.node.path </> fileName kind blocks.file
-      ((memory, got), reading) <- timed (readStart run.arena path wanted)
+    start kind memory wanted = do
+      (got, reading) <- timed (readStart memory (run.node.path </> fileName kind blocks.file) wanted)
       ((), unmasking) <- timed (when masked (unmaskInPlace run.node.key 0 memory got))
-      -- No copy: the bytes stay in the memory of the arena
+      -- No copy: the bytes stay in the memory of the scan
       bytes <- unsafePackCStringLen (castPtr memory, got)
-      pure (memory, bytes, mempty {reading, unmasking})
+      pure (bytes, mempty {reading, unmasking})
 
--- | One scan: takes loaded files until there is none, scans each, and
--- then writes out what its buffers still hold. The second action is
--- called for each file when its scan ends, or fails, and the third one
--- after it for a file that was scanned.
-scanner :: (KnownChain n) => Run n -> IO (Maybe Loaded) -> (Loaded -> IO ()) -> (Loaded -> IO ()) -> IO ScanCost
-scanner run nextLoaded freed told =
+-- | The bytes that the scan of a file wants of its undo file.
+undoWanted :: Run n -> FileBlocks -> Int
+undoWanted run blocks = max (undoEnd blocks) (IntMap.findWithDefault 0 blocks.file run.doubtEnds)
+
+-- | One scan: takes files until there is none, reads and scans each, and
+-- then writes out what its buffers still hold. The action is called for
+-- each file that was scanned. The memory of the scan has the room of the
+-- largest of all these files.
+scanner :: (KnownChain n) => Run n -> [FileBlocks] -> IO (Maybe FileBlocks) -> (FileBlocks -> IO ()) -> IO ScanCost
+scanner run files next told =
   withBuckets (VU.length run.plan.heightRanges) run.plan.bufferBytes $ \spendBuffers ->
     withMemory packBufferBytes $ \packed ->
-      withFlat (txsFile run.folders) $ \txs ->
-        withFlat (txIdsFile run.folders) $ \txIds -> do
-          cost <- newIORef mempty
-          let task = Task {spendBuffers, packed, txs, txIds, cost}
-              go =
-                nextLoaded >>= \case
-                  Nothing -> pure ()
-                  Just loaded -> do
-                    scanLoaded run task loaded `finally` freed loaded
-                    told loaded
-                    go
-          go
-          ((), writing) <- timed (drain spendBuffers (appendSpends run task))
-          (<> mempty {writing}) <$> readIORef cost
+      withReadMemory (largest recordsEnd) $ \blockMemory ->
+        withReadMemory (largest (undoWanted run)) $ \undoMemory ->
+          withScanArrays (recordCapacity files) $ \arrays ->
+            withFlat (txsFile run.folders) $ \txs ->
+              withFlat (txIdsFile run.folders) $ \txIds -> do
+                cost <- newIORef mempty
+                let task = Task {spendBuffers, packed, blockMemory, undoMemory, arrays, txs, txIds, cost}
+                    go =
+                      next >>= \case
+                        Nothing -> pure ()
+                        Just blocks -> do
+                          loaded <- loadFile run task blocks
+                          modifyIORef' cost (<> loaded.cost)
+                          scanLoaded run task loaded
+                          told blocks
+                          go
+                go
+                ((), writing) <- timed (drain spendBuffers (appendSpends run task))
+                (<> mempty {writing}) <$> readIORef cost
   where
+    largest size = maximum (0 : map size files)
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
 -- | Packs the spend records of a range of heights and writes them at the
@@ -587,7 +564,12 @@ data Task = Task
     packed :: !(Ptr Word8),
     txs :: !(FilePath, Fd),
     txIds :: !(FilePath, Fd),
-    cost :: !(IORef ScanCost)
+    cost :: !(IORef ScanCost),
+    -- | where a block file and its undo file are read to, one after the
+    -- other
+    blockMemory :: !(Ptr Word8),
+    undoMemory :: !(Ptr Word8),
+    arrays :: !ScanArrays
   }
 
 -- | Scans the blocks of the chain in a loaded file, in the order of
@@ -598,7 +580,7 @@ scanLoaded run task loaded = do
   jobs <- settleDoubts run loaded (sortOn (.height) (fileJobs run.firstTxs loaded.blocks))
   left <- newIORef jobs
   spent <- newIORef (mempty :: ScanCost)
-  let scans = withRecordScans run.addresses (recordCapacity loaded.blocks) loaded.blockBytes loaded.undoBytes jobs
+  let scans = withRecordScans run.addresses task.arrays loaded.blockBytes loaded.undoBytes jobs
       file = loaded.blocks.file
       open path = withBinaryFile (path run.folders file) WriteMode
   ((), whole) <- timed . open fundingsFile $ \fundings -> open keptFile $ \kept ->

@@ -33,9 +33,7 @@ module Haskoin.Store.Settled.Build.Drive
 
     -- * Memory
     withMemory,
-    Arena,
-    withArena,
-    release,
+    withReadMemory,
 
     -- * A file read whole
     readStart,
@@ -45,10 +43,8 @@ module Haskoin.Store.Settled.Build.Drive
   )
 where
 
-import Control.Exception (IOException, bracket, mask_, throwIO, try)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (void, when)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Set qualified as Set
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
@@ -151,34 +147,16 @@ writeAt path descriptor at bytes size = do
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
 
--- | Memory of the C heap that is freed when the run ends, however it
--- ends: the files that the readers load pass from thread to thread, and
--- a run that fails stops its threads wherever they are.
-newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
-
--- | Runs an action with an arena, and frees what it still holds.
-withArena :: (Arena -> IO a) -> IO a
-withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
-
--- | This count of bytes of an arena, at a place that 'readFileStart' reads
--- into.
-allocate :: Arena -> Int -> IO (Ptr Word8)
-allocate (Arena live) size = mask_ $ do
-  memory <- mallocForReads size
-  atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
-  pure memory
-
--- | Frees memory of an arena. Nothing may read it after the call.
-release :: Arena -> Ptr Word8 -> IO ()
-release (Arena live) memory = mask_ $ do
-  held <- atomicModifyIORef' live (\held -> (Set.delete memory held, Set.member memory held))
-  when held (free memory)
+-- | Runs an action with memory of the C heap that 'readStart' reads this
+-- count of bytes into, and frees it.
+withReadMemory :: Int -> (Ptr Word8 -> IO a) -> IO a
+withReadMemory size = bracket (mallocForReads size) free
 
 -- | Reads the first bytes of a file, this count at most, into memory of
--- an arena: the memory and the count of the bytes read, which is less only
--- when the file is shorter. A file that nothing is wanted from is not
--- opened: a chain of one block has no undo record, and its folder may have
--- no undo file.
+-- 'withReadMemory' that has the room: the count of the bytes read, which
+-- is less only when the file is shorter. A file that nothing is wanted
+-- from is not opened: a chain of one block has no undo record, and its
+-- folder may have no undo file.
 --
 -- This is how the scan reads a block file of a node, 128 MiB, whole and
 -- once, with the other threads free to run. The read goes past the cache of
@@ -188,15 +166,14 @@ release (Arena live) memory = mask_ $ do
 -- the build does read again. A file system that reads through the cache all
 -- the same is told that the pages are not needed ('AdviceDontNeed' of
 -- @posix_fadvise@). That is advice: an error is ignored.
-readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStart arena path wanted
-  | wanted <= 0 = (,0) <$> allocate arena 0
+readStart :: Ptr Word8 -> FilePath -> Int -> IO Int
+readStart memory path wanted
+  | wanted <= 0 = pure 0
   | otherwise = do
-      memory <- allocate arena wanted
       got <- readFileStart path memory wanted
       withFd path ReadOnly $ \descriptor ->
         void (try (fileAdvise descriptor 0 0 AdviceDontNeed) :: IO (Either IOException ()))
-      pure (memory, got)
+      pure got
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

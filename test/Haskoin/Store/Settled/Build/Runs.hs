@@ -127,8 +127,6 @@ planWith :: [BlockHeight] -> Int -> Plan
 planWith ranges bufferBytes =
   Plan
     { scanners = 3,
-      readers = 2,
-      filesInMemory = 4,
       heightRanges = VU.fromList ranges,
       bufferBytes
     }
@@ -144,8 +142,6 @@ inOrder :: Plan
 inOrder =
   Plan
     { scanners = 1,
-      readers = 1,
-      filesInMemory = 1,
       heightRanges = VU.fromList [0],
       bufferBytes = 4096
     }

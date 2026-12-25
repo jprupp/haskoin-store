@@ -150,9 +150,9 @@ undoEnd :: FileBlocks -> Int
 undoEnd blocks =
   maximum (0 : [place.offset + place.size + checksumSize | b <- fileChainBlocks blocks, Just place <- [b.undo]])
 
--- | The room of the arrays of the scan with records of a file: for each
--- array, the most records that the largest block of the file can have,
--- and at least those of a block of 4,000,000 bytes.
+-- | The room of the arrays of a scan with records that takes any of these
+-- files: for each array, the most records that their largest block can
+-- have, and at least those of a block of 4,000,000 bytes.
 --
 -- The kernel scans a block when the arrays have the room left for the
 -- most records that a block of its size can have, so the room of the
@@ -160,26 +160,29 @@ undoEnd blocks =
 -- blocks. The room of a block of 4,000,000 bytes ('capacityBytes') holds
 -- many blocks of mainnet: enough for a call to do much work, and little
 -- beside the two files.
-recordCapacity :: FileBlocks -> Capacity
-recordCapacity blocks = roomFor (maximum (4000000 : [b.place.size | b <- fileBlocks blocks]))
+recordCapacity :: [FileBlocks] -> Capacity
+recordCapacity files = roomFor (maximum (4000000 : [b.place.size | file <- files, b <- fileBlocks file]))
 
--- | The most memory, in bytes, that the scan with records of a file
--- holds at once:
+-- | The most memory, in bytes, that a scan with records holds at once when
+-- it takes any of these files, one after the other, in memory that it keeps
+-- from one to the next:
 --
--- * the bytes of the block file up to 'recordsEnd', and those of the undo
---   file up to 'undoEnd', each in one buffer;
+-- * the bytes of a block file up to 'recordsEnd', and those of an undo
+--   file up to 'undoEnd', each in one buffer, as large as the largest needs;
 -- * the arrays of the records, of 'recordCapacity';
 -- * 1,024 bytes for each block: 200 bytes of arrays for the kernel, the
 --   job and the result of the block, and the values that the binding
 --   builds for the block in Haskell, which this rounds up.
 --
 -- The first two are exact, and the third is an estimate.
-recordsPeak :: FileBlocks -> Int
-recordsPeak blocks =
-  recordsEnd blocks
-    + undoEnd blocks
-    + capacityBytes (recordCapacity blocks)
-    + 1024 * VU.length blocks.heights
+recordsPeak :: [FileBlocks] -> Int
+recordsPeak files =
+  largest recordsEnd
+    + largest undoEnd
+    + capacityBytes (recordCapacity files)
+    + 1024 * largest (\file -> VU.length file.heights)
+  where
+    largest size = maximum (0 : map size files)
 
 -- | The height and the hash of the last block of a chain. A map of
 -- haskoin-core always holds the first block of its network, so a chain
