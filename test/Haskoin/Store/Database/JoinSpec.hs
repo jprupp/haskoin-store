@@ -387,17 +387,17 @@ inPages (Pages first more) = (null more,) . (first :) <$> go more
     go (next : rest) = next >>= maybe (return []) (\p -> (p :) <$> go rest)
 
 -- | The pages of all bounds are those of the join, the items in pages of
--- the size asked for.
+-- the size asked for, and at most 100 in the first one.
 samePages :: (Eq a, Show a) => String -> Page -> [a] -> [(Bool, [[a]])] -> Property
 samePages what page expected paged =
   conjoin
     [ same (what <> ", as the join gives them") (map (const (take 1 paged)) paged) (map pure paged),
-      same what [chunked expected] (take 1 (map snd paged))
+      same what [chunked (min 100 page.size) expected] (take 1 (map snd paged))
     ]
   where
-    chunked xs = case splitAt page.size xs of
+    chunked size xs = case splitAt size xs of
       (first, []) -> [first]
-      (first, rest) -> first : chunked rest
+      (first, rest) -> first : chunked page.size rest
 
 same :: (Eq a, Show a) => String -> a -> a -> Property
 same what expected found =

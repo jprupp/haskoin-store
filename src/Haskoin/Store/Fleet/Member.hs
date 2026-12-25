@@ -1608,12 +1608,12 @@ fleetQuery member pin reader pool = do
         getAddressesTxs = txsOf q [],
         getAddressUnspents = \a l -> map snd <$> coinsOf q [] [a] l,
         getAddressesUnspents = \as l -> map snd <$> coinsOf q [] as l,
-        addressesTxPages = txPagesOf q [],
+        addressesTxPages = \size -> txPagesOf q size [],
         addressesUnspentPages = coinPagesFrom q (\_ u -> u) [],
         xPubBals = balancesOfKey q,
         xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOfKey q,
         xPubTxs = \x _ -> txsOf q [x] [],
-        xPubTxPages = \x _ -> keyTxPages q x,
+        xPubTxPages = \size x _ -> keyTxPages q size x,
         xPubUnspents = \x _ -> coinPagesFrom q (curry keyedCoin) [x] [],
         walletJoin = joinOf q,
         walletCoins = \xs as -> do
@@ -1660,9 +1660,9 @@ txsOf q xs as limits = case (xs, as) of
 
 -- | The transactions of a key in pages ('txPagesOf'), or in hand when the
 -- ranges of the key give them ('keyPast').
-keyTxPages :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> IO RefPages
-keyTxPages q x limits =
-  keyPast q x limits >>= maybe (txPagesOf q [x] [] limits) (return . RefLists . onePage)
+keyTxPages :: (KnownNetwork n) => Asked n -> Int -> XPubSpec -> Limits -> IO RefPages
+keyTxPages q size x limits =
+  keyPast q x limits >>= maybe (txPagesOf q size [x] [] limits) (return . RefLists . onePage)
 
 -- | The transactions of a key after an offset, by its ranges, if they can
 -- give them ('keyPastPool').
@@ -1695,11 +1695,11 @@ joinedTxs q xs as limits
           (parts, more) <- joinMembers q (T.Newest (pagesFor limits) (numberAbove start)) xs as
           refsPast q.reader rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) parts more
 
--- | 'joinedTxs' in pages: the join is read as the pages are asked for, from
--- the view that the request holds until it is answered; each page reads its
--- places and its ids by itself.
-txPagesOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO RefPages
-txPagesOf q xs as limits
+-- | 'joinedTxs' in pages of so many: the join is read as the pages are asked
+-- for, from the view that the request holds until it is answered; each page
+-- reads its places and its ids by itself.
+txPagesOf :: (KnownNetwork n) => Asked n -> Int -> [XPubSpec] -> [Address n] -> Limits -> IO RefPages
+txPagesOf q size xs as limits
   | null xs && null as = return (RefLists (onePage []))
   | otherwise =
       joinFrom q.reader q.pool limits.start >>= \case
@@ -1720,7 +1720,7 @@ txPagesOf q xs as limits
                   from
                   (fromIntegral limits.offset)
                   (fromIntegral limits.limit)
-                  pageItems
+                  size
                   (Q.refPage q.reader)
             _ ->
               refPagesOf
@@ -1729,7 +1729,7 @@ txPagesOf q xs as limits
                 start
                 (fromIntegral limits.offset)
                 (fromIntegral limits.limit)
-                pageItems
+                size
                 parts
                 more
 

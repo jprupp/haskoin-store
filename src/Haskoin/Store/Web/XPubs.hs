@@ -30,10 +30,11 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Web.Addresses (refStream)
-import Haskoin.Store.Web.Pieces (pagesStream)
+import Haskoin.Store.Web.Pieces (evenly, pagesStream, pieced)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Warpy (Stream)
+import Warpy.Stream (stream, streamOf)
 
 -- | Handler for @GET \/xpub\/:xpub@: summary of an extended public key.
 handleXPub ::
@@ -81,29 +82,34 @@ handleXPubTxs ::
 handleXPubTxs st p (GetXPubTxs xpub deriv plimits) = do
   limits <- paramToLimits st p False plimits
   let xs = XPubSpec xpub deriv
-  refStream <$> xPubRead st p xs (p.query.xPubTxPages xs [] limits)
+  refStream <$> xPubRead st p xs (p.query.xPubTxPages pageItems xs [] limits)
 
 -- | Handler for @GET \/xpub\/:xpub\/transactions\/full@: full transactions
--- of an extended public key, in pieces. Which transactions they are is read
--- at once; their bodies are read piece by piece.
-handleXPubTxsFull :: (KnownNetwork n) => WebState n -> Pinned n -> GetXPubTxsFull -> IO [(Int, IO [Transaction n])]
+-- of an extended public key. Which transactions they are, and what is in
+-- them, are read as they are sent ('transactionStream').
+handleXPubTxsFull :: (KnownNetwork n) => WebState n -> Pinned n -> GetXPubTxsFull -> IO (Stream (Transaction n))
 handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits) = do
   limits <- paramToLimits st p False plimits
   let xs = XPubSpec xpub deriv
-  transactionPieces p.query . map (.txid) <$> xPubRead st p xs (p.query.xPubTxs xs [] limits)
+  transactionStream p.query <$> xPubRead st p xs (p.query.xPubTxPages pieceSize xs [] limits)
 
 -- | Handler for @GET \/xpub\/:xpub\/balances@: balances of the addresses of an extended public
 -- key that the scan reaches ('scanXPubBals'), the unused ones of the gaps too.
+-- They are read at once, from the cache in one call if it has the key, and
+-- made into JSON and sent in pieces.
 handleXPubBalances ::
   (KnownChain n) =>
   WebState n ->
   Pinned n ->
   GetXPubBalances ->
-  IO [XPubBal n]
+  IO (Stream (XPubBal n))
 handleXPubBalances st p (GetXPubBalances xpub deriv) =
-  withMetrics st (.xpubBalance) $
-    let xs = XPubSpec xpub deriv
-     in xPubRead st p xs (p.query.xPubBals xs)
+  balances <$> xPubRead st p xs (p.query.xPubBals xs)
+  where
+    xs = XPubSpec xpub deriv
+    balances bs = case pieced (evenly pieceSize) return bs of
+      pieces@(_ : _ : _) -> stream (map snd pieces)
+      _ -> streamOf bs
 
 -- | Handler for @GET \/xpub\/:xpub\/unspent@: unspent outputs of an
 -- extended public key, a long list in pages read as they are sent.

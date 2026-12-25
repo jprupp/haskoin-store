@@ -278,7 +278,7 @@ pooledRead r pool =
       getBalances = getBalances r pool,
       getAddressTxs = \a -> getAddressesTxs r pool [a],
       getAddressUnspents = \a -> getAddressesUnspents r pool [a],
-      addressesTxPages = \as l -> RefLists . onePage <$> getAddressesTxs r pool as l,
+      addressesTxPages = \_ as l -> RefLists . onePage <$> getAddressesTxs r pool as l,
       addressesUnspentPages = \as l -> onePage <$> getAddressesUnspents r pool as l,
       xPubBals = \xpub -> do
         Derived ext chg <- derivedAddrs r xpub
@@ -287,7 +287,7 @@ pooledRead r pool =
       xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (keyedRead r pool).xPubBals xpub,
       xPubUnspents = \_ xbals l -> onePage <$> xPubUnspents r pool xbals l,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
-      xPubTxPages = \_ xbals l ->
+      xPubTxPages = \_ _ xbals l ->
         RefLists . onePage <$> getAddressesTxs r pool (Q.usedAddresses xbals) l,
       getAddressTokens = getAddressTokens r pool,
       getTokenHolders = getTokenHolders r pool,
@@ -407,13 +407,13 @@ chainRead r =
       getBalances = \as -> one (\q -> q.getBalances as),
       getAddressTxs = \a l -> one (\q -> q.getAddressTxs a l),
       getAddressUnspents = \a l -> one (\q -> q.getAddressUnspents a l),
-      addressesTxPages = \as l -> RefLists . onePage <$> one (\q -> q.getAddressesTxs as l),
+      addressesTxPages = \_ as l -> RefLists . onePage <$> one (\q -> q.getAddressesTxs as l),
       addressesUnspentPages = \as l -> onePage <$> one (\q -> q.getAddressesUnspents as l),
       xPubBals = \x -> one (\q -> q.xPubBals x),
       xPubTotals = \x -> one (\q -> q.xPubTotals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
-      xPubTxPages = \x bs l -> RefLists . onePage <$> one (\q -> q.xPubTxs x bs l),
+      xPubTxPages = \_ x bs l -> RefLists . onePage <$> one (\q -> q.xPubTxs x bs l),
       -- read whole, for the view ends with the query
       getAddressTokens = \a -> whole (\q -> q.getAddressTokens a),
       getTokenHolders = \c n l -> one (\q -> q.getTokenHolders c n l),
@@ -1242,14 +1242,14 @@ refPagesOf r bound start skip most size parts mores =
         <$> pagesInHand
           size
           (length pooled + VU.length numbers)
-          ( \at -> do
-              let first = take size (drop at pooled)
-              page <- Q.refPage r (VU.take (size - length first) (VU.drop (at - length pooled) numbers))
+          ( \at n -> do
+              let first = take n (drop at pooled)
+              page <- Q.refPage r (VU.take (n - length first) (VU.drop (at - length pooled) numbers))
               return (first <> refPageList page)
           )
     Left source -> RefLists <$> conduitPages size source (groupRefs r)
   where
-    chained numbers at = Q.refPage r (VU.take size (VU.drop at numbers))
+    chained numbers at n = Q.refPage r (VU.take n (VU.drop at numbers))
 
 -- | The transactions of a join as 'refsPast': those of the pool and the
 -- numbers of those of the chain, all in hand, or else the stream of the
@@ -1450,7 +1450,7 @@ coinPagesOf r bound from skip most size parts make = case parts of
   _
     | inHand bound want parts ->
         coinsInHand r from skip want parts >>= \us ->
-          pagesInHand size (length us) (\at -> return (map (uncurry make) (take size (drop at us))))
+          pagesInHand size (length us) (\at n -> return (map (uncurry make) (take n (drop at us))))
     | otherwise -> do
         source <- coinSource r from skip parts
         conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return

@@ -61,7 +61,7 @@ handleAddrTxs ::
   GetAddrTxs n ->
   IO (Stream TxRef)
 handleAddrTxs st p (GetAddrTxs addr pLimits) =
-  refStream <$> (p.query.addressesTxPages [addr] =<< paramToLimits st p False pLimits)
+  refStream <$> (p.query.addressesTxPages pageItems [addr] =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/transactions?addresses=…@: transactions of several addresses.
 handleAddrsTxs ::
@@ -71,7 +71,7 @@ handleAddrsTxs ::
   IO (Stream TxRef)
 handleAddrsTxs st p (GetAddrsTxs addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
-  refStream <$> (p.query.addressesTxPages addrs =<< paramToLimits st p False pLimits)
+  refStream <$> (p.query.addressesTxPages pageItems addrs =<< paramToLimits st p False pLimits)
 
 -- | The stream of transactions read in pages: in hand if the first page
 -- holds them all, and else the pages, the first one read already. The JSON
@@ -119,30 +119,30 @@ mixedUnspentJson write = go HashMap.empty
         . BB.toLazyByteStringWith (BB.untrimmedStrategy 128 BB.smallChunkSize) BL.empty
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
--- transactions of an address, in pieces. Which transactions they are is
--- read at once; their bodies are read piece by piece.
+-- transactions of an address. Which transactions they are, and what is in
+-- them, are read as they are sent ('transactionStream').
 handleAddrTxsFull ::
   (KnownNetwork n) =>
   WebState n ->
   Pinned n ->
   GetAddrTxsFull n ->
-  IO [(Int, IO [Transaction n])]
+  IO (Stream (Transaction n))
 handleAddrTxsFull st p (GetAddrTxsFull addr pLimits) = do
-  txs <- p.query.getAddressTxs addr =<< paramToLimits st p True pLimits
-  return (transactionPieces p.query (map (.txid) txs))
+  txs <- p.query.addressesTxPages pieceSize [addr] =<< paramToLimits st p True pLimits
+  return (transactionStream p.query txs)
 
 -- | Handler for @GET \/address\/transactions\/full?addresses=…@: full
--- transactions of several addresses, in pieces.
+-- transactions of several addresses, read as they are sent.
 handleAddrsTxsFull ::
   (KnownNetwork n) =>
   WebState n ->
   Pinned n ->
   GetAddrsTxsFull n ->
-  IO [(Int, IO [Transaction n])]
+  IO (Stream (Transaction n))
 handleAddrsTxsFull st p (GetAddrsTxsFull addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
-  txs <- p.query.getAddressesTxs addrs =<< paramToLimits st p True pLimits
-  return (transactionPieces p.query (map (.txid) txs))
+  txs <- p.query.addressesTxPages pieceSize addrs =<< paramToLimits st p True pLimits
+  return (transactionStream p.query txs)
 
 -- | Handler for @GET \/address\/:address\/balance@: balance of an address.
 handleAddrBalance :: WebState n -> Pinned n -> GetAddrBalance n -> IO (Balance n)

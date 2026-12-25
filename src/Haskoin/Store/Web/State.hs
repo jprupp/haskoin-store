@@ -39,6 +39,7 @@ module Haskoin.Store.Web.State
     decodedOf,
     serialEncoded,
     transactionPieces,
+    transactionStream,
     priceOutcome,
     priceAges,
     pieceSize,
@@ -100,6 +101,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
+import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.NodeHealth (isRegtest)
@@ -124,9 +126,10 @@ import Network.HTTP.Types
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
-import Warpy (Encoded (..))
+import Warpy (Encoded (..), Stream)
 import Warpy.Endpoint (Endpoint (..))
 import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
+import Warpy.Stream (streamUntil)
 
 -- | Limits of the API.
 --
@@ -668,9 +671,30 @@ serialEncoded what bytes =
     }
 
 -- | Transactions by their hashes, in pieces that are each read with one
--- multi-get: the first transaction alone, which is sent as soon as it is
--- read, and 'pieceSize' at a time after it. The hashes are those that the request's view
--- gave, of a block or of addresses, and every piece reads the same view:
+-- multi-get (@listedTransactions@): the first transaction alone, which is
+-- sent as soon as it is read, and 'pieceSize' at a time after it.
+transactionPieces :: (KnownNetwork n) => StoreRead n -> [TxHash] -> [(Int, IO [Transaction n])]
+transactionPieces q = pieced txSizes (listedTransactions q)
+
+-- | The whole transactions of a list of references read in pages, each
+-- page read as the answer is sent: the references, then their
+-- transactions. The first page is read already, and its transactions are
+-- sent as 'transactionPieces' has them. The pages after it are to be of
+-- 'pieceSize', since each is held whole.
+transactionStream :: forall n. (KnownNetwork n) => StoreRead n -> RefPages -> Stream (Transaction n)
+transactionStream q = \case
+  RefLists pages -> from (map (.txid)) pages
+  RefArrays pages -> from (map (.txid) . refPageList) pages
+  where
+    from :: (p -> [TxHash]) -> PagesOf p -> Stream (Transaction n)
+    from ids (Pages p more) =
+      streamUntil $
+        [Just <$> piece | (_, piece) <- transactionPieces q (ids p)]
+          <> map (>>= traverse (listedTransactions q . ids)) more
+
+-- | Transactions by their hashes, read with one multi-get. The hashes are
+-- those that the request's view gave, of a block or of addresses, and each
+-- read is of the same view:
 -- the chain at the request's block and the pool at the version that the
 -- request took, which no write of the keeper changes. So each transaction
 -- is there, and one that is not is a fault that fails the answer rather
@@ -678,15 +702,13 @@ serialEncoded what bytes =
 -- one a response cut short ("Haskoin.Store.Web.Pieces"). A state that can
 -- no longer be read, three moves of the tip later, fails the read of the
 -- pool in the same way.
-transactionPieces :: (KnownNetwork n) => StoreRead n -> [TxHash] -> [(Int, IO [Transaction n])]
-transactionPieces q = pieced txSizes every
-  where
-    every hs =
-      C.getTransactions q hs >>= \ts -> case [h | (h, Nothing) <- zip hs ts] of
-        [] -> return (catMaybes ts)
-        missing : _ ->
-          throwIO . userError $
-            unwords ["A list names the transaction", T.unpack (txHashToHex missing), "that its view lacks"]
+listedTransactions :: (KnownNetwork n) => StoreRead n -> [TxHash] -> IO [Transaction n]
+listedTransactions q hs =
+  C.getTransactions q hs >>= \ts -> case [h | (h, Nothing) <- zip hs ts] of
+    [] -> return (catMaybes ts)
+    missing : _ ->
+      throwIO . userError $
+        unwords ["A list names the transaction", T.unpack (txHashToHex missing), "that its view lacks"]
 
 -- | The pieces of a list of whole transactions that the database names: the
 -- first of them alone, so that it is sent as soon as it is read.

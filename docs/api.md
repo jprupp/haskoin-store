@@ -119,11 +119,15 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   | Transactions that the client names: `/transactions`, `/transactions/raw` | 1, then 4 |
   | Transactions of `/blockchain/multiaddr` and `/blockchain/rawaddr`, after those of the mempool | 1, then 100 |
   | Unspent outputs of `/blockchain/unspent` | 100 |
-  | Ids of transactions, unspent outputs, token balances of an address | 2,048 |
-  | Balances of addresses that the client names | 100 |
+  | Ids of transactions, unspent outputs, token balances of an address | 100, then 2,048 |
+  | Balances of addresses that the client names, and of an xpub | 100 |
   | `/blocks`, `/block/latest`, `/block/heights`, `/block/height/:height` | 1; 64 with `notx` |
   | Blocks of a day, as Blockchain.info | 64 |
   | A raw block | a slice of 256 KiB |
+
+  The first page of a long list is shorter, so that the answer starts
+  sooner. The balances of an xpub are read at once, from Redis, and sent in
+  pages.
 
   A list of one page is sent as one body. A longer one has no
   `Content-Length`. What can refuse a request is checked before the first
@@ -132,8 +136,8 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   client names and the store does not have is not in the list, and is no
   error. One named twice is listed once.
 - **Some lists are still read whole**, all of them bounded: the holders of a
-  token, the balances of an xpub, the double spend proofs of a transaction,
-  and each of the raw blocks at a height.
+  token, the double spend proofs of a transaction, and each of the raw
+  blocks at a height.
 - **Three answers of the Blockchain.info API are one object with a long list
   in it**: `/blockchain/multiaddr`, `/blockchain/rawaddr` and
   `/blockchain/unspent`. The rest of the object is sent first, and its list

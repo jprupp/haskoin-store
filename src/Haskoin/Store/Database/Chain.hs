@@ -155,7 +155,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
-import Haskoin.Store.Common (Pages, PagesOf (..), orderedPages)
+import Haskoin.Store.Common (Pages, PagesOf (..), firstOf, orderedPages)
 import Haskoin.Store.Cores (Fan, Grain (..), manyReads, shared)
 import Haskoin.Store.Data
   ( Balance,
@@ -723,8 +723,8 @@ numbersTogether fan c known asked = do
         EQ -> Just (x, (i + 1, j + 1))
 
 -- | The numbers of the history of an address as 'historySkipC' gives
--- them, at most so many (none for no limit), in pages of so many, each
--- made into a page of any type by an action: the first page now, each later one when
+-- them, at most so many (none for no limit), in pages of so many, the
+-- first one shorter ('firstOf'), each made into a page of any type by an action: the first page now, each later one when
 -- its action runs, in order ('orderedPages'), from where the one before it
 -- stopped. One strict loop over the rows for each page, with the numbers
 -- of a row in one array ('rowNumbers').
@@ -756,9 +756,9 @@ historyPages c a start skip most size make = do
       -- limit: the numbers held from the rows read before, then rows
       -- until it is full; and what is held and left after it, if there
       -- may be more
-      page skipping held left' = go skipping [held] (VU.length held)
+      page len skipping held left' = go skipping [held] (VU.length held)
         where
-          want = min size left'
+          want = min len left'
           go skipping' acc !got
             | got >= want = done acc True
             | otherwise =
@@ -775,11 +775,11 @@ historyPages c a start skip most size make = do
                 left'' = left' - VU.length shown
              in return (shown, if (more || not (VU.null kept)) && left'' > 0 then Just (kept, left'') else Nothing)
       step (held, left') =
-        page (Right ()) held left' >>= \case
+        page size (Right ()) held left' >>= \case
           (numbers, next)
             | VU.null numbers -> return Nothing
             | otherwise -> return (Just (make numbers, next))
-  (first, next) <- page (Left skip) VU.empty (if most <= 0 then maxBound else most)
+  (first, next) <- page (firstOf size) (Left skip) VU.empty (if most <= 0 then maxBound else most)
   made <- make first
   case next of
     Nothing -> return (Pages made [])
@@ -1337,15 +1337,15 @@ unspentPages ::
   IO (Pages a)
 unspentPages c from a skip most size make = do
   rows <- coinRows c from a skip
-  let page left = do
-        let want = min size left
+  let page len left = do
+        let want = min len left
         these <- rows want
         return (these, if length these < want || want == left then Nothing else Just (left - want))
       step left =
-        page left >>= \case
+        page size left >>= \case
           ([], _) -> return Nothing
           (these, next) -> return (Just (items these, next))
-  (these, next) <- page (if most <= 0 then maxBound else most)
+  (these, next) <- page (firstOf size) (if most <= 0 then maxBound else most)
   first <- items these
   maybe (return (Pages first [])) (\left -> Pages first <$> orderedPages left step) next
   where

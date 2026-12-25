@@ -42,6 +42,7 @@ module Haskoin.Store.Common
     pageItems,
     pageSpans,
     orderedPages,
+    firstOf,
     conduitPages,
     pagesInHand,
     Origin (..),
@@ -249,20 +250,21 @@ orderedPages s0 step = do
               Just (finish, s') -> pass k s' >> Just <$> finish
   return (map page [0 ..])
 
--- | The items of a conduit in pages of so many, each page made by an
--- action from its items (the reads that the items of a page need, all at
--- once). A conduit of fewer items than a page is read whole, in hand.
+-- | The items of a conduit in pages of so many, the first one shorter
+-- ('firstOf'), each page made by an action from its items (the reads that
+-- the items of a page need, all at once). A conduit of fewer items than the
+-- first page is read whole, in hand.
 conduitPages :: Int -> ConduitT () a IO () -> ([a] -> IO [b]) -> IO (Pages b)
 conduitPages size source make = do
-  (sealed, xs) <- source $$+ page
+  (sealed, xs) <- source $$+ page (firstOf size)
   first <- make xs
-  if length xs < size
+  if length xs < firstOf size
     then return (Pages first [])
     else Pages first <$> orderedPages sealed next
   where
-    page = takeC size .| sinkList
+    page n = takeC n .| sinkList
     next sealed = do
-      (sealed', xs) <- sealed $$++ page
+      (sealed', xs) <- sealed $$++ page size
       return $ case xs of
         [] -> Nothing
         _ -> Just (make xs, if length xs < size then Nothing else Just sealed')
@@ -273,16 +275,24 @@ conduitPages size source make = do
 pageItems :: Int
 pageItems = 2048
 
+-- | How many items the first page of a list has, given the size of the
+-- others: at most 100, since the answer starts once that page is read. A
+-- page without a bound ('maxBound') is the whole list, and has it all.
+firstOf :: Int -> Int
+firstOf size = if size == maxBound then size else min 100 size
+
 -- | The pages that 'conduitPages' gives of so many items, for items that are
--- in hand: each page of so many is made by an action from the place of its
--- first item, from 0.
-pagesInHand :: Int -> Int -> (Int -> IO p) -> IO (PagesOf p)
+-- in hand: each page is made by an action from the place of its first
+-- item, from 0, and how many it has at most.
+pagesInHand :: Int -> Int -> (Int -> Int -> IO p) -> IO (PagesOf p)
 pagesInHand size total page = do
-  first <- page 0
+  first <- page 0 start
   return . Pages first $
-    if total < size
+    if total < start
       then []
-      else [Just <$> page at | at <- [size, 2 * size .. total - 1]] <> [return Nothing]
+      else [Just <$> page at size | at <- [start, start + size .. total - 1]] <> [return Nothing]
+  where
+    start = firstOf size
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
@@ -384,9 +394,9 @@ data StoreRead (n :: Net) = StoreRead
     getAddressTxs :: Address n -> Limits -> IO [TxRef],
     -- | unspent outputs of an address, newest first
     getAddressUnspents :: Address n -> Limits -> IO [Unspent n],
-    -- | 'getAddressesTxs' in pages (type t'RefPages'): a long list is read as it is
-    -- sent, and held a few pages at a time
-    addressesTxPages :: [Address n] -> Limits -> IO RefPages,
+    -- | 'getAddressesTxs' in pages of so many (type t'RefPages'): a long
+    -- list is read as it is sent, and held a few pages at a time
+    addressesTxPages :: Int -> [Address n] -> Limits -> IO RefPages,
     -- | 'getAddressesUnspents' in pages
     addressesUnspentPages :: [Address n] -> Limits -> IO (Pages (Unspent n)),
     -- | balances of the used addresses of an extended public key, with
@@ -402,8 +412,8 @@ data StoreRead (n :: Net) = StoreRead
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubTxs :: XPubSpec -> [XPubBal n] -> Limits -> IO [TxRef],
-    -- | 'xPubTxs' in pages
-    xPubTxPages :: XPubSpec -> [XPubBal n] -> Limits -> IO RefPages,
+    -- | 'xPubTxs' in pages of so many
+    xPubTxPages :: Int -> XPubSpec -> [XPubBal n] -> Limits -> IO RefPages,
     -- | the token balances of an address, one per category (CashTokens),
     -- in pages
     getAddressTokens :: Address n -> IO (Pages (TokenBalance n)),
