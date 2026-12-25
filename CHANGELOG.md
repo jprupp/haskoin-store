@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `/blockchain/multiaddr`, `/blockchain/rawaddr` and `/blockchain/unspent` send
   the list in their object the same way, after the rest of the object: `txs` is
   now the last field of `/blockchain/multiaddr`.
+  The full transactions of addresses and of an xpub are read a page at a
+  time too, ids and all, and the first page of any list has at most 100
+  items. The balances of an xpub are read at once and sent in pages.
   The first transaction of a list is sent as soon as it is read, and the
   reads that a list needs go to the drive up to 32 at once: the spenders of a
   transaction's outputs, the transactions of a list, balances, unspent

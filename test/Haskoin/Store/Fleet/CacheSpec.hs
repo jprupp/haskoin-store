@@ -348,7 +348,7 @@ refsOf = \case
 -- sends, and their unspent outputs.
 listsOf :: StoreRead n -> [Address n] -> IO ([TxRef], [Unspent n])
 listsOf q as = do
-  refs <- q.addressesTxPages as defaultLimits >>= refsOf
+  refs <- q.addressesTxPages 3 as defaultLimits >>= refsOf
   (refs,) <$> q.getAddressesUnspents as defaultLimits
 
 -- | With a view of the pool, the transactions, the unspent outputs and the
@@ -2249,7 +2249,7 @@ joinAloneTest bed = do
             want <- (pooledRead r pool).getAddressTxs a defaultLimits
             want `shouldSatisfy` (not . null)
             q.getAddressTxs a defaultLimits `shouldReturn` want
-            q.addressesTxPages [a] defaultLimits >>= \case
+            q.addressesTxPages 3 [a] defaultLimits >>= \case
               RefArrays (Pages first more) -> do
                 rest <- mapM (fmap (maybe [] refPageList)) more
                 refPageList first <> concat rest `shouldBe` want
@@ -2283,7 +2283,7 @@ joinQueryTest bed = do
           same (q.getAddressesTxs addrs l) (plain.getAddressesTxs addrs l)
           same (q.getAddressTxs a l) (plain.getAddressTxs a l)
           same (q.xPubTxs k bals l) (plain.xPubTxs k bals l)
-          same (refsOf =<< q.xPubTxPages k bals l) (plain.xPubTxs k bals l)
+          same (refsOf =<< q.xPubTxPages 3 k bals l) (plain.xPubTxs k bals l)
           same (q.getAddressesUnspents addrs l) (plain.getAddressesUnspents addrs l)
           same (q.getAddressUnspents a l) (plain.getAddressUnspents a l)
           same (allPages =<< q.xPubUnspents k bals l) (allPages =<< plain.xPubUnspents k bals l)
@@ -2315,7 +2315,7 @@ joinRangesTest bed = do
                     let limits = defaultLimits {limit = l, offset = o}
                     want <- plain.xPubTxs k bals limits
                     q.xPubTxs k bals limits `shouldReturn` want
-                    (refsOf =<< q.xPubTxPages k bals limits) `shouldReturn` want
+                    (refsOf =<< q.xPubTxPages 3 k bals limits) `shouldReturn` want
               pass
               -- with the ranges built, the same offsets again: no join of
               -- the whole history

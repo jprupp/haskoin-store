@@ -1555,8 +1555,8 @@ webRoutes config feeds healthKept st n =
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
     asking [("addresses", heldAddresses)] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
-    listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
-    listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
+    streamed Long (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
+    streamed Long (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
     asking [("addresses", heldAddresses)] $
       streamed Long (.addressBalance) Api.getAddrsBalance handleAddrsBalance,
     asking [("addresses", heldAddresses)] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
@@ -1565,8 +1565,8 @@ webRoutes config feeds healthKept st n =
     light dbStatsEndpoint (dbStats config.store.db),
     long (Api.getXPub net) handleXPub,
     streamed Long (.xpubTx) (Api.getXPubTxs net lims) handleXPubTxs,
-    listed (.xpubTxFull) (Api.getXPubTxsFull lims) handleXPubTxsFull,
-    longList Api.getXPubBalances handleXPubBalances,
+    streamed Long (.xpubTxFull) (Api.getXPubTxsFull lims) handleXPubTxsFull,
+    streamed Long (.xpubBalance) Api.getXPubBalances handleXPubBalances,
     streamed Long (.xpubUnspent) (Api.getXPubUnspent lims) handleXPubUnspent
   ]
     <> maybe [] binfoRoutes st.pricing
