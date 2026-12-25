@@ -66,7 +66,7 @@
       flake = false;
     };
     testbed = {
-      url = "github:jprupp/testbed/365615f756d9a3f7bfa3cc22fd786b8ec8286429";
+      url = "github:jprupp/testbed/67adc8558df858ab9eab8407c3f114215247fe83";
       flake = false;
     };
   };
