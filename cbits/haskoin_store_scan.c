@@ -729,7 +729,7 @@ static void keep_output(struct cursor *c, struct emitter *e, uint32_t index,
  * header says so. The position of the output in its block fits in 32
  * bits, as the count of the outputs of a block does. */
 static void emit_output(struct cursor *c, struct emitter *e, uint32_t index,
-                         uint64_t amount, const uint8_t *script, uint32_t size)
+                        uint64_t amount, const uint8_t *script, uint32_t size)
 {
     struct haskoin_store_scan_records *out = e->out;
     const uint8_t *field = script;

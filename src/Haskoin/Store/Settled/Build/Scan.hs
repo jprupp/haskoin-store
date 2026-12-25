@@ -550,7 +550,8 @@ scanLoaded run task loaded = do
       these <-
         atomicModifyIORef' left (\waiting -> let (now, later) = splitAt (length batch.blocks) waiting in (later, now))
       results <- mapM (uncurry (accepted run)) (zip these batch.blocks)
-      cost <- storeBatch run task FileParts {fundings, kept, scripts, facts} loaded.blockBytes (zip these results) batch
+      let parts = FileParts {fundings, kept, scripts, facts}
+      cost <- storeBatch run task parts loaded.blockBytes (zip these results) batch
       modifyIORef' spent (<> cost)
   -- The kernel had the time that the storing did not take
   stored <- readIORef spent

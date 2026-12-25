@@ -251,7 +251,8 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
       kept =
         [ KeptOutput height position output.value.get rank offset size
         | (rank, (position, output), start) <- zip3 [0 ..] outputs scriptStarts,
-          let prefixed = BitcoinCash == network.chain && either (const False) (const True) (splitTokenData output.script),
+          let hasToken = either (const False) (const True) (splitTokenData output.script)
+              prefixed = BitcoinCash == network.chain && hasToken,
           (offset, size) <- case compactOf network output.script of
             Nothing -> [(0, 0) | isCoin network output.script]
             Just _ -> [(fromIntegral start, fromIntegral (BS.length output.script)) | prefixed]

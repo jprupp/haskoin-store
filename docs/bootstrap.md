@@ -10,7 +10,7 @@ A store with an empty database could import every block of its node in order, as
 the node's block and undo files, and never works block by block:
 
 - it reads the node's files in place and never copies them ([shared-files.md](shared-files.md));
-- it reads every block once, on every core, in no order, and throws what each block says into temporary files that
+- it reads every block once (on Bitcoin Cash once more, for the tokens), on every core, in no order, and throws what each block says into temporary files that
   are sorted afterwards;
 - it matches every spend with the output it spends, in no order;
 - what is left unspent is the set of coins, whose count and amount it compares with what the node says of its
@@ -131,8 +131,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    is looked up for one record.
 7. **The coins** (`Haskoin.Store.Bootstrap.Coins`): step 6 also gives the coins, since it sees each funding beside its
    spender. A coin is what a node holds in its own set: not an output that can never be spent (`OP_RETURN`, or a script
-   over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin that later coinbases with the
-   same ids replaced (blocks 91,722 and 91,812). For each funding that nothing spends, the step writes the record of its
+   over 10,000 bytes), nothing of the genesis block, and not the two coinbases of Bitcoin that later coinbases with
+   the same ids replaced (blocks 91,722 and 91,812). For each funding that nothing spends, the step writes the record of its
    coin to a bucket by its key; the coins that pay no address are only counted, for the check:
 
    | What the record of a coin has | Where it comes from |

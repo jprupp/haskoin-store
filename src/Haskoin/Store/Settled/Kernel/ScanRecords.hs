@@ -22,7 +22,7 @@
 -- == The design
 --
 -- 'withRecordScans' gives the kernel a whole block file, its undo file
--- and the blocks to scan, with six arrays of a fixed room. One call of
+-- and the blocks to scan, with seven arrays of a fixed room. One call of
 -- the kernel scans as many blocks as the arrays hold. The result is a
 -- t'Batch': the arrays, and the totals of each block. The caller takes
 -- the records out, by writing the arrays as they are or by giving them to

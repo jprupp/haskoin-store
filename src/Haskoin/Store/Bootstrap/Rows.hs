@@ -41,6 +41,7 @@ module Haskoin.Store.Bootstrap.Rows
     addressBucketsFor,
     addressBucketBytes,
     addressTaskBytes,
+    largestRow,
     addressParts,
   )
 where
@@ -144,11 +145,12 @@ bufferFilled :: Int
 bufferFilled = 4 * 1024 * 1024
 
 -- | The most bytes of a record of the run, for spans of so many bits and so
--- many address records: a row with an entry for each number of its span, or
--- for the two of each address record, or a balance, which is smaller than
--- 64 bytes.
+-- many address records: a row, or a balance, which is smaller than 64 bytes.
+-- An entry of a row is of 19 bytes at most, and there is one for each number
+-- of the span at most. An address record gives a row two amounts at most, each
+-- with 11 bytes at most: 3 of an entry and 8 of the amount.
 largestRow :: Int -> Int -> Int
-largestRow bits count = 64 + 11 * min (2 ^ bits) (2 * count)
+largestRow bits count = 64 + min (19 * 2 ^ bits) (22 * count)
 
 -- | The parts of the run @addresses@ (@Sediment.Build.addRunParts@), from
 -- the buckets of the address records of the spread, one of each, in the

@@ -140,7 +140,6 @@ where
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (Exception (..), bracket, finally, onException, throwIO)
 import Control.Monad (forM, forM_, unless, when)
-import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
@@ -412,6 +411,7 @@ spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs coinBuckets
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
       joined = spendersFile folders
+      largestBlock = VS.foldl' max 0 (VS.zipWith (\a b -> fromIntegral (b - a)) firstTxs (VS.drop 1 firstTxs))
   -- the handles are closed on every exit, an exception too
   opened <- newIORef []
   let open p = do
@@ -444,6 +444,7 @@ spreadAddresses b keyed atOnce count chain firstOutputs firstTxs txs coinBuckets
                     { txs,
                       kept = keptFile folders file,
                       scripts = scriptsFile folders file,
+                      largestBlock,
                       hashOf = \height -> (chain V.! fromIntegral height).block.hash
                     }
             withKeyWriter coinBuckets $ \put ->
@@ -556,8 +557,9 @@ folderWith f b node = do
     machine <- readMachine cores (Just memory)
     let recordBytes = addressRecordSize * (fundings `div` fundingSize)
         addressBucketCount = addressBucketsFor (machine.openFiles - reservedFiles cores) recordBytes
-    -- At most: an output with no address has no record
-    unspent <- B.foldl' (\n byte -> n + popCount byte) 0 <$> B.readFile (unspentFile folders)
+    -- Every input spends an output, but those of the coinbases. At most: an
+    -- output with no address has no record
+    let unspent = marker.outputs - (marker.inputs - (fromIntegral top + 1))
     scriptBytes <- sum <$> mapM (fmap fromIntegral . getFileSize . scriptsFile folders) (fileNumbers chain)
     coinBuckets <-
       newKeyBuckets

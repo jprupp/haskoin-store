@@ -33,8 +33,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **The first build of the database is faster.** The history of the addresses
   was most of it: each spend read its spender at a random place of
   the drive. It now travels with the outputs, and every step reads its files
-  from start to end. The node's block files are read once, not twice: the
-  unspent outputs come from the same step as the history. The tables of the
+  from start to end. The node's block files are read once, not twice (on
+  Bitcoin Cash once more, for the tokens): the unspent outputs come from the same step as the history. The tables of the
   addresses and of the unspent outputs are written on every core at the same
   time. The first 389,396 blocks of Bitcoin took 12 minutes in
   place of 21, on two processors

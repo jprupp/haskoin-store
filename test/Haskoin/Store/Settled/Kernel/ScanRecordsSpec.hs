@@ -345,6 +345,11 @@ spec = do
               block [txWith ("01" <> ByHand.input) ("02" <> "ffffffffffffffff00" <> "000000000000000000") "00000000"]
           )
           `shouldBe` Right 18446744073709551615
+      it "keeps an output with no address whose script is of 10,000 bytes, and none whose script is of 10,001" $
+        fmap
+          (map (.output) . VS.toList . (.kept))
+          (kernelRecords btc (fairly [txOf 0 [inputOf 0] (map outputOf [10001, 10000]) []]))
+          `shouldBe` Right [1]
       forM_ shapes $ \(what, txs) ->
         it ("gives the records of the reference to " <> what) $
           let asked = fairly txs

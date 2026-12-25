@@ -3,6 +3,7 @@
 -- a map: the bytes must be the same.
 module Haskoin.Store.Bootstrap.RowsSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (putBE, runPut)
@@ -41,12 +42,16 @@ genRecords = listOf $ do
 
 -- | What the code gives for the records of some buckets.
 rowsOf :: [[ByteString]] -> IO [(ByteString, ByteString)]
-rowsOf buckets =
+rowsOf = rowsOfSpans 3
+
+-- | The same for spans of so many bits.
+rowsOfSpans :: Int -> [[ByteString]] -> IO [(ByteString, ByteString)]
+rowsOfSpans bits buckets =
   withSystemTempDirectory "haskoin-store-rows" $ \dir -> do
     let paths = [dir </> "spread-" <> show n | n <- [1 .. length buckets]]
     sequence_ (zipWith (\path -> B.writeFile path . B.concat) paths buckets)
     -- the last bucket has no file
-    addressParts 3 (paths <> [dir </> "none"]) >>= partRecords (addressKeySize + 4)
+    addressParts bits (paths <> [dir </> "none"]) >>= partRecords (addressKeySize + 4)
 
 spec :: Spec
 spec = describe "the records of the addresses" $ do
@@ -57,6 +62,13 @@ spec = describe "the records of the addresses" $ do
       -- an address is in one bucket, and the buckets are in the order of the keys
       let (some, others) = partition ((< keyOf 3) . B.take addressKeySize) records
       (=== sort (plainRows 3 records)) <$> rowsOf [some, others]
+  it "have rows no larger than the room for the largest, also of transactions that pay and spend large amounts" $
+    -- each transaction pays the address and spends what the one before paid,
+    -- so 65 address records fill the row of 64 numbers with both amounts
+    forM_ [1 .. 70] $ \count -> do
+      let large = 2_100_000_000_000_000
+      rows <- rowsOfSpans 6 [[record (keyOf 1) n large (Just (n + 1)) | n <- take count [0 ..]]]
+      maximum (map (B.length . snd) rows) `shouldSatisfy` (<= largestRow 6 count)
   it "join the outputs and the spends of one transaction" $ do
     let key = keyOf 2
         records = [record key 4 10 (Just 7), record key 7 5 Nothing, record key 7 1 (Just 21)]

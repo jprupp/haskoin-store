@@ -62,7 +62,7 @@ coinsOf ::
   (Word32 -> BlockHash) -> [Maybe Word32] -> [Paid] -> [Kept] -> IO (Coins, [(ByteString, ByteString)])
 coinsOf hashAt spenders paid keptOutputs =
   withSystemTempDirectory "haskoin-store-coins" $ \dir -> do
-    let files = CoinFiles {txs = dir </> "txs", kept = dir </> "kept", scripts = dir </> "scripts", hashOf = hashAt}
+    let files = CoinFiles {txs = dir </> "txs", kept = dir </> "kept", scripts = dir </> "scripts", largestBlock = 2, hashOf = hashAt}
         part = runPut (mapM_ (\s -> putLE @Word32 (maybe maxBound id s) >> putLE @Word32 0) spenders)
         count = length paid
     B.writeFile files.txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
@@ -117,12 +117,20 @@ spec = do
         spentBy n s = take n unspent <> [Just s] <> drop (n + 1) unspent
         refusal why (FileError _ given) = given == why
     it "are the outputs that nothing spends, each with its address, its tx number, its index, its amount and its id" $
-      coinsOf (const noHash) (spentBy 2 3) [(1, 0, 0, to 9, 70), (1, 1, 1, to 3, 5), (1, 1, 3, to 3, 6), (2, 0, 1, to 3, 8)] []
+      coinsOf
+        (const noHash)
+        (spentBy 2 3)
+        [(1, 0, 0, to 9, 70), (1, 1, 1, to 3, 5), (1, 1, 3, to 3, 6), (2, 0, 1, to 3, 8)]
+        []
         `shouldReturn` ( Coins {count = 3, amount = 84},
                          [coin 3 3 1 3 8 (paying 3), coin 3 2 2 2 6 (paying 3), coin 9 1 0 1 70 (paying 9)]
                        )
     it "count those with no address too, and nothing of the first block" $
-      coinsOf (const noHash) (spentBy 5 3) [(0, 0, 0, to 1, 50)] [(0, 0, 0, 50, ""), (1, 1, 2, 11, ""), (2, 0, 0, 12, "")]
+      coinsOf
+        (const noHash)
+        (spentBy 5 3)
+        [(0, 0, 0, to 1, 50)]
+        [(0, 0, 0, 50, ""), (1, 1, 2, 11, ""), (2, 0, 0, 12, "")]
         `shouldReturn` (Coins {count = 1, amount = 11}, [])
     it "have the script that the scan kept, spent or not, and are refused with one of no funding" $ do
       let script = "\xef" <> B.replicate 32 7 <> "\x10\x01" <> paying 3

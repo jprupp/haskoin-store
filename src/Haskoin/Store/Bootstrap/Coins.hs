@@ -103,6 +103,8 @@ data CoinFiles = CoinFiles
     -- ("Haskoin.Store.Settled.Build.ScanFiles")
     kept :: !FilePath,
     scripts :: !FilePath,
+    -- | the transactions of the largest block of the chain
+    largestBlock :: !Int,
     -- | the hash of the block of each height
     hashOf :: !(BlockHeight -> BlockHash)
   }
@@ -124,7 +126,7 @@ fileCoins sp files put fundings records count = do
   (without, scripts) <- keptCoins sp files
   with <- withFd files.txs ReadOnly $ \fd ->
     -- room for the records of the largest block
-    withMemory (txRecordSize * largest) $ \block -> do
+    withMemory (txRecordSize * files.largestBlock) $ \block -> do
       let load height = readAt files.txs fd (txRecordSize * first) block (txRecordSize * (after - first))
             where
               (first, after) = txsOf height
@@ -138,7 +140,6 @@ fileCoins sp files put fundings records count = do
     txsOf height = (fromIntegral (sp.firstTxs VS.! at), fromIntegral (sp.firstTxs VS.! (at + 1)))
       where
         at = fromIntegral height
-    largest = VS.maximum (VS.cons 0 (VS.zipWith (\a b -> fromIntegral (b - a)) sp.firstTxs (VS.drop 1 sp.firstTxs)))
 
     fundingCoins :: (Word32 -> IO ()) -> Ptr Word8 -> [TokenScript] -> IO Coins
     fundingCoins load block = go 0 Nothing 0 0

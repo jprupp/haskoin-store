@@ -48,8 +48,10 @@ keyOf n = runPut (putBE n) <> "\1\2"
 spec :: Spec
 spec = do
   describe "the buckets of the records of a run" $ do
-    modifyMaxSuccess (const 10) . prop "give every record in the order of the keys, whatever the count of buckets" $
-      forAll (M.fromList <$> listOf ((,) . B.pack <$> vectorOf 6 arbitrary <*> (B.pack <$> listOf1 arbitrary))) $ \records ->
+    modifyMaxSuccess (const 10) . prop "give every record in the order of the keys, whatever the count of buckets"
+      $ forAll
+        (M.fromList <$> listOf ((,) . B.pack <$> vectorOf 6 arbitrary <*> (B.pack <$> listOf1 arbitrary)))
+      $ \records ->
         forAll (elements [1, 2, 7, 300]) $ \count -> ioProperty . withBuckets count $ \kb -> do
           -- two writers, as two tasks have
           let (some, others) = splitAt (M.size records `div` 2) (reverse (M.toList records))
