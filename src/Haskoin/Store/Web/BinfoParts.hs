@@ -49,8 +49,10 @@ getBinfoMultiAddr ::
   forall n.
   (KnownNetwork n) =>
   Endpoint (Api.BinfoMultiAddrRequest n) (Stream (Part (BinfoMultiAddr n) (BinfoAddrForm, BinfoTx n)))
-getBinfoMultiAddr = partsOf (binfoMultiAddrJson @n) headJson "txs" formed (\m -> (binfoAddrForm m.cashAddr,) <$> m.txs) Api.getBinfoMultiAddr
+getBinfoMultiAddr =
+  partsOf (binfoMultiAddrJson @n) headJson "txs" formed transactions Api.getBinfoMultiAddr
   where
+    transactions m = (binfoAddrForm m.cashAddr,) <$> m.txs
     headJson = without "txs" (binfoMultiAddrJson @n).schema $ \m ->
       A.pairs . mconcat $
         [ "addresses" `A.pair` A.list (marshalEncoding (binfoAddrForm m.cashAddr)) m.addresses,
@@ -92,8 +94,10 @@ getBinfoUnspent ::
   forall n.
   (KnownNetwork n) =>
   Endpoint (Api.BinfoUnspentRequest n) (Stream (Part (BinfoUnspents n) (BinfoUnspent n)))
-getBinfoUnspent = partsOf (binfoUnspentsJson @n) headJson "unspent_outputs" binfoUnspentJson (\(BinfoUnspents us) -> us) Api.getBinfoUnspent
+getBinfoUnspent =
+  partsOf (binfoUnspentsJson @n) headJson "unspent_outputs" binfoUnspentJson outputs Api.getBinfoUnspent
   where
+    outputs (BinfoUnspents us) = us
     headJson = without "unspent_outputs" (binfoUnspentsJson @n).schema $ \_ ->
       A.pairs ("notice" `A.pair` A.text "")
 
