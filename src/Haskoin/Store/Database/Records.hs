@@ -570,6 +570,7 @@ txNumber32 :: Word64 -> Either String Word32
 txNumber32 n
   | n > 0xfffffffe = Left ("the tx number " <> show n <> " does not fit in the 4 bytes of the tables")
   | otherwise = Right (fromIntegral n)
+{-# INLINE txNumber32 #-}
 
 -- | The payload of the index @txids@: a tx number in 4 bytes, most
 -- significant first.

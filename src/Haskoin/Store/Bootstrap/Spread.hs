@@ -49,23 +49,22 @@ module Haskoin.Store.Bootstrap.Spread
 where
 
 import Control.Exception (throwIO)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (when)
 import Data.Bits (complement, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Unsafe (unsafePackCStringLen, unsafeUseAsCStringLen)
+import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff, sizeOf)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.Numbers (placeNumber)
-import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, pokeBE32)
 import Haskoin.Store.Settled.Files.Spenders (noSpender, spenderSize)
 import Haskoin.Store.Settled.Scan.BuildRecord (AddressRecord, compactAddressSize)
+import Sediment.Seeded (Seed, pokeKeyed128)
 
 -- | Bytes of a funding of the scan in memory (an 'AddressRecord').
 fundingSize :: Int
@@ -88,18 +87,21 @@ data Spread = Spread
     -- | the number of the first transaction of each height, then the count
     -- of the chain
     firstTxs :: !(VS.Vector Word64),
-    -- | the keyed hash of the folder's seed, of 'addressKeySize' bytes or
-    -- more
-    keyed :: !(ByteString -> ByteString)
+    -- | the seed of the folder: an address key is the first bytes of the
+    -- hash of the address under it ('Sediment.Seeded.keyed128')
+    seed :: !Seed
   }
 
 -- | Makes the address records of this many fundings of the scan, in their
 -- order, and writes them at the second pointer (room for as many records).
 -- Throws a t'FileError'.
 addressRecords :: Spread -> Ptr Word8 -> Int -> Ptr Word8 -> IO ()
-addressRecords sp fundings count records =
-  forM_ [0 .. count - 1] $ \i ->
-    addressRecord sp (fundings `plusPtr` (i * fundingSize)) (records `plusPtr` (i * addressRecordSize))
+addressRecords sp fundings count = go fundings
+  where
+    end = fundings `plusPtr` (count * fundingSize)
+    go !funding !to = when (funding < end) $ do
+      addressRecord sp funding to
+      go (funding `plusPtr` fundingSize) (to `plusPtr` addressRecordSize)
 
 -- | Copies this many address records to the second pointer in the order of
 -- their buckets, of which there are so many, and gives the count of each
@@ -109,22 +111,37 @@ bucketRecords :: Int -> Ptr Word8 -> Int -> Ptr Word8 -> IO (VS.Vector Int)
 bucketRecords buckets records count out = do
   when (buckets <= 0) $ refuse "no bucket to spread the fundings to"
   counts <- VSM.replicate buckets 0
-  forM_ [0 .. count - 1] $ \i -> bucketOf (recordAt i) >>= VSM.unsafeModify counts (+ 1)
+  let counting !record = when (record < end) $ do
+        bucket <- bucketOf record
+        VSM.unsafeRead counts bucket >>= VSM.unsafeWrite counts bucket . (+ 1)
+        counting (record `plusPtr` addressRecordSize)
+  counting records
   given <- VS.freeze counts
   next <- VS.thaw (VS.prescanl' (+) 0 given)
-  forM_ [0 .. count - 1] $ \i -> do
-    bucket <- bucketOf (recordAt i)
-    at <- VSM.unsafeRead next bucket
-    copyBytes (out `plusPtr` (at * addressRecordSize)) (recordAt i) addressRecordSize
-    VSM.unsafeWrite next bucket (at + 1)
+  let moving !record = when (record < end) $ do
+        bucket <- bucketOf record
+        at <- VSM.unsafeRead next bucket
+        copyRecord (out `plusPtr` (at * addressRecordSize)) record
+        VSM.unsafeWrite next bucket (at + 1)
+        moving (record `plusPtr` addressRecordSize)
+  moving records
   pure given
   where
-    recordAt i = records `plusPtr` (i * addressRecordSize)
+    end = records `plusPtr` (count * addressRecordSize)
     -- below the count of the buckets: the first bits of a key are below 2^32
     bucketOf :: Ptr Word8 -> IO Int
     bucketOf record = do
       bits <- peekBE32 record 0
       pure ((fromIntegral bits * buckets) `shiftR` 32)
+    -- in four loads and stores: a call of memcpy takes longer
+    copyRecord :: Ptr Word8 -> Ptr Word8 -> IO ()
+    copyRecord to from = do
+      word 0
+      word 8
+      word 16
+      (peekByteOff from 24 :: IO Word32) >>= pokeByteOff to 24
+      where
+        word at = (peekByteOff from at :: IO Word64) >>= pokeByteOff to at
 
 -- | The height of the block of a funding, the position of its transaction in
 -- the block, and the position of its output among those of the block.
@@ -155,6 +172,7 @@ outputSpender sp height inBlock = do
   when (spender /= noSpender && fromIntegral spender >= VS.last sp.firstTxs) $
     refuse "a spender is past the transactions of the chain"
   pure spender
+{-# INLINE outputSpender #-}
 
 -- | Writes the address record of a funding at a place.
 addressRecord :: Spread -> Ptr Word8 -> Ptr Word8 -> IO ()
@@ -165,13 +183,14 @@ addressRecord sp funding to = do
   -- No copy: the hash reads the bytes where they are, before they go
   compact <- unsafePackCStringLen (castPtr (funding `plusPtr` 4), compactAddressSize)
   address <- maybe (refuse "a funding has a tag that no script has") pure (expandAddress compact)
-  unsafeUseAsCStringLen (sp.keyed address) $ \(key, size) -> do
-    unless (size >= addressKeySize) $ refuse "the keyed hash of an address is too short"
-    copyBytes to (castPtr key) addressKeySize
+  -- 16 bytes, of which the key is the first 12: the rest of
+  -- the record goes over the others
+  pokeKeyed128 sp.seed address to
   pokeBE32 to 12 payer
   -- the amount, as it is
   pokeByteOff to 16 =<< (peekByteOff funding (placeAt + 8) :: IO Word64)
   pokeBE32 to 24 spender
+{-# INLINE addressRecord #-}
 
 refuse :: String -> IO a
 refuse = throwIO . FileError "the spread of the fundings"
@@ -194,3 +213,4 @@ expandAddress compact = case B.uncons compact of
                 )
         _ -> Nothing
   _ -> Nothing
+{-# INLINE expandAddress #-}

@@ -27,3 +27,4 @@ placeNumber firsts height position
   where
     at = fromIntegral height
     number = firsts VS.! at + fromIntegral position
+{-# INLINE placeNumber #-}

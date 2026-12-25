@@ -18,7 +18,7 @@ import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.Spread
 import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
-import Sediment.Seeded (keyed128, seedFromBytes)
+import Sediment.Seeded (Seed, keyed128, seedFromBytes)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -134,7 +134,10 @@ inverted (h, p) = runPut (putBE (maxBound - h) >> putBE (maxBound - p))
 
 -- | A keyed hash of addresses.
 hash :: ByteString -> ByteString
-hash = keyed128 (fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcdef"))
+hash = keyed128 spreadSeed
+
+spreadSeed :: Seed
+spreadSeed = fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcdef")
 
 -- | The bytes of an address without the zeros after it: a tag, then 20 or
 -- 32 bytes, or the version of a witness program, its length in 8 bytes,
@@ -194,7 +197,7 @@ spreadRecords chain (partFirst, part) buckets records =
             partOutputs = fromIntegral (length part),
             firstOutputs = VS.fromList (init (outputStarts chain)),
             firstTxs = VS.fromList (txStarts chain),
-            keyed = hash
+            seed = spreadSeed
           }
         (castPtr fp)
         count

@@ -56,9 +56,9 @@ where
 import Control.Monad (when)
 import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Marshal.Utils (copyBytes, fillBytes)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, minusPtr, plusPtr)
-import Foreign.Storable (peek, poke)
+import Foreign.Storable (peek, poke, pokeByteOff)
 import Haskoin.Store.Settled.Build.Numbers
 
 -- | A kind of record: its bytes in memory, the most bytes that it takes
@@ -213,7 +213,9 @@ unpackFundings = go 0 0 0
     go !_ !_ !_ !_ 0 !_ = pure ()
     go lastHeight lastPosition lastOutput from left to = do
       size <- addressSize from
-      fillBytes to 0 48
+      -- the route and the address, all zeros before the bytes of the address
+      -- come: six stores, since a call of memset takes longer
+      zero 0 >> zero 8 >> zero 16 >> zero 24 >> zero 32 >> zero 40
       copyBytes (to `plusPtr` 4) from size
       peekStep (from `plusPtr` size) lastHeight $ \height afterHeight ->
         peekStep afterHeight lastPosition $ \position afterPosition ->
@@ -224,6 +226,8 @@ unpackFundings = go 0 0 0
               pokeBE64 to 56 amount
               pokeBE32 to 64 output
               go height position output next (left - 1) (to `plusPtr` 68)
+      where
+        zero at = pokeByteOff to at (0 :: Word64)
 
 -- | The bytes of a compact address before the zeros that fill it up, from
 -- its tag and, for a witness program of a later version, its length

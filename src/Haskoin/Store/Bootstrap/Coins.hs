@@ -152,20 +152,21 @@ fileCoins sp files put fundings records count = do
           | otherwise = do
               let record = records `plusPtr` (i * addressRecordSize)
               (height, position, inBlock) <- fundingPlace (fundings `plusPtr` (i * fundingSize))
-              let (script, later) = case scripts of
-                    s : rest | s.height == height && s.output == inBlock -> (s.script, rest)
-                    _ -> (B.empty, scripts)
               spender <- peekBE32 record 24
-              if spender /= noSpender || neverCoin files height position
-                then go (i + 1) loaded found total later
-                else do
-                  unless (loaded == Just height) $ load height
-                  let tx = block `plusPtr` (txRecordSize * fromIntegral position)
-                  firstOutput <- peekBE32 tx (txRecordSize - 4)
-                  when (firstOutput > inBlock) $ refuse files.txs "a transaction starts after its output"
-                  putCoin put record tx (inBlock - firstOutput) script
-                  amount <- peekBE64 record 16
-                  go (i + 1) (Just height) (found + 1) (total + amount) later
+              let coin = spender == noSpender && not (neverCoin files height position)
+                  next script later
+                    | coin = do
+                        unless (loaded == Just height) $ load height
+                        let tx = block `plusPtr` (txRecordSize * fromIntegral position)
+                        firstOutput <- peekBE32 tx (txRecordSize - 4)
+                        when (firstOutput > inBlock) $ refuse files.txs "a transaction starts after its output"
+                        putCoin put record tx (inBlock - firstOutput) script
+                        amount <- peekBE64 record 16
+                        go (i + 1) (Just height) (found + 1) (total + amount) later
+                    | otherwise = go (i + 1) loaded found total later
+              case scripts of
+                s : rest | s.height == height && s.output == inBlock -> next s.script rest
+                _ -> next B.empty scripts
 
 -- | Writes the record of a coin ('Haskoin.Store.Database.Records.coinKey',
 -- 'Haskoin.Store.Database.Records.encodeCoin'), from its address record, the

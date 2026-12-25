@@ -245,7 +245,7 @@ import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blo
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
 import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, addRunParts, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
-import Sediment.Seeded (keyed128)
+import Sediment.Seeded (Seed, keyed128)
 import System.Directory (createDirectoryIfMissing, getFileSize, removeFile, removePathForcibly, renameFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hClose, openBinaryFile)
@@ -407,8 +407,8 @@ leftForGood chain = minimum [c.block.place.file | c :: ChainBlock <- toList (V.d
 -- coins, with those that have no address.
 spreadAddresses ::
   Build n ->
-  -- | the keyed hash of the folder's seed
-  (B.ByteString -> B.ByteString) ->
+  -- | the seed of the folder
+  Seed ->
   -- | the block files at once
   Int ->
   -- | the memory, in bytes, that they share
@@ -423,7 +423,7 @@ spreadAddresses ::
   FilePath ->
   KeyBuckets ->
   IO ([FilePath], Coins)
-spreadAddresses b keyed cores memory count chain firstOutputs firstTxs txs spenders coinBuckets = do
+spreadAddresses b seed cores memory count chain firstOutputs firstTxs txs spenders coinBuckets = do
   let paths = [tablesOf b </> printf "addresses-%05d.dat" n | n <- [0 .. count - 1 :: Int]]
       folders = foldersOf b
       largestBlock = VS.foldl' max 0 (VS.zipWith (\from to -> fromIntegral (to - from)) firstTxs (VS.drop 1 firstTxs))
@@ -468,7 +468,7 @@ spreadAddresses b keyed cores memory count chain firstOutputs firstTxs txs spend
                       partOutputs = fromIntegral outputs,
                       firstOutputs,
                       firstTxs,
-                      keyed
+                      seed
                     }
                 files =
                   CoinFiles
@@ -605,7 +605,7 @@ folderWith f b node = do
     (addressBuckets, found) <-
       spreadAddresses
         b
-        keyed
+        (seedOf builder)
         cores
         memory
         addressBucketCount

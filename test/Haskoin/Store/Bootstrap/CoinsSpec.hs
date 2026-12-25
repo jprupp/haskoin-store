@@ -7,6 +7,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Bytewise (putBE, putByteString, runPut)
 import Data.Bytewise.Json (Value (..), object, (.=))
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
@@ -32,6 +33,7 @@ import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Scan.BuildRecord (compactAddressSize)
+import Sediment.Seeded (Seed, keyed128, seedFromBytes)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -85,7 +87,7 @@ coinsOf hashAt spenders paid keptOutputs =
                   partOutputs = fromIntegral (length spenders),
                   firstOutputs = VS.fromList [0, 1, 5],
                   firstTxs = VS.fromList [0, 1, 3, 4],
-                  keyed = hashed
+                  seed = coinSeed
                 }
         addressRecords sp (castPtr fundings) count records
         withKeyWriter buckets $ \put -> fileCoins sp files put (castPtr fundings) records count
@@ -105,9 +107,12 @@ coinsOf hashAt spenders paid keptOutputs =
       -- where the script is in the block is of no use here
       mapM_ (putBE @Word32) [output, 0, fromIntegral (B.length script)]
 
--- | Stands for the keyed hash: 16 bytes of the address, its hash first.
+-- | The keyed hash of the addresses of these tests.
 hashed :: ByteString -> ByteString
-hashed = B.take 16 . B.drop 1
+hashed = keyed128 coinSeed
+
+coinSeed :: Seed
+coinSeed = fromMaybe (error "a seed of 16 bytes") (seedFromBytes "0123456789abcdef")
 
 spec :: Spec
 spec = do
