@@ -115,15 +115,15 @@ packages:
     commit: da9625037629036d5673f15426356dda23fb75a1
     git: https://github.com/jprupp/murmur3
 - completed:
-    commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429
+    commit: 67adc8558df858ab9eab8407c3f114215247fe83
     git: https://github.com/jprupp/testbed
     name: testbed
     pantry-tree:
-      sha256: b1169a423daca3c78e8341ba4089fd1f92af58f6e89ec27c88848fddcd448684
+      sha256: c12086635e8c3cdbf283608c5f1057d97ad237e49640a74cdfdf71dcc1908a51
       size: 1937
     version: 0.3.1
   original:
-    commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429
+    commit: 67adc8558df858ab9eab8407c3f114215247fe83
     git: https://github.com/jprupp/testbed
 snapshots:
 - completed:

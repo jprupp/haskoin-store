@@ -64,4 +64,4 @@ extra-deps:
   # check-stack-paths of the CI rejects one that starts so.
   - vendor/recv-0.1.3
   - git: https://github.com/jprupp/testbed
-    commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429
+    commit: 67adc8558df858ab9eab8407c3f114215247fe83
