@@ -28,10 +28,9 @@
 -- gives it to the scanner kernel, which fills arrays with the records of
 -- as many blocks as the arrays hold. The scan then empties the arrays:
 --
--- * each spend record gets the fee of the transaction that spends, and the
---   router kernel copies it to the buffer of its range of heights, and a
---   buffer that is full is written at the end of the file of its range
---   ("Haskoin.Store.Settled.Build.BucketFiles");
+-- * the router kernel copies each spend record to the buffer of its range
+--   of heights, and a buffer that is full is written at the end of the
+--   file of its range ("Haskoin.Store.Settled.Build.BucketFiles");
 -- * the address records and the facts of the blocks are appended to the
 --   two files of the block file;
 -- * the places and the starts of the ids are written as they are, at 8
@@ -42,7 +41,7 @@
 --   block of the chain, which is written once at the end.
 --
 -- Haskell works for each file, each batch of the kernel, each block and
--- each full buffer; for a record, only to put the fee next to a spend.
+-- each full buffer, and never for a record.
 -- The two flat files get their whole size when they are created, so that
 -- the file system lays them out in one piece where it can, and a drive
 -- that is too small is seen at the start.
@@ -83,7 +82,7 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (Exception, bracket, finally, throwIO, try)
-import Control.Monad (filterM, foldM_, forM_, replicateM_, unless, void, when)
+import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
@@ -98,9 +97,8 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
-import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (pokeByteOff, sizeOf)
+import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Network.Data (Network)
 import Haskoin.Network.Kind (KnownChain, Net)
@@ -125,10 +123,8 @@ import Haskoin.Store.Settled.Build.Drive
     release,
     timed,
     withArena,
-    withMemory,
     writeAt,
   )
-import Haskoin.Store.Settled.Build.Numbers (peekBE32)
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan
 import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, drain, route, withBuckets)
@@ -143,6 +139,7 @@ import Haskoin.Store.Settled.Kernel.ScanRecords
     scanBlockRecords,
     withRecordScans,
   )
+import Haskoin.Store.Settled.Kernel.Spend (spendSize)
 import Haskoin.Store.Settled.Scan.BuildRecord
   ( AddressRecord,
     BlockRecords (..),
@@ -361,8 +358,6 @@ data Run (n :: Net) = Run
     totals :: !(VSM.IOVector BlockResult),
     -- | the undo record that each block of a doubt got
     settled :: !(IORef [SettledUndo]),
-    -- | the fees that the file of the fees does not hold
-    largeFees :: !(IORef LargeFees),
     -- | the memory of the files that are loaded
     arena :: !Arena
   }
@@ -382,7 +377,6 @@ scanFromNothing ::
 scanFromNothing plan folders node chain doubts files report = do
   totals <- VSM.new blocks
   settled <- newIORef []
-  largeFees <- newIORef mempty
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
   mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
@@ -408,12 +402,11 @@ scanFromNothing plan folders node chain doubts files report = do
               spends,
               totals,
               settled,
-              largeFees,
               arena
             }
     scanCost <- runTasks run files report
     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
-    let bucketsWritten = paidSpendSize * VU.sum marker.spendCounts
+    let bucketsWritten = spendSize * VU.sum marker.spendCounts
         totalsBytes = sizeOf (undefined :: BlockResult) * blocks
     let flatWritten = 16 * marker.transactions + totalsBytes
     pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
@@ -580,11 +573,9 @@ storeBatch run task (fundings, facts) blocks batch = do
       flush bucket bytes size = do
         ((), time) <- timed (appendTo run.spends bucket bytes size)
         modifyIORef' writes (+ time)
-      scanned = [(job, these) | ((job, _), Right these) <- zip blocks (batchBlocks batch)]
-      spends = sum [VS.length these.spends | (_, these) <- scanned]
-  ((), routes) <- timed . withMemory (paidSpendSize * spends) $ \paid -> do
-    foldM_ (paidSpends run paid) 0 scanned
-    route run.ranges task.spendBuffers paidSpendSize paid spends flush >>= either unrouted pure
+  ((), routes) <- timed . VS.unsafeWith batch.spends $ \spends ->
+    route run.ranges task.spendBuffers spendSize (castPtr spends) (VS.length batch.spends) flush
+      >>= either unrouted pure
   ((), placed) <- timed $ do
     VS.unsafeWith batch.addresses $ \bytes ->
       hPutBuf fundings bytes (sizeOf (undefined :: AddressRecord) * VS.length batch.addresses)
@@ -606,30 +597,6 @@ storeBatch run task (fundings, facts) blocks batch = do
   where
     unrouted :: RouteError -> IO ()
     unrouted why = throwIO (FilesDiffer ("a record has no bucket: " <> show why))
-
--- | Writes the spend records of a block from a rank on, each with the fee
--- of its spender ('paidSpendSize'), and keeps the fees that 4 bytes do not
--- hold. The spenders are transactions of the block, whose fees the scan
--- gives with the block. Gives the rank after them.
-paidSpends :: Run n -> Ptr Word8 -> Int -> (BlockJob, BlockRecords) -> IO Int
-paidSpends run paid from (job, records) = do
-  VS.unsafeWith records.spends $ \spends -> forM_ [0 .. count - 1] $ \i -> do
-    let to = paid `plusPtr` (paidSpendSize * (from + i)) :: Ptr Word8
-    copyBytes to (castPtr spends `plusPtr` (spendSize * i)) spendSize
-    spender <- peekBE32 to spenderAt
-    maybe (outside spender) (pokeByteOff to spendSize) (fees VS.!? (fromIntegral spender - job.firstTx))
-  unless (null large) $
-    atomicModifyIORef' run.largeFees (\others -> (large <> others, ()))
-  pure (from + count)
-  where
-    count = VS.length records.spends
-    (fees, large) = shortFees job.firstTx records.txFees
-    spendSize = paidSpendSize - 4
-    -- where a spend record has the number of its spender
-    spenderAt = 16
-    outside spender =
-      throwIO . FilesDiffer $
-        printf "the block at height %d has a spend of transaction %d, which is not in it" job.height spender
 
 -- | What the rows of the blocks need of a block that was scanned
 -- ("Haskoin.Store.Bootstrap.Blocks"), as the import writes it
@@ -744,16 +711,16 @@ withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.
 -- | The end of a run whose every file is scanned: checks that the scan
 -- counted this many transactions, those of its blocks, and that the
 -- files hold the records that the kernel counted, writes the totals, the
--- undo records of the blocks of doubts and the large fees, has every file
--- written to the drive, and gives the marker to write.
+-- undo records of the blocks of doubts, has every file written to the
+-- drive, and gives the marker to write.
 finish :: Run n -> Int -> IO Marker
 finish run transactions = do
   totals <- VS.unsafeFreeze run.totals
   let summed field = VS.foldl' (\total block -> total + field block) 0 totals
   sizes <- bucketSizes run.spends
-  unless (VU.all ((== 0) . (`mod` paidSpendSize)) sizes) $
+  unless (VU.all ((== 0) . (`mod` spendSize)) sizes) $
     throwIO (FilesDiffer "a file of spend records does not hold whole records")
-  let spendCounts = VU.map (`div` paidSpendSize) sizes
+  let spendCounts = VU.map (`div` spendSize) sizes
   fundingBytes <- sum <$> mapM (\file -> getFileSize (fundingsFile run.folders file)) (map fst (chainByFile run.chain))
   let checked =
         [ ("transactions", summed (.txCount), transactions),
@@ -768,7 +735,6 @@ finish run transactions = do
       writeWhole path descriptor (castPtr bytes) (sizeOf (undefined :: BlockResult) * VS.length totals)
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (BS.writeFile (settledFile run.folders) (encodeSettled settled))
-  BS.writeFile (largeFeesFile run.folders) . encodeLargeFees =<< readIORef run.largeFees
   pure
     Marker
       { tipHeight,

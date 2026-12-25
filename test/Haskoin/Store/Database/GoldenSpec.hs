@@ -55,13 +55,13 @@ spec = describe "the bytes that the store writes" $ do
 
 entries :: [Entry]
 entries =
-  [ entryOf 0x12345 0 70000 1000,
-    entryOf 0x12344 0x0102030405 0 0,
-    entryOf 7 5 6 0x010203040506
+  [ Entry 0x12345 0 70000,
+    Entry 0x12344 0x0102030405 0,
+    Entry 7 5 6
   ]
 
 entriesHex :: Text
-entriesHex = "2345030111700203e82344500102030405000711050606010203040506"
+entriesHex = "23450301117023445001020304050007110506"
 
 placesHex :: Text
 placesHex = "00000051000000e10000013201020304"

@@ -281,12 +281,12 @@ expectedSubsidies net times
 -------------------------------------------------------------------------------
 
 -- | The history of each address, newest first: what each transaction pays
--- it and spends of it, with the fee if it spends any.
+-- it and spends of it.
 histories :: (KnownNetwork n) => PlainChain n -> Map (Address n) [Entry]
 histories c =
   M.fromListWith
     (flip (<>))
-    [ (a, [Entry {number = t.number, paid, spent, fee = if spent > 0 then t.fee else 0}])
+    [ (a, [Entry {number = t.number, paid, spent}])
     | t <- reverse c.txs,
       (a, (paid, spent)) <- M.toList (amounts t)
     ]

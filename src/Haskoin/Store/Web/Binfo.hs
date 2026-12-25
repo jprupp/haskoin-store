@@ -474,8 +474,10 @@ moved ts = sum [fromIntegral t.paid - fromIntegral t.spent | t <- ts]
 -- transaction is read only to be shown, or for its fee when the filter
 -- needs it: the offset passes over the others by what they move. A wallet
 -- of one key, all shown, passes over whole ranges of its chain after the
--- pool, by what they count for the filter and what they move (@past@ of
--- t'WalletJoin'), when it has an offset or a filter other than all.
+-- pool, by how many transactions they have and what they move (@past@ of
+-- t'WalletJoin'), when it has an offset and a filter that every
+-- transaction of the chain passes: all or confirmed. The other filters
+-- read the join from the newest.
 --
 -- The answer is how many transactions the list has, and its pages, read as
 -- they are sent, from the request's view. Those of the pool come first and
@@ -510,10 +512,10 @@ binfoPicked ::
   TxView n ->
   WalletJoin n ->
   IO [(Group n, Int64)]
-binfoPicked bodies v w = case (w.past, counter) of
-  (Just past, Just by)
-    | v.whole && (v.offset > 0 || v.filter /= BinfoFilterAll) ->
-        runConduit (w.groups .| skipping past by)
+binfoPicked bodies v w = case w.past of
+  Just past
+    | v.whole && v.offset > 0 && v.filter `elem` [BinfoFilterAll, BinfoFilterConfirmed] ->
+        runConduit (w.groups .| skipping past)
   _ -> snd <$> listed w.groups v.balance v.offset v.count
   where
     shownC = filterC (any v.shown . (.touches))
@@ -522,22 +524,19 @@ binfoPicked bodies v w = case (w.past, counter) of
     -- the list is full
     listed src b left n = runConduit (src .| shownC .| fuseBoth (loop b left n) sinkList)
     -- the groups of the pool first, then those of the chain, passed over
-    -- by whole ranges or read from the join if the ranges cannot say
-    skipping past by = do
+    -- by whole ranges, or read from the join if the key has none
+    skipping past = do
       pool <- poolGroups
       (state, pooled) <- lift (listed (yieldMany pool) v.balance v.offset v.count)
       case state of
         Nothing -> return pooled
         Just (b, left, n) -> do
-          let counts = v.filter `notElem` [BinfoFilterAll, BinfoFilterConfirmed]
-              rest = snd <$> (shownC .| fuseBoth (loop b left n) sinkList)
-          -- with nothing left to pass over, a filter that every
-          -- transaction passes reads from the newest
+          let rest = snd <$> (shownC .| fuseBoth (loop b left n) sinkList)
           chained <-
-            if left == 0 && not counts
+            if left == 0
               then rest
               else
-                lift (withResult (past by (fromIntegral left)) (traverse (afterSkip b n))) >>= \case
+                lift (withResult (past (fromIntegral left)) (traverse (afterSkip b n))) >>= \case
                   Just txs -> return txs
                   Nothing -> rest
           return (pooled <> chained)
@@ -547,17 +546,6 @@ binfoPicked bodies v w = case (w.past, counter) of
         Just g | inPool g -> (g :) <$> poolGroups
         Just g -> leftover g >> return []
         Nothing -> return []
-    -- what a range counts for the filter, 'Nothing' for one that must be
-    -- read; 'Nothing' for a filter that ranges do not count
-    counter :: Maybe (Counted -> Maybe Word64)
-    counter = case v.filter of
-      BinfoFilterAll -> Just (Just . fromIntegral . (.distinct))
-      BinfoFilterConfirmed -> Just (Just . fromIntegral . (.distinct))
-      BinfoFilterReceived -> Just (decided (.received))
-      BinfoFilterSent -> Just (decided (.sent))
-      BinfoFilterMoved -> Just (decided (\c -> c.distinct - c.received - c.sent))
-      BinfoFilterMempool -> Nothing
-    decided f c = if c.unknown == 0 then Just (fromIntegral (f c)) else Nothing
     page = max 16 (min 1000 (v.offset + v.count))
     result = moved . bookOf v
     change g = moved (filter v.shown (HashMap.elems (touchesOf g)))

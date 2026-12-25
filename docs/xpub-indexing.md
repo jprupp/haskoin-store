@@ -77,16 +77,13 @@ tells Redis that the key may be evicted when memory is short, and no other key o
 `Haskoin.Store.XPub.Tree`; one Redis script (`XPub/lua/tree.lua`) puts a tree, drops what no kept version reaches,
 and answers the reads.
 
-**Ranges.** A root holds the ranges of the key, or says that they are not built. For each range in which an
-address of the key has a transaction, newest first, it counts the distinct transactions; those that Blockchain.info
-counts as received and as sent (the result of the key, and the fee for one that takes from the key, which the
-history rows carry); those whose fee no row of the key holds (unknown), which make the range count for no
-direction; and it sums what the transactions move (net). It marks the indices of the addresses of each branch
-that have a transaction in the range, as a bitmap or as gaps between indices, whichever is shorter. The ranges are
-cut in groups of 64, counted from the oldest, each a field of its own named by its hash as a page is; the root
-holds, for each group, its name, its counts and its net. So a new block changes only the newest group, and a key with a
-long history keeps a small root. The ranges of a root at a block count the transactions of that block and of the
-blocks before, and nothing after.
+**Ranges.** A root holds the ranges of the key, or says that they are not built. For each range in which an address of
+the key has a transaction, newest first, it counts the distinct transactions, and sums what they move (net). It marks
+the indices of the addresses of each branch that have a transaction in the range, as a bitmap or as gaps between
+indices, whichever is shorter. The ranges are cut in groups of 64, counted from the oldest, each a field of its own
+named by its hash as a page is; the root holds, for each group, its name, its count and its net. So a new block
+changes only the newest group, and a key with a long history keeps a small root. The ranges of a root at a block count
+the transactions of that block and of the blocks before, and nothing after.
 
 A tree is made without its ranges: a first request does not pay for them. The first request that must skip past
 the newest transactions of a key reads the whole history of its addresses (entries only, no transaction), counts
@@ -166,12 +163,12 @@ Every endpoint that lists the transactions of addresses or keys uses it, but for
   ranges it shows, whatever the size of the key. A root whose ranges are not built has them built by this
   request, from the whole history of the key, which answers it too; it is the only request at an offset that
   joins the whole history.
-- **The lists of Blockchain.info** (`/blockchain/multiaddr`, `/blockchain/rawaddr`) of one key, all shown, pass
-  over whole ranges of its chain after its transactions in the pool, at an offset or under a filter other than
-  all: by the distinct count, or by the received, sent or moved count of a range with no unknown fee. The running
-  balance goes back by the net of each range passed over, and the join starts at the top of the range where the
-  offset ends. Wallets of several members, and a range with an unknown fee under a direction filter, are read
-  through the join.
+- **The lists of Blockchain.info** (`/blockchain/multiaddr`, `/blockchain/rawaddr`) of one key, all shown, pass over
+  whole ranges of its chain after its transactions in the pool, at an offset under the filter of all or of confirmed:
+  by the distinct count. The running balance goes back by the net of each range passed over, and the join starts at
+  the top of the range where the offset ends. Wallets of several members, and the filters of sent, received and moved,
+  are read through the join: whether Blockchain.info counts a transaction as received or sent depends on its fee,
+  which no history has, so the join reads the body of a transaction whose result for the wallet is not above zero.
 
 The same function over unspent outputs is the join of coins. The script goes down only where the sum of coins is
 not zero. Coins have no head, but no coin of an address is newer than its newest transaction, which its page holds:

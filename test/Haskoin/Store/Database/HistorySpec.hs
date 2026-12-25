@@ -41,7 +41,6 @@ import Haskoin.Store.Database.Types
   ( Entry (..),
     decodeEntries,
     encodeEntries,
-    entryOf,
     newerBytes,
     newestEntries,
     rowNumbers,
@@ -71,16 +70,16 @@ spec = describe "the histories of addresses" $ do
         rowNumbers bits sp (encodeEntries bits es) === Right (VU.fromList (map (.number) es))
   it "refuse the numbers of a row out of order, or twice the same" $
     forM_ [2, 1] $ \n ->
-      rowNumbers 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry n 1 0 0])
+      rowNumbers 3 0 (encodeEntries 3 [Entry 1 1 0] <> encodeEntries 3 [Entry n 1 0])
         `shouldBe` Left "entries of a history out of order"
   it "refuse the numbers of a row outside its span, whether or not they are in order" $
     forM_ [[9, 1], [1, 9], [9, 12]] $ \ns ->
-      rowNumbers 3 0 (B.concat [encodeEntries 4 [Entry n 1 0 0] | n <- ns])
+      rowNumbers 3 0 (B.concat [encodeEntries 4 [Entry n 1 0] | n <- ns])
         `shouldBe` Left "entry of a history: low bits outside a span of 3 bits"
-  it "read back amounts and fees of every length, none to eight bytes" $
+  it "read back amounts of every length, none to eight bytes" $
     forM_ [0 .. 8 :: Int] $ \len -> do
       let n = if len == 0 then 0 else 1 `shiftL` (8 * len - 1) + 0x0102030405060708 `mod` (1 `shiftL` (8 * len - 1))
-          es = [entryOf 7 n 0 0, entryOf 6 0 n n, entryOf 5 n 1 n]
+          es = [Entry 7 n 0, Entry 6 0 n, Entry 5 n 1]
       decodeEntries 3 0 (encodeEntries 3 es) `shouldBe` Right es
   prop "take the entries at or after a number off the front of a row, as a filter does" $
     forAll (choose (3, 16)) $ \bits ->
@@ -91,13 +90,13 @@ spec = describe "the histories of addresses" $ do
               fmap (`B.drop` row) (newerBytes bits sp n row)
                 === Right (encodeEntries bits (filter (\e -> e.number < n) es))
   it "refuse to cut a row cut short" $
-    newerBytes 3 0 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0 0])) `shouldSatisfy` either (const True) (const False)
+    newerBytes 3 0 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0])) `shouldSatisfy` either (const True) (const False)
   it "refuse a row whose entries are out of order" $
-    decodeEntries 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry 2 1 0 0])
+    decodeEntries 3 0 (encodeEntries 3 [Entry 1 1 0] <> encodeEntries 3 [Entry 2 1 0])
       `shouldSatisfy` either (const True) (const False)
   it "refuse a row cut short, or with an entry of a number outside the span" $ do
-    decodeEntries 3 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0 0])) `shouldSatisfy` either (const True) (const False)
-    decodeEntries 3 0 (encodeEntries 4 [Entry 9 1 0 0]) `shouldSatisfy` either (const True) (const False)
+    decodeEntries 3 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0])) `shouldSatisfy` either (const True) (const False)
+    decodeEntries 3 0 (encodeEntries 4 [Entry 9 1 0]) `shouldSatisfy` either (const True) (const False)
 
   describe "as the import of blocks writes them" $ do
     it "have a number at the edge of a span, and a block that crosses a span" $
@@ -109,10 +108,10 @@ spec = describe "the histories of addresses" $ do
         -- first span, then two in the second
         top <- mine db [payment, child]
         Q.getBlockHead db top >>= (`shouldBe` Just 7) . fmap (.first)
-        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 1]]
-        Q.getHistoryRow db miner 1 `shouldReturn` [Entry 8 (5000000000 - 2000) 5000000000 1000]
+        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 | n <- [7, 6 .. 1]]
+        Q.getHistoryRow db miner 1 `shouldReturn` [Entry 8 (5000000000 - 2000) 5000000000]
         Q.getHistoryRow db payee 0 `shouldReturn` []
-        Q.getHistoryRow db payee 1 `shouldReturn` [Entry 9 500 1000 500, Entry 8 1000 0 0]
+        Q.getHistoryRow db payee 1 `shouldReturn` [Entry 9 500 1000, Entry 8 1000 0]
         -- the places of the numbers, newest first, from the top or from a place
         refs db payee Nothing `shouldReturn` [BlockRef 7 2, BlockRef 7 1]
         refs db payee (Just (BlockRef 7 1)) `shouldReturn` [BlockRef 7 1]
@@ -126,7 +125,7 @@ spec = describe "the histories of addresses" $ do
         _ <- mine db []
         -- numbers 2 to 4: the coinbase, the child, then its parent
         _ <- mine db [child, payment]
-        Q.getHistoryRow db payee 0 `shouldReturn` [Entry 4 1000 0 0, Entry 3 500 1000 500]
+        Q.getHistoryRow db payee 0 `shouldReturn` [Entry 4 1000 0, Entry 3 500 1000]
         refs db payee Nothing `shouldReturn` [BlockRef 2 2, BlockRef 2 1]
     -- A step adds the later coinbase of an id as a transaction like any
     -- other ("Haskoin.Store.Database.Step"), so the row keeps the entry of
@@ -147,8 +146,8 @@ spec = describe "the histories of addresses" $ do
         importWritten db.net db twice node >>= either (fail . show) return
         Q.getBlockHead db (headerHash header) >>= (`shouldBe` Just 10) . fmap (.first)
         Q.getTxRef db (txHash (coinbaseTx 1)) `shouldReturn` Just (BlockRef 10 0)
-        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 1]]
-        Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 0 | n <- [10, 9, 8]]
+        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 | n <- [7, 6 .. 1]]
+        Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 | n <- [10, 9, 8]]
         refs db miner Nothing `shouldReturn` [BlockRef h 0 | h <- [10, 9 .. 1]]
         -- both places name the one id, and a read by id gives the later
         Q.getTxIdsAt db [BlockRef 10 0, BlockRef 1 0] `shouldReturn` replicate 2 (txHash (coinbaseTx 1))
@@ -187,7 +186,7 @@ entriesOf :: Int -> Gen (Word32, [Entry])
 entriesOf bits = do
   sp <- choose (0, 0xffffff)
   lows <- reverse . nub . sort <$> listOf (choose (0, 1 `shiftL` bits - 1 :: Word64))
-  es <- mapM (\l -> entryOf (fromIntegral sp `shiftL` bits + l) <$> amount <*> amount <*> amount) lows
+  es <- mapM (\l -> Entry (fromIntegral sp `shiftL` bits + l) <$> amount <*> amount) lows
   return (sp, es)
   where
     amount = oneof [arbitrary, pure 0, pure maxBound, choose (0, 0xffff)]

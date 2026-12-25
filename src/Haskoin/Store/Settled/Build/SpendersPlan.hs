@@ -54,12 +54,11 @@ import Control.Monad (unless)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Store.Settled.Build.ScanFiles (paidSpendSize)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (unspentBytes)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
-import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize)
+import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize, spendSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
 data RangeWork = RangeWork
@@ -164,7 +163,7 @@ pieceRecords = 131072
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (16 * work.txs) (spenderSize * work.outputs + paidSpendSize * pieceRecords)
+    + max (16 * work.txs) (spenderSize * work.outputs + spendSize * pieceRecords)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

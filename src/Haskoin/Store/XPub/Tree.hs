@@ -26,9 +26,8 @@
 -- * The __root__ holds the two chains, each with its cut and its top,
 --   and the ranges of the key once they are built ('Ranges').
 -- * A __range__ is the transactions of the key whose numbers share all
---   but their last bits (16 in production): how many there are, how many
---   received and sent as the filters of Blockchain.info count them, what
---   they move in all, and the addresses that they touch, in a t'Range'.
+--   but their last bits (16 in production): how many there are, what they
+--   move in all, and the addresses that they touch, in a t'Range'.
 --   Ranges are kept in __groups__ of 64, counted from the oldest, each a
 --   field named by its hash; the root holds each group's name and sums.
 -- * The __name__ of a page, node, root or group is the first 16 bytes of
@@ -250,9 +249,6 @@ data Ranges = NotBuilt | Built ![RangeGroup]
 data RangeGroup = RangeGroup
   { name :: !Name,
     distinct :: !Word32,
-    received :: !Word32,
-    sent :: !Word32,
-    unknown :: !Word32,
     net :: !Int64
   }
   deriving (Eq, Show)
@@ -261,20 +257,12 @@ data RangeGroup = RangeGroup
 -- the same bits above the width of a range (16 bits, @spanBits@ of the
 -- database, so a range is a span of the histories). Its index; its
 -- transactions counted once each however many addresses of the key they
--- touch; those received and those sent, as the filters of Blockchain.info
--- count them: by what a transaction moves at the key, and when that is
--- not above 0, with its fee added, which each t'Entry' of its spends
--- has; those whose direction needs their bodies, which move nothing
--- at the key and spend nothing from it, so their fee is not known; what
--- they all move at the key; and the indices of the addresses of each
--- chain that a transaction of the range touches. The indices are decoded
--- when they are used.
+-- touch; what they all move at the key; and the indices of the addresses
+-- of each chain that a transaction of the range touches. The indices are
+-- decoded when they are used.
 data Range = Range
   { range :: !Word32,
     distinct :: !Word32,
-    received :: !Word32,
-    sent :: !Word32,
-    unknown :: !Word32,
     net :: !Int64,
     external :: IntSet,
     change :: IntSet
@@ -328,7 +316,7 @@ encodePage ss = runPut $ do
           let b = s.balance
           mapM_ (putBE @Word64) [b.confirmed.get, b.unconfirmed.get, b.utxo, b.txs, b.received.get]
       put @Word8 (fromIntegral (length s.entries))
-      mapM_ (\e -> mapM_ (putBE @Word64) [e.number, e.paid, e.spent, e.fee]) s.entries
+      mapM_ (\e -> mapM_ (putBE @Word64) [e.number, e.paid, e.spent]) s.entries
 
 -- | The slots of a page, given its addresses, or why it is none.
 decodePage :: [Address n] -> ByteString -> Either String [Slot n]
@@ -362,7 +350,7 @@ decodePage as = runGetSmall $ do
           k -> fail ("a balance of an unknown kind: " <> show k)
       k <- get @Word8
       when (k > 2) (fail ("a head of " <> show k <> " entries"))
-      let entry = Entry <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
+      let entry = Entry <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
       entries <- replicateM (fromIntegral k) entry
       return Slot {balance, entries}
 
@@ -383,8 +371,8 @@ decodeNode = runGetSmall $ do
 
 -- | The bytes of a root: @r@, the width, then each chain's cut and child
 -- (zeros if the cut is 0); then 0 if the ranges are not built, or 1, the
--- count of the groups (4 bytes) and each: its name, its four counts (4
--- bytes each) and what it moves (8 bytes, two's complement).
+-- count of the groups (4 bytes) and each: its name, its count (4 bytes)
+-- and what it moves (8 bytes, two's complement).
 encodeRoot :: Root -> ByteString
 encodeRoot r = runPut $ do
   put @Word8 114 >> put @Word8 r.width >> chain r.external >> chain r.change
@@ -401,7 +389,7 @@ encodeRoot r = runPut $ do
     group g = do
       let Name n = g.name
       putByteString n
-      mapM_ (putBE @Word32) [g.distinct, g.received, g.sent, g.unknown]
+      putBE @Word32 g.distinct
       putBE @Word64 (fromIntegral g.net)
 
 -- | A root, or why it is none.
@@ -429,12 +417,12 @@ decodeRoot = runGetSmall $ do
       return Top {cut, top = if cut == 0 then Nothing else Just c}
     group = do
       name <- Name <$> getByteString 16
-      [distinct, received, sent, unknown] <- replicateM 4 (getBE @Word32)
+      distinct <- getBE @Word32
       net <- fromIntegral <$> getBE @Word64
-      return RangeGroup {name, distinct, received, sent, unknown, net}
+      return RangeGroup {name, distinct, net}
 
 -- | The bytes of a group of ranges: @g@, the count of its ranges (1
--- byte), and each, newest first: its index and its four counts (4 bytes
+-- byte), and each, newest first: its index and its count (4 bytes
 -- each), what it moves (8 bytes, two's complement), and the indices of
 -- each chain ('encodeMarks'): their length (4 bytes) and their bytes.
 encodeGroup :: [Range] -> ByteString
@@ -444,7 +432,7 @@ encodeGroup rs = runPut $ do
   mapM_ one rs
   where
     one x = do
-      mapM_ (putBE @Word32) [x.range, x.distinct, x.received, x.sent, x.unknown]
+      mapM_ (putBE @Word32) [x.range, x.distinct]
       putBE @Word64 (fromIntegral x.net)
       marks x.external >> marks x.change
     marks m = do
@@ -499,11 +487,12 @@ decodeGroup = runGetSmall $ do
   return rs
   where
     one = do
-      [range, distinct, received, sent, unknown] <- replicateM 5 (getBE @Word32)
+      range <- getBE @Word32
+      distinct <- getBE @Word32
       net <- fromIntegral <$> getBE @Word64
       external <- marks
       change <- marks
-      return Range {range, distinct, received, sent, unknown, net, external, change}
+      return Range {range, distinct, net, external, change}
     -- decoded when used: a request reads the indices of few ranges
     marks = do
       bytes <- getBE @Word32 >>= getByteString . fromIntegral
@@ -651,25 +640,17 @@ rangesOf bits placed =
   where
     txs =
       Map.fromListWith
-        (\(a, f, s, p) (b, g, t, q) -> (a + b, max f g, s || t, Set.union p q))
-        [ (e.number, (toInteger e.paid - toInteger e.spent, e.fee, e.spent > 0, Set.singleton (c, i)))
+        (\(a, p) (b, q) -> (a + b, Set.union p q))
+        [ (e.number, (toInteger e.paid - toInteger e.spent, Set.singleton (c, i)))
         | ((c, i), es) <- placed,
           e <- es
         ]
-    one (n, (result, fee, spends, at)) =
+    one (n, (result, at)) =
       let k = fromIntegral (n `shiftR` bits)
-          -- as the filters count it: the fee added when the result is not
-          -- above 0
-          r = if result > 0 then result else result + toInteger fee
-          known = result > 0 || spends
-          flag b = if b then 1 else 0
        in ( k,
             Range
               { range = k,
                 distinct = 1,
-                received = flag (known && r > 0),
-                sent = flag (known && r < 0),
-                unknown = flag (not known),
                 net = fromInteger result,
                 external = IntSet.fromList [i | (0, i) <- Set.toList at],
                 change = IntSet.fromList [i | (1, i) <- Set.toList at]
@@ -681,9 +662,6 @@ addRange :: Range -> Range -> Range
 addRange a b =
   a
     { distinct = a.distinct + b.distinct,
-      received = a.received + b.received,
-      sent = a.sent + b.sent,
-      unknown = a.unknown + b.unknown,
       net = a.net + b.net,
       external = IntSet.union a.external b.external,
       change = IntSet.union a.change b.change
@@ -704,17 +682,13 @@ groupsOf rs =
   reverse
     [ ( RangeGroup
           { name = nameOf bytes,
-            distinct = total (.distinct),
-            received = total (.received),
-            sent = total (.sent),
-            unknown = total (.unknown),
+            distinct = sum (map (.distinct) g),
             net = sum (map (.net) g)
           },
         bytes
       )
     | g <- chunks (reverse rs),
       let bytes = encodeGroup (reverse g)
-          total f = sum (map f g)
     ]
 
 -- | What an advance needs to keep the ranges of a tree: the width of a
@@ -1111,7 +1085,7 @@ layerExpiry = 30 * 24 * 3600
 -- | The format of the hashes of trees: in their key, so that a release
 -- that writes other bytes never shares a hash with this one.
 treeFormat :: ByteString
-treeFormat = "3"
+treeFormat = "4"
 
 -- | The prefix of the hashes of trees under the prefix of a fleet.
 treeBase :: ByteString -> ByteString

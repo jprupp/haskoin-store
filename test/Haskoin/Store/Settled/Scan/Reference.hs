@@ -266,7 +266,6 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         txIds = VS.fromList [prefixOf (encode at.txid) | at <- block.records],
         txs = VS.fromList [TxRow at.txid height position | (position, at) <- zip positions block.records],
         undoOffsets = VS.fromList (map (UndoOffset . fromIntegral) undoOffsets),
-        txFees = VS.fromList (TxFee 0 : [TxFee (fromIntegral spend.fee) | spend <- entries]),
         spends = VS.fromList spends,
         addresses = VS.fromList addresses
       }

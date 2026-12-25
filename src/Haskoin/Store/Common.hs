@@ -51,7 +51,6 @@ module Haskoin.Store.Common
     Group (..),
     KeyTotals (..),
     WalletJoin (..),
-    Counted (..),
     Skipped (..),
     StoreEvent (..),
     getDefaultBalance,
@@ -501,25 +500,10 @@ data WalletJoin (n :: Net) = WalletJoin
     refs :: [Group n] -> IO [TxRef],
     -- | for a wallet of one key alone, read from the newest: its groups in
     -- the chain after so many, given to an action, the whole spans of its
-    -- transactions passed over by what each counts of them: from a
-    -- t'Counted' to the count, or 'Nothing' for a span that must be read.
-    -- 'Nothing' given
-    -- when the key has no spans to pass over by
-    past :: Maybe ((Counted -> Maybe Word64) -> Word64 -> (Maybe (Skipped n) -> IO ()) -> IO ())
+    -- transactions passed over by how many each has. 'Nothing' given when
+    -- the key has no spans to pass over by
+    past :: Maybe (Word64 -> (Maybe (Skipped n) -> IO ()) -> IO ())
   }
-
--- | What a span of the transactions of a key in the chain counts: all of
--- them, those received and sent as the filters of Blockchain.info count
--- them (with the fee when what they move is not above 0), those whose
--- direction needs their bodies, and what they move at the key.
-data Counted = Counted
-  { distinct :: !Word32,
-    received :: !Word32,
-    sent :: !Word32,
-    unknown :: !Word32,
-    net :: !Int64
-  }
-  deriving (Eq, Show)
 
 -- | The groups of the chain of a key after an offset, passed over by
 -- whole spans: what is left of the offset, what the spans passed over

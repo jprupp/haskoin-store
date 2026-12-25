@@ -262,10 +262,9 @@ how much each moved, all without reading a transaction. So the history keeps num
   The key is the address key and the span with every bit turned (`~span`), so that the newest span sorts first. The
   value is the **entries** of the address in that span, the newest first. An entry is the low 16 bits of the number,
   one byte with the lengths of two amounts, and the amount that the transaction pays to the address and the amount
-  that it spends from it, each in as many bytes as it needs; an entry that spends adds one byte with the length of the
-  fee of the transaction and the fee (`encodeEntries` of `Haskoin.Store.Database.Types`). So the amounts and the fees
-  are in the history, and the count of a span is one pass over the lengths. A page of the newest entries of a long row
-  decodes only the front of the row (`newestEntries`).
+  that it spends from it, each in as many bytes as it needs (`encodeEntries` of `Haskoin.Store.Database.Types`). So
+  the amounts are in the history, and the count of a span is one pass over the lengths. A page of the newest entries
+  of a long row decodes only the front of the row (`newestEntries`).
 - **The blocks in memory** are rows of 81 bytes, one a block, in chunks of 1,024 (`Haskoin.Store.Database.Blocks`):
   the part of each record of `blocks` that the reads of transactions and histories need, which is its hash and time,
   its numbers and counts, and its two places. A table of heights finds a block by its hash, with 6 bytes a block, and

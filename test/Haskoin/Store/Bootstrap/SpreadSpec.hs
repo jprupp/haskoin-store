@@ -1,8 +1,7 @@
 -- | The spread of the fundings of the bootstrap
 -- ("Haskoin.Store.Bootstrap.Spread") gives the address records that its
 -- description says, worked out plainly: the numbers of the transactions of
--- each output and the fee of the one that spends it, in the order of the
--- buckets.
+-- each output and of the one that spends it, in the order of the buckets.
 module Haskoin.Store.Bootstrap.SpreadSpec (spec) where
 
 import Control.Monad (forM, forM_, replicateM)
@@ -25,7 +24,7 @@ import Test.QuickCheck
 
 spec :: Spec
 spec = describe "the spread of the fundings" $ do
-  it "gives each funding its transaction, its spender and the fee of that, in the order of the buckets" $
+  it "gives each funding its transaction and its spender, in the order of the buckets" $
     property . forAll chainOf $ \chain -> forAll (spendsOf chain) $ \part -> forAll (fundingsOf chain) $ \fundings ->
       forAll (choose (1, 9)) $ \buckets -> ioProperty $ do
         given <- spread chain (0, part) buckets fundings
@@ -41,7 +40,7 @@ spec = describe "the spread of the fundings" $ do
     (_, records) <- spread chain (0, [Nothing, Just (2, 0x01020304), Nothing, Nothing]) 1 [Funding 1 address 0x0506]
     records
       `shouldBe` [ B.take addressKeySize (hash (B.cons 3 (B.replicate 32 7)))
-                     <> B.pack [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 6, 0, 0, 0, 2, 4, 3, 2, 1]
+                     <> B.pack [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 6, 0, 0, 0, 2]
                  ]
   it "refuses an output outside the part of the join, a spender past the chain and an address of no script" $ do
     let chain = [[1], [2], [1]]
@@ -92,7 +91,7 @@ makersOf :: Chain -> [(Word32, Word32)]
 makersOf chain = concat (zipWith replicate (concat chain) (placesOf chain))
 
 -- | The spender of each output of the chain, in its order: the number of a
--- transaction and the 4 bytes of its fee, or nothing. Never the coinbase
+-- transaction and the index of its input, or nothing. Never the coinbase
 -- of the first block, which spends nothing: its place is what the spread
 -- writes for no spender.
 spendsOf :: Chain -> Gen [Maybe (Word32, Word32)]
@@ -163,8 +162,8 @@ expected chain part buckets fundings = (map length byBucket, concat byBucket)
         <> runPut (putBE (numberOf chain (makersOf chain !! f.output)) >> putBE f.amount)
         <> spender (part !! f.output)
     spender = \case
-      Nothing -> B.replicate 8 0xff
-      Just (n, fee) -> runPut (putBE n >> putLE fee)
+      Nothing -> B.replicate 4 0xff
+      Just (n, _) -> runPut (putBE n)
 
 -- | A record of the scan, of an output of the transaction at this place,
 -- with its position in the block. Its first bytes, the route, are not used.
@@ -208,7 +207,7 @@ spreadRecords chain (partFirst, part) buckets records =
     count = length records
     partBytes = runPut . forM_ part $ \case
       Nothing -> putLE @Word32 maxBound >> putLE @Word32 maxBound
-      Just (s, fee) -> putLE s >> putLE fee
+      Just (s, input) -> putLE s >> putLE input
     chunks b
       | B.null b = []
       | otherwise = B.take addressRecordSize b : chunks (B.drop addressRecordSize b)

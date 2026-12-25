@@ -31,8 +31,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 
 - **The first build of the database is faster.** The history of the addresses
-  was most of it: each spend read its spender and its fee at a random place of
-  the drive. Both now travel with the outputs, and every step reads its files
+  was most of it: each spend read its spender at a random place of
+  the drive. It now travels with the outputs, and every step reads its files
   from start to end. The first 389,396 blocks of Bitcoin took 12 minutes in
   place of 21, on two processors
   ([docs/bootstrap.md](docs/bootstrap.md)).
@@ -129,6 +129,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   transaction says where its bytes and its outputs are too, where that took
   three reads. The size of the database is the same; a list of the ids of a
   block reads 44 bytes for each id, not 32, in one read as before.
+- **The history of an address no longer has the fee of each spend**, in a
+  database of version 37: a folder of version 36, of the development of
+  4.0.0, is built again. Only the filters for sent, received and moved of
+  `multiaddr` and `rawaddr` used it, at an offset into one xpub. Their
+  answers are the same, and they now read the transactions that they pass
+  over and that may be sent. The database and the temporary files of its
+  first build are smaller.
 - **Blocks asked for with `notx=true` read one id, not all.** The ids of
   all the transactions were read, and all but that of the coinbase left
   out of the answer.
@@ -293,7 +300,7 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (version 33; 2.2.0 wrote
+4. **Build the database again.** Its format is new (version 37; 2.2.0 wrote
    24) and nothing converts it. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
@@ -504,16 +511,15 @@ names (README, "Using it from Haskell").
   ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
 - **Faster answers for wallets and busy addresses.** Every transaction has
   a number (how many transactions come before it), and the history of an
-  address is one row for each run of 65,536 numbers, with the amounts and
-  the fee of each spend in it. A page of a wallet merges those rows with the
-  pool, and Redis answers a wallet in two reads, whatever its size. The tree
-  of a key counts its transactions in each such run, received and sent as
-  Blockchain.info counts them, and what they move, so an offset into the
-  transactions of an xpub, and the lists and filters of `multiaddr` and
-  `rawaddr` for one xpub, pass over whole runs and read only the addresses
-  that the run they show has touched. An offset into the unspent outputs of
+  address is one row for each run of 65,536 numbers, with the amounts
+  in it. A page of a wallet merges those rows with the pool, and Redis
+  answers a wallet in two reads, whatever its size. The tree
+  of a key counts its transactions in each such run, and what they move, so
+  an offset into the transactions of an xpub, and into the lists of
+  `multiaddr` and `rawaddr` for one xpub, passes over
+  whole runs and reads only the addresses that the run it shows has touched. An offset into the unspent outputs of
   one address steps over them in the index. The JSON of every route is the
-  same, byte for byte. The database is of version 33 and is built again by
+  same, byte for byte. The database is of version 37 and is built again by
   the bootstrap ([docs/architecture.md](docs/architecture.md#the-number-of-a-transaction)).
 - **Long answers are streamed**, and raw blocks are read a slice at a time.
 - **An idle store wakes far less often**: its loops wait for events.

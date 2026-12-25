@@ -10,26 +10,15 @@
 --
 -- == The files
 --
--- Step 3 writes two files of the index, at their final place, and two
--- temporary files, in a folder of its own of the build folder:
+-- Step 3 writes two files of the index, at their final place, and one
+-- temporary file, in a folder of its own of the build folder:
 --
 -- > INDEX/blocks.dat         the table of blocks
 -- > INDEX/spenders.dat       the spender of each output, with its input
 -- > BUILD/spenders/unspent   one bit for each output: whether it is unspent
--- > BUILD/spenders/fees      the spender of each output, with its fee
 --
 -- The first two are the settled files of "Haskoin.Store.Settled.Files.Blocks"
 -- and "Haskoin.Store.Settled.Files.Spenders".
---
--- == The spenders with their fees
---
--- The history of an address has the fee of each transaction that spends
--- from it. The file @fees@ has a record of 8 bytes for each output, by
--- output number ('spenderFeeSize'): the number of the transaction that
--- spends it, least significant byte first, then its fee, as
--- 'Haskoin.Store.Settled.Build.ScanFiles.shortFees' writes it. Every byte
--- of an output that nothing spends is @ff@. The step of the addresses
--- reads it from start to end, next to the outputs that pay an address.
 --
 -- == The bits of the unspent outputs
 --
@@ -59,8 +48,6 @@ module Haskoin.Store.Settled.Build.SpendersFiles
     spendersFile,
     spendersFolder,
     unspentFile,
-    spenderFeesFile,
-    spenderFeeSize,
 
     -- * The bits of the unspent outputs
     unspentBytes,
@@ -95,15 +82,6 @@ spendersFolder folders = folders.build </> "spenders"
 -- | The bits of the unspent outputs, for step 4.
 unspentFile :: ScanFolders -> FilePath
 unspentFile folders = spendersFolder folders </> "unspent"
-
--- | The spender of each output, with its fee, for the step of the
--- addresses.
-spenderFeesFile :: ScanFolders -> FilePath
-spenderFeesFile folders = spendersFolder folders </> "fees"
-
--- | Bytes of a record of 'spenderFeesFile'.
-spenderFeeSize :: Int
-spenderFeeSize = 8
 
 -- | Bytes of the bits of this count of outputs: one for each 8 outputs,
 -- and one for those that are left.

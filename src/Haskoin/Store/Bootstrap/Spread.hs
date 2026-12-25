@@ -12,7 +12,7 @@
 --
 -- = A record
 --
--- 32 bytes, 'addressRecordSize':
+-- 28 bytes, 'addressRecordSize':
 --
 -- +------+------+-----------------------------------------------------------+
 -- | Byte | Size | Field                                                     |
@@ -25,11 +25,8 @@
 -- +------+------+-----------------------------------------------------------+
 -- | 24   | 4    | the tx number of the transaction that spends, or all @ff@ |
 -- +------+------+-----------------------------------------------------------+
--- | 28   | 4    | its fee, as the join gives it, or all @ff@                |
--- +------+------+-----------------------------------------------------------+
 --
--- Numbers have their most significant byte first, but the fee, which is
--- copied as 'Haskoin.Store.Settled.Build.ScanFiles.shortFees' wrote it.
+-- Numbers have their most significant byte first.
 --
 -- The key of the database stands for the address from here on. So a record
 -- is small, whatever the script, and the buckets are in the order of the
@@ -52,7 +49,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff, sizeOf)
@@ -61,8 +58,7 @@ import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Settled.Build.Drive (withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekLE32, pokeBE32)
-import Haskoin.Store.Settled.Build.SpendersFiles (spenderFeeSize)
-import Haskoin.Store.Settled.Files.Spenders (noSpender)
+import Haskoin.Store.Settled.Files.Spenders (noSpender, spenderSize)
 import Haskoin.Store.Settled.Scan.BuildRecord (AddressRecord, compactAddressSize)
 
 -- | Bytes of a funding of the scan (an 'AddressRecord').
@@ -71,13 +67,13 @@ fundingSize = sizeOf (undefined :: AddressRecord)
 
 -- | Bytes of an address record: see the head of the module.
 addressRecordSize :: Int
-addressRecordSize = 32
+addressRecordSize = 28
 
 -- | Where the spread finds what it needs of the chain and of the join.
 data Spread = Spread
   { -- | the part of the join that the fundings need: its first output,
-    -- and its bytes, 8 for each output, the spender and its fee
-    -- ('Haskoin.Store.Settled.Build.SpendersFiles.spenderFeesFile')
+    -- and its bytes, 'spenderSize' for each output
+    -- ('Haskoin.Store.Settled.Build.SpendersFiles.spendersFile')
     partFirst :: !Word64,
     part :: !(Ptr Word8),
     partOutputs :: !Word64,
@@ -135,7 +131,7 @@ addressRecord sp funding to = do
   let output = VS.unsafeIndex sp.firstOutputs at + fromIntegral inBlock
   when (output < sp.partFirst || output - sp.partFirst >= sp.partOutputs) $
     refuse "a funding is outside the part of the join that was given"
-  let join = sp.part `plusPtr` (spenderFeeSize * fromIntegral (output - sp.partFirst)) :: Ptr Word8
+  let join = sp.part `plusPtr` (spenderSize * fromIntegral (output - sp.partFirst)) :: Ptr Word8
   spender <- peekLE32 join 0
   when (spender /= noSpender && fromIntegral spender >= VS.last sp.firstTxs) $
     refuse "a spender is past the transactions of the chain"
@@ -146,10 +142,9 @@ addressRecord sp funding to = do
     unless (size >= addressKeySize) $ refuse "the keyed hash of an address is too short"
     copyBytes to (castPtr key) addressKeySize
   pokeBE32 to 12 payer
-  -- the amount and the fee, as they are
+  -- the amount, as it is
   pokeByteOff to 16 =<< (peekByteOff funding (placeAt + 8) :: IO Word64)
   pokeBE32 to 24 spender
-  pokeByteOff to 28 =<< (peekByteOff join 4 :: IO Word32)
   where
     -- where a funding has the place of its transaction, then its amount
     -- and the position of the output in the block
