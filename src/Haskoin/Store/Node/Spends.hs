@@ -49,18 +49,23 @@
 --
 -- = The cost
 --
--- One lookup and one short read of a block file for each output, on all
--- cores. The import of the block looks the same outputs up again.
+-- One lookup and one short read of a block file for each transaction that
+-- the block spends from, however many of its outputs it spends, on all
+-- cores. Only those outputs are taken from its bytes, which are hashed but
+-- not decoded. The import of the block looks the same outputs up again,
+-- which costs little beside the reads.
 module Haskoin.Store.Node.Spends
   ( storeSpends,
   )
 where
 
-import Haskoin (OutPoint (..), Tx (..))
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Haskoin (OutPoint (..))
 import Haskoin.Network.Constants (KnownNetwork)
-import Haskoin.Store.Cores (onAllCores)
+import Haskoin.Store.Cores (manyReads, onAllCores)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..))
-import Haskoin.Store.Database.Bodies (chainTxHere)
+import Haskoin.Store.Database.Bodies (chainOutputsHere)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader, withFixed)
 import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
@@ -71,20 +76,25 @@ storeSpends :: (KnownNetwork n) => DatabaseReader n -> Spends
 storeSpends live parent ops = withFixed live $ \db ->
   Q.getBlock db parent >>= \case
     Just bd
-      | bd.main ->
-          Just . Spent bd.height . concat <$> onAllCores 8 64 (mapM (coinAt db bd.height)) ops
+      | bd.main -> do
+          found <- concat <$> onAllCores 4 64 (fmap concat . manyReads (coinsOf db bd.height)) wanted
+          let coins = Map.fromList found
+          pure (Just (Spent bd.height [Map.lookup op coins | op <- ops]))
     _ -> pure Nothing
   where
-    coinAt db height op =
-      Q.outputPlaces db op >>= \case
-        Just (made@BlockRef {height = h, position}, spender)
-          | h <= height,
-            maybe True (atHeight (height + 1)) spender ->
-              chainTxHere db op.hash made >>= \tx ->
-                pure $ case drop (fromIntegral op.index) . (.outputs) <$> tx of
-                  Just (output : _) -> Just Coin {output, made = Just (h, position == 0)}
-                  _ -> Nothing
-        _ -> pure Nothing
+    -- the outputs asked of each transaction, their indices ascending
+    wanted = Map.toList (Map.fromListWith Set.union [(op.hash, Set.singleton op.index) | op <- ops])
+    coinsOf db height (txid, asked) = do
+      let indices = Set.toAscList asked
+      chainOutputsHere db txid indices >>= \case
+        Just (BlockRef {height = h, position}, outputs)
+          | h <= height ->
+              pure
+                [ (OutPoint txid index, Coin {output, made = Just (h, position == 0)})
+                | (index, (output, spender)) <- zip indices outputs,
+                  maybe True (atHeight (height + 1)) spender
+                ]
+        _ -> pure []
     atHeight h = \case
       BlockRef {height} -> height == h
       _ -> False

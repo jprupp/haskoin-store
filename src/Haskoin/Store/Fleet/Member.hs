@@ -234,6 +234,7 @@ import Haskoin.Store.Database.Query.Pooled
     Posted (..),
     applySummary,
     coinPagesOf,
+    coinSource,
     coinsPast,
     groupRefs,
     joinFrom,
@@ -241,7 +242,6 @@ import Haskoin.Store.Database.Query.Pooled
     refPagesOf,
     refsPast,
     rowsInHand,
-    coinSource,
     withJoin,
   )
 import Haskoin.Store.Database.Reader

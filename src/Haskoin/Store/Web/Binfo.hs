@@ -990,7 +990,8 @@ binfoRawAddr st p r =
       let balance = Satoshi (bal.confirmed.get + bal.unconfirmed.get)
           view = rawView off [] (HashSet.singleton addr) (const True) (fromIntegral balance.get)
       (_, pages) <-
-        withResult (p.query.walletJoin [] [addr] Nothing Nothing (fromIntegral (off + n)))
+        withResult
+          (p.query.walletJoin [] [addr] Nothing Nothing (fromIntegral (off + n)))
           (binfoTxs p.query view)
       let ra =
             BinfoRawAddr

@@ -40,7 +40,7 @@ module Haskoin.Store.Database.Bodies
     chainTxData,
     chainTxsWith,
     chainTx,
-    chainTxHere,
+    chainOutputsHere,
     chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
@@ -55,7 +55,7 @@ import Data.Bytewise (encode)
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
@@ -77,7 +77,8 @@ import Haskoin.Store.Cores (Grain (..), manyReads, shared)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, noteMoved, placesOf)
 import Haskoin.Store.Database.Blocks qualified as Blocks
-import Haskoin.Store.Database.Chain (Chain (..), Placed (..), findTxs, placedAt, spendersAt)
+import Haskoin.Store.Database.Chain (Chain (..), Placed (..), findTxs, outputPlaces, placedAt, spendersAt)
+import Haskoin.Store.Database.Outputs (outputsAt)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withChain)
 import Haskoin.Store.Database.Records (TxRecord (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
@@ -140,13 +141,25 @@ chainTx :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Tx 
 chainTx r h ref = withChain r $ \c ->
   readTx r c True h ref (placedAt c ref) (return . txOf) >>= either (throwIO . BodyMissing h ref) return
 
--- | A confirmed transaction, given with its id and where it is in the
--- chain, if the recorded place of its block holds it, without asking where
--- the block is now: for the watch of the node's files
--- ("Haskoin.Store.Node.Spends"), which is what finds that out.
-chainTxHere :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Maybe (Tx n))
-chainTxHere r h ref = withChain r $ \c ->
-  eitherToMaybe <$> readTx r c False h ref (placedAt c ref) (return . txOf)
+-- | Some outputs of a transaction of the main chain, by their indices,
+-- which ascend: where it is, and each output with the place of the
+-- transaction that spends it, if a block does. 'Nothing' if the chain does
+-- not have them all, or if the recorded place of the block does not hold
+-- the transaction: where the block is now is not asked, for this is for
+-- the watch of the node's files ("Haskoin.Store.Node.Spends"), which is
+-- what finds that out.
+chainOutputsHere ::
+  (KnownNetwork n) => DatabaseReader n -> TxHash -> [Word32] -> IO (Maybe (BlockRef, [(TxOut, Maybe BlockRef)]))
+chainOutputsHere r h indices = withChain r $ \c ->
+  outputPlaces c h indices >>= \case
+    Nothing -> return Nothing
+    Just (t, spenders) ->
+      either (const Nothing) (\outputs -> Just (t.ref, zip outputs spenders))
+        <$> readTx r c False h t.ref (return t) (return . taken)
+  where
+    taken body =
+      maybe (Left "it has not all of these outputs") Right $
+        outputsAt (chainSegWit r.net) body.bytes indices
 
 -- | The bytes of each of some transactions, in the format of the network
 -- and without their coins, for those that the chain has, by their ids and
