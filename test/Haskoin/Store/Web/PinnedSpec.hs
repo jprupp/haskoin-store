@@ -18,6 +18,7 @@ handlers :: [String]
 handlers =
   [ "Addresses",
     "Binfo",
+    "BinfoParts",
     "Blocks",
     "Events",
     "Exposure",
