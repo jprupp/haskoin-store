@@ -1044,8 +1044,7 @@ walking self since =
                 }
         importNotify self.importer blk node places >>= \case
           Left e -> throwIO (ImportFailed e)
-          Right _ -> do
-            say self LevelInfo ("Best block: " <> blockText node (Just blk))
+          Right imported -> say self LevelInfo ("Best block: " <> blockText imported)
     }
   where
     lk = self.config.link

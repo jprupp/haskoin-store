@@ -204,7 +204,7 @@ sameFolder net txss end =
                 source = locate m
               }
       s <-
-        either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
+        either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure =<< blockStep input pb node
       pure (apply schema m s)
 
 -- | The amounts of the coins that a node has after some blocks, all of the

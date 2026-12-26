@@ -64,9 +64,7 @@ The number of the first transaction of the block is the `first` of its parent pl
 (0 for the genesis block), and the number of its first output follows in the same way. The import gives each
 transaction its number from `first`, in the order of the block.
 
-The size and weight of the block are sums of those lengths. This stage also works out the order of the
-transactions from the hashes: each is applied after those it spends. Bitcoin blocks already come in such an
-order. Bitcoin Cash orders them by hash, so they must be sorted.
+The size and weight of the block are sums of those lengths.
 
 The store then reads the block's undo record in the node's files. It holds the amount, script and address of
 every output that the block spends, so no unspent output is read from the database.
@@ -80,9 +78,14 @@ transaction of the block makes and another spends is not looked for: the rules f
 
 ### 3. Apply
 
-The rules run in memory, as a pure function (`blockStep`). It is given the block, the undo record and the places
-found, and returns the step. It reads nothing. Each key comes once in a step: what the block does to it is worked
+The rules run in memory (`blockStep`). They are given the block, the undo record and the places found, and return
+the step. They read nothing and write nothing. Each key comes once in a step: what the block does to it is worked
 out first, with the same sums as the combines of the files.
+
+One thread puts each spent output in its place, which is short. The records are most of the work, and all cores
+make them. Each core takes some of the transactions and deals what they do to addresses into 64 shards, by the
+hash of the address. Then each core takes some of the shards: all that the block does to one address is in one
+shard, so no shard needs another.
 
 An input whose output was not found, or whose slot in `spenders` names a spender already, is an orphan.
 
@@ -159,7 +162,6 @@ Everything that keeps the store's own data right:
 
 - **The coins that the block spends** are read, in the undo record. Their values, scripts and positions make the
   balances and the address indexes.
-- **The order of the transactions**, as in stage 1.
 - **Taking back** drops a block's step whole. The block's transactions leave the database, and so do the changes
   to balances and histories. It reads no file, not the node's, so it works also when the node has forgotten the
   block. The block is kept in memory, with the ids of its transactions, for the views of the fleet until the
