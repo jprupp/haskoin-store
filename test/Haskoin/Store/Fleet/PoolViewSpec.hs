@@ -68,7 +68,7 @@ spec = do
           h = nullOutPoint.hash
           address = PubKeyAddress (ripemd160 ("" :: ByteString)) :: Address 'BtcRegTest
       pool.summaries [address, address] `shouldReturn` [Nothing, Nothing]
-      (map (fmap length) <$> pool.postings [address]) `shouldReturn` [(Nothing, 0)]
+      (map (fmap length) <$> pool.postings Nothing [address]) `shouldReturn` [(Nothing, 0)]
       pool.addressTxs address Nothing 10 `shouldReturn` []
       pool.addressOuts address Nothing 10 `shouldReturn` []
       pool.spentOutputs address [nullOutPoint] `shouldReturn` [False]

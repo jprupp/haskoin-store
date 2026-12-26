@@ -1616,7 +1616,7 @@ fleetQuery member pin reader pool = do
         xPubUnspents = \x _ -> coinPagesFrom q (curry keyedCoin) [x] [],
         walletJoin = joinOf q,
         walletCoins = \xs as -> do
-          w <- walletOf q T.Funded xs as
+          w <- walletOf q T.Funded Nothing xs as
           coinSource reader Top 0 w.coinParts
       }
 
@@ -1633,23 +1633,50 @@ data Asked (n :: Net) = Asked
   }
 
 -- | A read of a wallet, which keeps the totals of a key read alone.
-walletOf :: (KnownNetwork n) => Asked n -> T.Want -> [XPubSpec] -> [Address n] -> IO (Wallet n)
-walletOf q want xs as = do
-  w <- walletRead q.member q.pin q.reader q.pool want xs as
+walletOf :: (KnownNetwork n) => Asked n -> T.Want -> Maybe Int -> [XPubSpec] -> [Address n] -> IO (Wallet n)
+walletOf q want most xs as = do
+  w <- walletRead q.member q.pin q.reader q.pool want most xs as
   case (xs, w.totals) of
     ([x], [t]) -> modifyIORef' q.kept (HashMap.insert x t)
     _ -> return ()
   return w
 
 -- | The members of the join of transactions and what the pages of the keys
--- leave out: one address alone has no tree to read and no total.
-joinMembers :: (KnownNetwork n) => Asked n -> T.Want -> [XPubSpec] -> [Address n] -> IO ([Part n], [More n])
-joinMembers q want xs as = case (xs, as) of
+-- leave out, for a page from a start: one address alone has no tree to read
+-- and no total.
+joinMembers ::
+  (KnownNetwork n) =>
+  Asked n ->
+  JoinStart ->
+  Limits ->
+  [XPubSpec] ->
+  [Address n] ->
+  IO ([Part n], [More n])
+joinMembers q start limits xs as = case (xs, as) of
   ([], [a]) ->
-    q.pool.postings [a] >>= \case
-      [(_, ps)] -> return ([poolPart (a, Loose) ps | not (null ps)] <> [loosePart a], [])
+    q.pool.postings most [a] >>= \case
+      [found] -> return ([poolPart q.pool (a, Loose) found | inPool && not (null (snd found))] <> [loosePart a], [])
       _ -> throwIO (userError "Not one answer of the pool for one address")
-  _ -> (\w -> (w.parts, w.more)) <$> walletOf q want xs as
+  _ -> (\w -> (w.parts, w.more)) <$> walletOf q (T.Newest groups (numberAbove start)) most xs as
+  where
+    groups = pagesFor limits
+    most = postingsFor start groups
+    inPool = case start of
+      FromNumber _ -> False
+      _ -> True
+
+-- | How many of the newest postings of the pool at each address a join reads
+-- at first, given its start and the groups that it is read for and one more
+-- ('andOneMore'). The groups from the newest are among as many of the newest
+-- postings of each address. The merge has the posting after the one that it
+-- gives in hand, so one more again keeps it from a second read. From a place
+-- in the pool the postings above it are not known, so it reads them all; from
+-- a number in the chain it shows none.
+postingsFor :: JoinStart -> Int -> Maybe Int
+postingsFor start n = case start of
+  FromTop | n < maxBound -> Just (n + 1)
+  FromNumber _ -> Just 1
+  _ -> Nothing
 
 -- | The transactions of keys and addresses.
 txsOf :: (KnownNetwork n) => Asked n -> [XPubSpec] -> [Address n] -> Limits -> IO [TxRef]
@@ -1668,12 +1695,14 @@ keyTxPages q size x limits =
 keyPast :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> IO (Maybe [TxRef])
 keyPast q x limits
   | isNothing limits.start && limits.offset > 0 && q.member.config.xpubCache =
-      walletOf q (T.Newest 0 Nothing) [x] [] >>= keyPastPool q x limits
+      walletOf q (T.Newest 0 Nothing) (Just (fromIntegral limits.offset + 1)) [x] [] >>= keyPastPool q x limits
   | otherwise = return Nothing
 
 -- | The transactions of a key after an offset that passes its pool and
 -- goes into the chain, by its ranges: 'Nothing' if the key has members past
--- its cuts, whose entries the ranges do not count.
+-- its cuts, whose entries the ranges do not count. The wallet has at least
+-- one posting more than the offset of each address with so many, and so one
+-- with postings left out is not past its pool.
 keyPastPool :: (KnownNetwork n) => Asked n -> XPubSpec -> Limits -> Wallet n -> IO (Maybe [TxRef])
 keyPastPool q x limits w = case w.trees of
   [k] | all (\p -> isHead p.history) w.parts -> do
@@ -1691,7 +1720,7 @@ joinedTxs q xs as limits
       joinFrom q.reader q.pool limits.start >>= \case
         Nothing -> return []
         Just (_, start) -> do
-          (parts, more) <- joinMembers q (T.Newest (pagesFor limits) (numberAbove start)) xs as
+          (parts, more) <- joinMembers q start limits xs as
           refsPast q.reader rowsInHand start (fromIntegral limits.offset) (fromIntegral limits.limit) parts more
 
 -- | 'joinedTxs' in pages of so many: the join is read as the pages are asked
@@ -1704,11 +1733,11 @@ txPagesOf q size xs as limits
       joinFrom q.reader q.pool limits.start >>= \case
         Nothing -> return (RefLists (onePage []))
         Just (_, start) -> do
-          (parts, more) <- joinMembers q (T.Newest (pagesFor limits) (numberAbove start)) xs as
+          (parts, more) <- joinMembers q start limits xs as
           case (parts, more) of
             -- one address in the chain alone: its history read page
             -- by page in strict loops, with no join
-            ([p], []) | null p.posted -> do
+            ([p], []) | null p.posted && isNothing p.older -> do
               let from = case start of
                     FromNumber n -> Just n
                     _ -> Nothing
@@ -1741,7 +1770,7 @@ coinsOf q xs as limits
       joinFrom q.reader q.pool limits.start >>= \case
         Nothing -> return []
         Just (from, _) -> do
-          w <- walletOf q T.Funded xs as
+          w <- walletOf q T.Funded Nothing xs as
           coinsPast q.reader rowsInHand from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
 
 -- | 'coinsOf' in pages, as 'txPagesOf', each made something of.
@@ -1753,7 +1782,7 @@ coinPagesFrom q make xs as limits
       joinFrom q.reader q.pool limits.start >>= \case
         Nothing -> return (onePage [])
         Just (from, _) -> do
-          w <- walletOf q T.Funded xs as
+          w <- walletOf q T.Funded Nothing xs as
           coinPagesOf
             q.reader
             rowsInHand
@@ -1767,7 +1796,7 @@ coinPagesFrom q make xs as limits
 -- | The balances of a key, from every page of its tree.
 balancesOfKey :: (KnownNetwork n) => Asked n -> XPubSpec -> IO [XPubBal n]
 balancesOfKey q x =
-  walletOf q T.EveryPage [x] [] >>= \w -> case w.balances of
+  walletOf q T.EveryPage (Just 1) [x] [] >>= \w -> case w.balances of
     [bs] -> return bs
     _ -> throwIO (userError "Not one list of balances of a key")
 
@@ -1777,7 +1806,7 @@ totalsOfKey q x =
   HashMap.lookup x <$> readIORef q.kept >>= \case
     Just t -> return t
     Nothing ->
-      walletOf q (T.Newest 0 Nothing) [x] [] >>= \w -> case w.totals of
+      walletOf q (T.Newest 0 Nothing) (Just 1) [x] [] >>= \w -> case w.totals of
         [t] -> return t
         _ -> throwIO (userError "Not one total of a key")
 
@@ -1801,16 +1830,17 @@ joinOf ::
 joinOf q xs as start stop hint action =
   joinFrom q.reader q.pool start >>= \case
     Nothing -> do
-      w <- walletOf q (T.Newest 0 Nothing) xs as
+      w <- walletOf q (T.Newest 0 Nothing) (Just 1) xs as
       action (joined w (return ()))
     Just (_, js) -> do
-      w <- walletOf q (T.Newest (andOneMore (fromIntegral hint)) (numberAbove js)) xs as
+      let wanted = andOneMore (fromIntegral hint)
+      w <- walletOf q (T.Newest wanted (numberAbove js)) (postingsFor js wanted) xs as
       low <- mapM (\h -> fromMaybe maxBound <$> Q.startNumber q.reader (BlockRef h 0)) stop
       let down = maybe (awaitForever yield) (\n -> takeWhileC (atOrAbove n)) low
       let past = case (xs, as, js, stop) of
             ([x], [], FromTop, Nothing)
               | q.member.config.xpubCache ->
-                  Just (rangesSkip q.member q.pin q.reader (\want -> walletOf q want [x] []) x hint)
+                  Just (rangesSkip q.member q.pin q.reader (\want -> walletOf q want (Just 1) [x] []) x hint)
             _ -> Nothing
       withJoin q.reader js 0 w.parts w.more (\c -> action (joined w (c .| down)) {past})
   where
@@ -1930,8 +1960,9 @@ data Wallet (n :: Net) = Wallet
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
     -- ('Haskoin.Store.Database.Query.Pooled.coinSource'); all of a key's are there only if read one was asked
-    -- for all its pages, and the loose addresses only with 'Haskoin.Store.XPub.Tree.Funded'
-    coinParts :: ![CoinPart n],
+    -- for all its pages, and the loose addresses only with 'Haskoin.Store.XPub.Tree.Funded';
+    -- lazy, and an error in a wallet read with a limit of postings
+    coinParts :: [CoinPart n],
     -- | the loose addresses that a key has, with their place: those below
     -- a cut, members of their key, not loose; and those past a cut that
     -- the scan reaches and that are used
@@ -2175,6 +2206,10 @@ keyAddressBytes m r x i root = do
 -- addresses that the view may hold ('answeringFrom'). A loose address that
 -- a key has below a cut is that key's member.
 --
+-- Of each address it reads the newest postings of the pool, at most so many;
+-- the join reads the others if it comes to them. The unspent outputs need
+-- every posting, so a read with a limit has none ('coinParts').
+--
 -- The totals of a key are its root sums with what the pool does at its
 -- addresses below a cut. A posting of the pool at an address of the last
 -- gap of a chain makes the scan go on past the cut, for this request only
@@ -2187,10 +2222,11 @@ walletRead ::
   DatabaseReader n ->
   PoolReads n ->
   T.Want ->
+  Maybe Int ->
   [XPubSpec] ->
   [Address n] ->
   IO (Wallet n)
-walletRead m pin r pool p xs loose0 = do
+walletRead m pin r pool p most xs loose0 = do
   let loose1 = nubOrd loose0
   keyReads <- xpubTrees m pin r p True loose1 xs
   let owned = HashMap.fromList [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (a, c, i) <- k.loose]
@@ -2201,13 +2237,13 @@ walletRead m pin r pool p xs loose0 = do
   -- as well: the scan goes on past them only in a rare case
   reached <- concat <$> mapM (uncurry reach) (zip xs keyReads)
   let two = nubOrd ([a | (a, _) <- asked] <> reached)
-  sums <- pool.postings two
+  sums <- pool.postings most two
   let found = HashMap.fromList (zip two sums)
   scanned <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
   let extended = map (filter (\(_, _, b) -> not (nullBalance b))) scanned
       extAddrs = [a | (a, _, _) <- concat extended]
       missing = nubOrd [a | a <- extAddrs, not (HashMap.member a found)]
-  further <- if null missing then return [] else pool.postings missing
+  further <- if null missing then return [] else pool.postings most missing
   let found' = HashMap.union found (HashMap.fromList (zip missing further))
       later = [fromMaybe (Nothing, []) (HashMap.lookup a found') | a <- extAddrs]
   let byKey =
@@ -2230,12 +2266,12 @@ walletRead m pin r pool p xs loose0 = do
       -- the addresses that read two asked for, with their postings; and
       -- those past the cuts, with their history in the chain too
       poolParts =
-        [ poolPart member ps
-        | (member, (_, ps)) <- zip asked sums,
-          not (null ps)
+        [ poolPart pool member s
+        | (member, s) <- zip asked sums,
+          not (null (snd s))
         ]
-          <> [ Part {address = a, origin = o, posted = map posted ps, history = NoHead}
-             | (a, o, _, (_, ps)) <- concat byKey
+          <> [ (poolPart pool (a, o) s) {history = NoHead}
+             | (a, o, _, s) <- concat byKey
              ]
       chainParts = concat [concatMap (pageParts ki) k.pages | (ki, k) <- zip [0 ..] keyReads]
       more =
@@ -2289,7 +2325,7 @@ walletRead m pin r pool p xs loose0 = do
         balances,
         parts = poolParts <> chainParts <> map loosePart loose,
         more,
-        coinParts = coins,
+        coinParts = if isJust most then error "The coins of a wallet read with a limit of postings" else coins,
         owned =
           HashMap.union
             owned
@@ -2304,6 +2340,7 @@ walletRead m pin r pool p xs loose0 = do
           { address = s.balance.address,
             origin = OfKey ki pg.chain i,
             posted = [],
+            older = Nothing,
             history = Head s.balance.txs s.entries
           }
       | (i, s) <- zip [pg.first ..] pg.slots,
@@ -2440,12 +2477,24 @@ walletRead m pin r pool p xs loose0 = do
             }
 
 -- | The member of a join for what the pool does at an address.
-poolPart :: (Address n, Origin) -> [L.Posting] -> Part n
-poolPart (a, o) ps = Part {address = a, origin = o, posted = map posted ps, history = Head 0 []}
+-- The summary of the address counts its transactions, one for each posting:
+-- if there are more than were read, the join reads them all when it comes to
+-- them, at the same version of the pool.
+poolPart :: PoolReads n -> (Address n, Origin) -> (Maybe MemSummary, [L.Posting]) -> Part n
+poolPart pool (a, o) (s, ps) =
+  Part {address = a, origin = o, posted = map posted ps, older, history = Head 0 []}
+  where
+    given = length ps
+    older
+      | maybe 0 (.txs) s > fromIntegral given = Just (pool.postings Nothing [a] >>= rest)
+      | otherwise = Nothing
+    rest = \case
+      [(_, qs)] -> return (map posted (drop given qs))
+      _ -> throwIO (userError "Not one answer of the pool for one address")
 
 -- | The member of a join for the history of a loose address in the chain.
 loosePart :: Address n -> Part n
-loosePart a = Part {address = a, origin = Loose, posted = [], history = NoHead}
+loosePart a = Part {address = a, origin = Loose, posted = [], older = Nothing, history = NoHead}
 
 -- | What a transaction of the pool does at an address, from its posting.
 posted :: L.Posting -> Posted
@@ -2659,7 +2708,7 @@ redisPool :: forall n. (KnownNetwork n) => Network n -> R.Connection -> FleetKey
 redisPool net conn keys pin checked =
   PoolReads
     { summaries = \as -> folds "a" "s" L.summarise (map encodeSmall as),
-      postings = \as -> poolWallet conn keys 32 pin 0 (map encodeSmall as) <* checked,
+      postings = \most as -> poolWallet conn keys 32 pin (maybe 0 (max 1) most) (map encodeSmall as) <* checked,
       addressTxs = \a start n -> map listed <$> range "a" (encodeSmall a) (stamped start) n,
       addressOuts = \a start n ->
         outs "a" (encodeSmall a) start n L.paidOutputs (\_ -> Just a),
@@ -2777,7 +2826,7 @@ viewedPool :: forall n. (KnownNetwork n) => PoolView -> PoolReads n -> PoolReads
 viewedPool v pool =
   PoolReads
     { summaries = \as -> some address pool.summaries Nothing as,
-      postings = \as -> some address pool.postings (Nothing, []) as,
+      postings = \most as -> some address (pool.postings most) (Nothing, []) as,
       addressTxs = \a start n -> if address a then pool.addressTxs a start n else return [],
       addressOuts = \a start n -> if address a then pool.addressOuts a start n else return [],
       spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),

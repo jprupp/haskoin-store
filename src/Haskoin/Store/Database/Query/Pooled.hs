@@ -88,7 +88,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (throwIO)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -99,7 +99,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, sortOn, zip4)
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
@@ -199,8 +199,9 @@ data PoolReads (n :: Net) = PoolReads
     -- address that the pool does not touch
     summaries :: [Address n] -> IO [Maybe MemSummary],
     -- | what the pool does at each address, in their order: the summary,
-    -- as 'summaries' gives it, and its postings, newest first, in one read
-    postings :: [Address n] -> IO [(Maybe MemSummary, [Posting])],
+    -- as 'summaries' gives it, and its newest postings, newest first, at
+    -- most so many of each address or all of them, in one read
+    postings :: Maybe Int -> [Address n] -> IO [(Maybe MemSummary, [Posting])],
     -- | transactions of an address, newest first and in the order of their
     -- hashes within a second, from the one that entered at a time with a
     -- hash, or where it would be, or from the newest; at most so many
@@ -350,7 +351,7 @@ emptyPool :: PoolReads n
 emptyPool =
   PoolReads
     { summaries = return . map (const Nothing),
-      postings = return . map (const (Nothing, [])),
+      postings = \_ -> return . map (const (Nothing, [])),
       addressTxs = \_ _ _ -> return [],
       addressOuts = \_ _ _ -> return [],
       spentOutputs = \_ ps -> return (map (const False) ps),
@@ -995,16 +996,18 @@ data History
   deriving (Eq, Show)
 
 -- | A member of a join: an address, where it comes from, what the pool
--- does at it, newest first, and its history in the chain. One address can
+-- does at it, newest first (the first of it in hand), and its history in the chain. One address can
 -- be two members, one for the pool and one for the chain, so long as each
 -- transaction comes from one of them.
 data Part (n :: Net) = Part
   { address :: !(Address n),
     origin :: !Origin,
     posted :: ![Posted],
+    -- | the postings after those of @posted@, if there are any: read only if
+    -- the join comes to them
+    older :: !(Maybe (IO [Posted])),
     history :: !History
   }
-  deriving (Eq, Show)
 
 -- | The members of a key that its pages left out: nothing of them is above
 -- the bound, the newest number that the pages leave out. When the join
@@ -1037,7 +1040,8 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- ('mergeDescBounded'). A member of a page is bounded by its newest entry,
 -- so its history is read only if the merge comes below its head; a loose
 -- member is read at once, from its newest row, if its balance has a
--- transaction; a member's postings in the pool are in memory. The members
+-- transaction; the newest postings of a member in the pool are in memory, and
+-- the others are read if the merge comes below them. The members
 -- of a key past its pages come when the merge reaches the bound of the
 -- key; those of them with no head have their balances read then. Nothing
 -- reads a body, nor turns a number into a place: an offset passes over
@@ -1069,10 +1073,13 @@ joinSource r start skip parts mores = do
   counts <- if ofOneAddress parts mores then return HashMap.empty else chainCounts r parts
   return (joinedWith r counts start skip parts mores)
 
--- | Whether every member of a join is of one address and nothing is left
--- out.
+-- | Whether every member of a join is of one address, at most one of them
+-- has postings of the pool, and nothing is left out.
 ofOneAddress :: [Part n] -> [More n] -> Bool
-ofOneAddress parts mores = null mores && length (take 2 (nub (map (.address) parts))) == 1
+ofOneAddress parts mores =
+  null mores
+    && length (take 2 (nub (map (.address) parts))) == 1
+    && length (take 2 [() | p <- parts, not (null p.posted) || isJust p.older]) < 2
 
 -- | How many transactions the chain has of each member with no head, read
 -- together.
@@ -1102,12 +1109,22 @@ joinedWith r chained start skip parts mores
         (\(_, t) -> Down (t.origin, t.address))
         Nothing
         (concatMap (partStreams counts) ps <> map (moreStream counts) ms)
-    -- one address: its postings in memory, then its history, each a group
+    -- one address: its postings, then its history, each a group
     alone = do
-      let ps = sortOn (Down . fst) (concatMap postings parts)
-      yieldMany (drop skip ps)
-      let left = skip - min skip (length ps)
+      left <- foldM passing skip parts
       sequence_ [s | p <- parts, (_, s) <- chainStream (const True) left p]
+    -- the postings of a member after so many, and how many of those to pass
+    -- over are left
+    passing left p = do
+      let shown = touches p p.posted
+          left' = left - min left (length shown)
+      yieldMany (drop left shown)
+      case olderFrom start p of
+        Nothing -> return left'
+        Just rest -> do
+          others <- touches p <$> liftIO rest
+          yieldMany (drop left' others)
+          return (left' - min left' (length others))
     cap = maybe id min (numberFrom start)
     moreStream counts m =
       ( Just (Left (cap m.bound)),
@@ -1118,10 +1135,10 @@ joinedWith r chained start skip parts mores
       )
     partStreams counts p = poolStream p <> chainStream (used counts) 0 p
     used counts p = maybe False (> 0) (HashMap.lookup p.address counts)
-    postings p = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- p.posted, postedFrom start q]
-    poolStream p = case postings p of
-      [] -> []
-      ps -> [(Nothing, yieldMany ps)]
+    touches p qs = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- qs, postedFrom start q]
+    poolStream p = case (touches p p.posted, olderFrom start p) of
+      ([], Nothing) -> []
+      (ps, rest) -> [(Nothing, yieldMany ps >> forM_ rest (\others -> liftIO others >>= yieldMany . touches p))]
     touch p paid spent = Touch {address = p.address, origin = p.origin, paid, spent}
     entries p = mapC (\e -> (Left e.number, touch p e.paid e.spent))
     -- the history of a member in the chain, after so many entries, given
@@ -1154,6 +1171,13 @@ postedFrom start q = case start of
   FromTop -> True
   FromPool t h -> (q.time, Down q.txid) <= (t, Down h)
   FromNumber _ -> False
+
+-- | The postings of a member that are not in hand, if it has any and the
+-- join shows the pool.
+olderFrom :: JoinStart -> Part n -> Maybe (IO [Posted])
+olderFrom start p = case start of
+  FromNumber _ -> Nothing
+  _ -> p.older
 
 -- | The entries of the head of a member from the start of a join, and the
 -- number that its history is read from for those after them ('Nothing' for
@@ -1253,7 +1277,8 @@ refPagesOf r bound start skip most size parts mores =
 
 -- | The transactions of a join as 'refsPast': those of the pool and the
 -- numbers of those of the chain, all in hand, or else the stream of the
--- join. They are in hand if nothing is left out of the pages of the keys
+-- join. They are in hand if nothing is left out of the pages of the keys,
+-- all the postings of the pool are in hand
 -- and the histories have few enough entries ('fewRows'): each is read at
 -- once, and their numbers are put in order once
 -- ('Haskoin.Store.Database.Query.numbersTogether').
@@ -1271,7 +1296,7 @@ refsInHand r bound start skip most parts mores
   | ofOneAddress parts mores = return (Left (streamed HashMap.empty))
   | otherwise = do
       counts <- chainCounts r parts
-      if null mores && fewRows bound joined want (map (rowsOf counts) parts)
+      if null mores && all (isNothing . olderFrom start) parts && fewRows bound joined want (map (rowsOf counts) parts)
         then Right . shown <$> Q.numbersTogether r (map atHand parts) (mapMaybe (unread counts) parts)
         else return (Left (streamed counts))
   where
