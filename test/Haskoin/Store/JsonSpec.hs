@@ -357,7 +357,7 @@ documentation path bed = withBedWeb bed $ \server _ -> do
   -- the page that shows it has the look of the store
   page <- asked server "/" "" []
   (page.status, page.kind) `shouldBe` (200, Just "text/html; charset=utf-8")
-  look <- B.readFile "src/Haskoin/Store/Web/docs-head.html"
+  look <- foldMap (B.readFile . ("src/Haskoin/Store/Web/" <>)) ["docs-head.html", "docs-font.html"]
   page.body `shouldSatisfy` B.isInfixOf look
   where
     lined b = case B.breakSubstring "}," b of
