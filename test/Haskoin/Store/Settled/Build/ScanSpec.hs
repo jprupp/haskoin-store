@@ -221,11 +221,13 @@ failureSpec = describe "a failed block" $ do
     withFolderOf regtestFiles $ \copy -> do
       -- Block 121 is at 33,035, and the count of the inputs of its tx 1
       -- at byte 172 of the block. The count becomes 0, the marker of a
-      -- witness, and the byte after it is then read as the flags.
+      -- witness, the next byte is read as the flags, and the one after
+      -- it as a count of 29: the undo record of the block, whose entry
+      -- at byte 1 has one output, does not fit.
       changeByte (copy </> "blk00000.dat") 33207
       withFolderOf [] $ \out -> do
         result <- scanInto out plain copy
-        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UnknownFlags 173)))
+        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UndoInputCount 1)))
   it "stops the build with block 121, whose undo record has a byte changed since the map was made" $
     withFolderOf regtestFiles $ \copy -> do
       (_, survey) <- surveyed copy
