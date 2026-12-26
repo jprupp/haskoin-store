@@ -20,6 +20,7 @@ import Haskoin.Store.Api.Binfo qualified as Api (getBinfoBalance)
 import Haskoin.Store.Api.Health qualified as Api (getHealth)
 import Haskoin.Store.Data (ServiceHealth (..), healthOf, serviceCheck)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Samples (withSamples)
 import Haskoin.Store.Web.Finish
 import Network.HTTP.Types
 import Network.Wai
@@ -219,7 +220,7 @@ spec = do
       shares "Blockchain.info" balances.headers
     -- the lists that the answers of a second share are a shorter way to the
     -- same headers, and nothing else may differ either
-    prop "is what a chain of middleware makes of it, one for each header" . withMaxSuccess 500 $
+    prop "is what a chain of middleware makes of it, one for each header" . withSamples 500 $
       forAll someRequest $ \req ->
         forAllBlind someAnswer $ \answer -> ioProperty $ do
           finished <- layer (return 0) quiet False

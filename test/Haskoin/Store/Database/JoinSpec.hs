@@ -46,13 +46,14 @@ import Haskoin.Store.Database.Query.Pooled
 import Haskoin.Store.Database.Reader (DatabaseReader, withFixed)
 import Haskoin.Store.Database.RefPage (refPageList)
 import Haskoin.Store.Database.Types (Entry (..))
+import Haskoin.Store.Samples (withSamples)
 import Test.Hspec
 import Test.QuickCheck
 
 spec :: Spec
 spec = describe "The outputs and the transactions of several addresses" $ do
   it "are the same in hand and through the join, as the blocks and the pool say" $
-    property . withMaxSuccess 10 . forAll paying $ \blocks -> forAll question $ \q ->
+    property . withSamples 10 . forAll paying $ \blocks -> forAll question $ \q ->
       ioProperty (sameJoins blocks q)
   it "are the same past output 255 of a transaction, with a page that ends at its last output" $ do
     let pages =

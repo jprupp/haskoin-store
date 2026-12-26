@@ -112,6 +112,7 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
+import Haskoin.Store.Samples (withSamples)
 import Sediment (StepId (..))
 import Sediment qualified as S
 import System.FilePath ((</>))
@@ -121,39 +122,39 @@ import Test.QuickCheck
 spec :: Spec
 spec = describe "The reads of a view of the sediment folder" $ do
   it "give what the chain says, on chains of Bitcoin" $
-    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+    property . withSamples 10 . forAll (chainOf btcRegTest) $ \blocks ->
       ioProperty (sameReads btcRegTest blocks)
   it "give what the chain says, on chains of Bitcoin Cash" $
-    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+    property . withSamples 10 . forAll (chainOf bchRegTest) $ \blocks ->
       ioProperty (sameReads bchRegTest blocks)
   it "give the tokens of a category" $
     sameReads bchRegTest ceilingChain >>= quickCheck'
   it
     "give what the chain says after the import into a folder, with a block taken back and imported \
     \again, on chains of Bitcoin"
-    $ property . withMaxSuccess 10 . forAll (chainOf btcRegTest)
+    $ property . withSamples 10 . forAll (chainOf btcRegTest)
     $ \blocks ->
       ioProperty (folderReads storeOptions btcRegTest blocks)
   it
     "give what the chain says after the import into a folder, with a block taken back and imported \
     \again, on chains of Bitcoin Cash"
-    $ property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    $ property . withSamples 10 . forAll (chainOf bchRegTest)
     $ \blocks ->
       ioProperty (folderReads storeOptions bchRegTest blocks)
   it
     "give what the chain says with the older blocks in the files and the newest in the recent layer, on \
     \chains of Bitcoin"
-    $ property . withMaxSuccess 10 . forAll (chainOf btcRegTest)
+    $ property . withSamples 10 . forAll (chainOf btcRegTest)
     $ \blocks ->
       ioProperty (folderReads folding btcRegTest blocks)
   it
     "give what the chain says with the older blocks in the files and the newest in the recent layer, on \
     \chains of Bitcoin Cash"
-    $ property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    $ property . withSamples 10 . forAll (chainOf bchRegTest)
     $ \blocks ->
       ioProperty (folderReads folding bchRegTest blocks)
   it "give a block taken back with its transactions, beside the main chain" $
-    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+    property . withSamples 10 . forAll (chainOf btcRegTest) $ \blocks ->
       ioProperty (leftReads btcRegTest blocks)
   it "give the holders of a category of every address type in the order of their bytes" $
     sameReads bchRegTest holdersChain >>= quickCheck'
@@ -164,13 +165,13 @@ spec = describe "The reads of a view of the sediment folder" $ do
     \blocks, and where a branch passes it earlier"
     $
     -- the switch at the median time past of any block of the chain, or after it
-    property . withMaxSuccess 10 . forAll (chainOf bchRegTest)
+    property . withSamples 10 . forAll (chainOf bchRegTest)
     $ \blocks ->
       forAll (choose (0, length blocks + 2)) $ \k -> forAll (choose (0, length blocks)) $ \back ->
         let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
          in ioProperty (subsidyReads (setFasterBlocksTime time bchRegTest) blocks back)
   it "give the times of the main chain, which say where it switched to one-minute blocks, and read nothing for them"
-    $ property . withMaxSuccess 10
+    $ property . withSamples 10
     $ forAll
       ((,,) <$> listOf1 (choose (1, 3000)) <*> choose (0, 40) <*> choose (0, 600))
     $ \(steps, k, extra) -> ioProperty $ do

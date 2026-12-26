@@ -497,6 +497,7 @@ test-suite spec
       Haskoin.Store.Records
       Haskoin.Store.RedisChoiceSpec
       Haskoin.Store.ResolveSpec
+      Haskoin.Store.Samples
       Haskoin.Store.Services
       Haskoin.Store.ServicesSpec
       Haskoin.Store.Settled.Build.CountedChainSpec

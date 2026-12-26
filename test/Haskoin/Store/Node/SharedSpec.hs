@@ -91,6 +91,7 @@ import Haskoin.Store.Node.Watch
   )
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Prepared (ImportException (..))
+import Haskoin.Store.Samples (withSamples)
 import Haskoin.Store.Settled.RegtestData
 import Sediment qualified as S
 import System.Directory
@@ -103,7 +104,7 @@ import System.Directory
   )
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.QuickCheck (forAll, ioProperty, sublistOf, withMaxSuccess, (===))
+import Test.QuickCheck (forAll, ioProperty, sublistOf, (===))
 import Text.Printf (printf)
 
 spec :: Spec
@@ -183,7 +184,7 @@ spec = describe "The node's files shared by a store" $ do
           held <- heldBy shared
           sort held `shouldBe` sort others
     it "is then the watch that found them itself: the same blocks, places and files left for good" $
-      withMaxSuccess 15 . forAll (sublistOf (drop 1 chain)) $ \some ->
+      withSamples 15 . forAll (sublistOf (drop 1 chain)) $ \some ->
         ioProperty . withChecked (take 1 chain <> some) $ \dir known -> do
           let rest = filter (`notElem` map fst (snd known)) chain
               ends shared = do
