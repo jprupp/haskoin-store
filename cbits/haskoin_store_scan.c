@@ -724,14 +724,12 @@ static void emit_output(struct cursor *c, struct emitter *e, uint32_t index,
     size_t address_size = size;
     /* Moves both past a token prefix, also when there is no address */
     int pays = address_script(&script, &address_size, e->kinds);
-    if (!pays) {
-        if (address_size <= MAX_SCRIPT &&
-            (address_size == 0 || script[0] != OP_RETURN))
-            keep_output(c, e, index, amount, 0, 0);
-        return;
-    }
     if (address_size != size)
         keep_output(c, e, index, amount, distance(c->start, field), size);
+    else if (!pays && size <= MAX_SCRIPT && (size == 0 || script[0] != OP_RETURN))
+        keep_output(c, e, index, amount, 0, 0);
+    if (!pays)
+        return;
     uint8_t address[MAX_ADDRESS];
     emit_address(c, e, address, address_of(script, address_size, address), amount,
                  e->first_output + index);

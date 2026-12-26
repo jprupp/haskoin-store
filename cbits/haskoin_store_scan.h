@@ -452,18 +452,18 @@ struct haskoin_store_scan_address {
 };
 
 /*
- * What the unspent outputs of the database need of an output besides its
- * address record. 28 bytes, with no gap between the fields, and each
+ * What the unspent outputs and the tokens of the database need of an
+ * output besides its address record. 28 bytes, with no gap between the fields, and each
  * number with its most significant byte first. An output is kept when:
  *
- *   - it has no address, and the node counts it among its unspent outputs
- *     until it is spent (IsUnspendable of Bitcoin Core: its script does
- *     not start with OP_RETURN and has 10,000 bytes at most, a token
- *     prefix left out). It counts in the check of the unspent outputs
- *     with those of the node, and the size of its script is 0 here;
- *   - it has an address and a token prefix: its script is not the one
- *     that is made again from its address, so the record says where the
- *     whole field of the script is, with its prefix.
+ *   - it has a token prefix, whatever script follows it: the record says
+ *     where the whole field of the script is, with its prefix, which has
+ *     the tokens;
+ *   - it has no token prefix and no address, and the node counts it among
+ *     its unspent outputs until it is spent (IsUnspendable of Bitcoin
+ *     Core: its script does not start with OP_RETURN and has 10,000 bytes
+ *     at most). It counts in the check of the unspent outputs with those
+ *     of the node, and the size of its script is 0 here.
  */
 struct haskoin_store_scan_kept {
     uint8_t height[HASKOIN_STORE_SCAN_NUMBER];
@@ -475,7 +475,7 @@ struct haskoin_store_scan_kept {
      * struct haskoin_store_scan_address */
     uint8_t output[HASKOIN_STORE_SCAN_NUMBER];
     /* where the script starts in the block, and its bytes: both 0 for an
-     * output with no address */
+     * output with no token prefix */
     uint8_t script_offset[HASKOIN_STORE_SCAN_NUMBER];
     uint8_t script_size[HASKOIN_STORE_SCAN_NUMBER];
 };

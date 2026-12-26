@@ -90,7 +90,7 @@ coinsOf hashAt spenders paid keptOutputs =
     B.writeFile txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
     B.writeFile files.kept . runPut $ mapM_ putKept keptOutputs
     B.writeFile files.scripts (B.concat [s | (_, _, _, _, s) <- keptOutputs])
-    (without, scripts) <- keptCoins outputs hashAt files
+    (without, scripts, _) <- keptCoins bchRegTest outputs hashAt files
     buckets <- newKeyBuckets dir "coins" (20, plainCoinSize) 3
     (with, Sum used) <- withStage dir 10 (length chainTxs) $ \stage -> do
       unsafeUseAsCString records $ \bytes -> stageCoins outputs stage (castPtr bytes) (2 * length paid)
@@ -164,6 +164,10 @@ spec = do
       -- the caller sees that one more was kept than used
       (_, used, scripts, _) <- coinsOf (const noHash) unspent paid (keptOutputs <> [(2, 0, 1, 9, script)])
       (used, scripts) `shouldBe` (3, 4)
+    it "count one with tokens and no address, unless it can never be spent" $ do
+      let tokens = "\xef" <> B.replicate 32 7 <> "\x10\x01"
+          keptOutputs = [(1, 0, 0, 1, tokens <> "\x51"), (1, 1, 1, 2, tokens <> "\x6a"), (1, 1, 2, 4, tokens)]
+      coinsOf (const noHash) (spentBy 3 3) [] keptOutputs `shouldReturn` (Coins {count = 1, amount = 1}, 0, 0, [])
     it "are refused when the chain has no such output, or no such transaction" $ do
       coinsOf (const noHash) unspent [(3, 3, to 9, 70)] []
         `shouldThrow` refusal "an output is past those of the chain"

@@ -16,7 +16,6 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Haskoin.Store.Bootstrap.FileError (FileError)
 import Haskoin.Store.Bootstrap.KeyBuckets
-import Haskoin.Store.Bootstrap.Numbers (placeNumber)
 import Haskoin.Store.Bootstrap.PartRecords (partRecords)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -90,17 +89,6 @@ spec = do
     it "is refused above 2^32 - 2: 2^32 - 1 marks an unspent output" $ do
       map txNumber32 [0, 0xfffffffe] `shouldBe` [Right 0, Right 0xfffffffe]
       map (isLeft . txNumber32) [0xffffffff, 0x100000000, maxBound] `shouldBe` [True, True, True]
-    it "is that of a height and a position, and refused outside the chain, the block and the 32 bits" $ do
-      let firsts = VS.fromList [0, 1, 3, 0xfffffffe, 0x100000001]
-      [placeNumber firsts 0 0, placeNumber firsts 1 1, placeNumber firsts 3 0]
-        `shouldBe` [Right 0, Right 2, Right 0xfffffffe]
-      map (uncurry (placeNumber firsts)) [(1, 2), (4, 0), (maxBound, 0), (0, maxBound)]
-        `shouldBe` [ Left "a place outside its block",
-                     Left "a place outside the chain",
-                     Left "a place outside the chain",
-                     Left "a place outside its block"
-                   ]
-      placeNumber firsts 3 1 `shouldSatisfy` isLeft
   where
     throwsFile :: IO a -> Expectation
     throwsFile action = (action >> pure ()) `shouldThrow` (const True :: FileError -> Bool)

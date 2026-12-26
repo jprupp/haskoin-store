@@ -195,7 +195,7 @@ import Haskoin.Store.Bootstrap.KeyBuckets
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows (addressParts)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, surveyFolder)
-import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenRecords)
+import Haskoin.Store.Bootstrap.Tokens (Tables (..), chainTokens, tokenRecords)
 import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Database.Schema
@@ -517,9 +517,10 @@ folderWith f b node = do
         addressParts b.spanBits (stageMemory stage) (stageCoins outputs stage) addressBuckets
       pure (stagedRanges stage)
     b.tell "writing the coins"
-    (without, scripts) <-
+    (without, scripts, tokenOutputs) <-
       inThreads cores (fileNumbers chain) (const (pure ())) ($ ()) $ \() file ->
         keptCoins
+          b.net
           outputs
           (\height -> (chain V.! fromIntegral height).block.hash)
           KeptFiles {kept = keptFile folders file, scripts = scriptsFile folders file}
@@ -541,11 +542,10 @@ folderWith f b node = do
     keyBucketParts coinBuckets >>= addRunParts builder coinsName cores left
     when cashTokens $ do
       b.tell "writing the tokens"
-      -- A task holds a block with its undo record as values: 256 MiB each
-      tokens <- chainTokens (max 1 (min cores (memory `div` (256 * mebibyte)))) node chain firstOutputs unspent
-      records <- either failed pure (tokenRecords keyed firstTxs tokens)
+      tokens <-
+        chainTokens cores Tables {txs = pathOf builder txsName, spenders = pathOf builder spendersName} tokenOutputs
       (put, end) <- addRun builder tokensName
-      mapM_ (uncurry put) records <* end
+      mapM_ (uncurry put) (tokenRecords keyed tokens) <* end
     b.tell "checking the coins with the node"
     b.checkCoins top endHash (found.count, toInteger found.amount) >>= either failed pure
     b.tell "writing the manifest"

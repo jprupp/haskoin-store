@@ -34,9 +34,11 @@
 -- its part of the table, which is read whole ('rangeCoins').
 --
 -- The scan sets aside what this lacks, the kept outputs
--- ('Haskoin.Store.Settled.Scan.BuildRecord.KeptOutput'): the scripts with a
--- token prefix, and the outputs that have no address and can be spent. The
--- latter are in no table, and count among the coins of the node.
+-- ('Haskoin.Store.Settled.Scan.BuildRecord.KeptOutput'): the outputs with a
+-- token prefix and their scripts, and the others that have no address and can
+-- be spent. A coin with no address is in no table of coins, and counts among
+-- the coins of the node. The outputs with a token prefix, spent or not, are
+-- given to the step of the tokens too ("Haskoin.Store.Bootstrap.Tokens").
 --
 -- = Which outputs are coins
 --
@@ -45,8 +47,8 @@
 --
 -- * not an output that can never be spent: a script that starts with
 --   @OP_RETURN@ or is over 10,000 bytes (@CScript::IsUnspendable@; on
---   Bitcoin Cash, the script after the token prefix). The scan does not keep
---   them, and none has an address;
+--   Bitcoin Cash, the script after the token prefix). None has an address,
+--   and the scan keeps only those with a token prefix, for the tokens;
 -- * nothing of the first block, whose coinbase no node holds;
 -- * not the coinbases of blocks 91722 and 91812 of Bitcoin, which two later
 --   coinbases with the same ids replaced ('isBip30Unspendable').
@@ -54,13 +56,14 @@
 -- = The memory
 --
 -- The bits of the unspent outputs, an eighth of a byte for each output, and
--- the scripts of the unspent outputs with a token prefix are held once. A
+-- the scripts of the unspent outputs with a token prefix are held once, and
+-- the outputs that hold tokens until the tokens are written. A
 -- task holds a file of kept outputs with its scripts, or a range with its
 -- part of @txs@, 92 MB.
 module Haskoin.Store.Bootstrap.Coins
   ( Coins (..),
 
-    -- * The coins with no address
+    -- * The kept outputs
     KeptFiles (..),
     keptCoins,
     TokenScripts,
@@ -87,20 +90,23 @@ import Data.Bits (complement, shiftR, testBit, (.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeIndex, unsafeUseAsCStringLen)
+import Data.Either (isRight)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Monoid (Sum (..))
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekElemOff, sizeOf)
-import Haskoin (BlockHash, BlockHeight, hexToBlockHash)
+import Haskoin (Address, BlockHash, BlockHeight, KnownNetwork, Network, hexToBlockHash, scriptToAddressBS)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (PutRecord)
+import Haskoin.Store.Bootstrap.Tokens (TokenOutput, tokenOutput)
 import Haskoin.Store.Database.Records (addressKeySize, txRecordSize)
 import Haskoin.Store.Database.Schema (coinsKeySize)
+import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Build.Drive (SharedAppenders, appendTo, readAt, withAppenders, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32, pokeLE32)
 import Haskoin.Store.Settled.Kernel.Route (drain, routeEvenly, withBuckets)
@@ -333,7 +339,7 @@ putCoin put coin tx index script =
   where
     value = plainValueSize + B.length script
 
--- | The scripts with a token prefix of outputs that nothing spends, by the
+-- | The scripts with a token prefix of the coins with an address, by the
 -- number of the transaction and the position of the output in its block.
 type TokenScripts = Map (Word32, Word32) ByteString
 
@@ -344,20 +350,24 @@ data KeptFiles = KeptFiles
     scripts :: !FilePath
   }
 
--- | The coins with no address among the kept outputs of a block file, and
--- the scripts of the coins that have an address, then deletes the two files.
--- The hashes are those of the blocks of each height.
-keptCoins :: Outputs -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (Coins, TokenScripts)
-keptCoins outputs hashOf files = do
+-- | The coins with no address among the kept outputs of a block file, the
+-- scripts of the coins that have an address, and the outputs that hold
+-- tokens; then deletes the two files. The hashes are those of the blocks of
+-- each height.
+keptCoins ::
+  forall n.
+  (KnownNetwork n) =>
+  Network n -> Outputs -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (Coins, TokenScripts, [TokenOutput n])
+keptCoins net outputs hashOf files = do
   size <- fromIntegral <$> getFileSize files.kept
   unless (size `mod` recordSize == 0) $ refuse files.kept "a file of kept outputs does not hold whole records"
   scripts <- B.readFile files.scripts
   found <- withMemory size $ \from -> do
     withFd files.kept ReadOnly $ \fd -> readAt files.kept fd 0 from size
-    let go !i !coins !found !rest
+    let go !i !coins !found !tokens !rest
           | i >= size `div` recordSize = do
               unless (B.null rest) $ refuse files.scripts "a script is of no kept output"
-              pure (coins, found)
+              pure (coins, found, tokens)
           | otherwise = do
               kept <- peekElemOff (castPtr from :: Ptr KeptOutput) i
               let height = fromIntegral kept.height
@@ -365,13 +375,20 @@ keptCoins outputs hashOf files = do
                   tx = fromIntegral (outputs.firstTxs VS.! height) + kept.position
               when (B.length script < fromIntegral kept.scriptSize) $
                 refuse files.scripts "the file ends inside a script"
-              coin <- isUnspent outputs height kept.output
+              unspent <- isUnspent outputs height kept.output
+              let output = outputs.firstOutputs VS.! height + fromIntegral kept.output
+                  !held = tokenOutput net kept.height tx output kept.output unspent kept.amount script
+                  more = maybeToList held <> tokens
+                  paid = not (B.null script) && isRight (scriptToAddressBS script :: Either String (Address n))
               if
-                | not coin || neverCoin hashOf kept.height kept.position -> go (i + 1) coins found after
-                | B.null script -> go (i + 1) (coins <> Coins {count = 1, amount = kept.amount}) found after
+                | not unspent || neverCoin hashOf kept.height kept.position -> go (i + 1) coins found more after
                 -- a copy, so that the file is not held for the scripts of its coins
-                | otherwise -> go (i + 1) coins (Map.insert (tx, kept.output) (B.copy script) found) after
-    go (0 :: Int) mempty Map.empty scripts
+                | paid -> go (i + 1) coins (Map.insert (tx, kept.output) (B.copy script) found) more after
+                -- the scan keeps an output with no script here because it can be spent
+                | B.null script || isCoin net script ->
+                    go (i + 1) (coins <> Coins {count = 1, amount = kept.amount}) found more after
+                | otherwise -> go (i + 1) coins found more after
+    go (0 :: Int) mempty Map.empty [] scripts
   removeFile files.kept
   removeFile files.scripts
   pure found
