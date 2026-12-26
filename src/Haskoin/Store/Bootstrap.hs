@@ -140,7 +140,7 @@ where
 
 import Control.Concurrent.Async (concurrently_)
 import Control.Exception (Exception (..), bracket, onException, throwIO)
-import Control.Monad (forM, when)
+import Control.Monad (when)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
 import Data.Bytewise (encode)
