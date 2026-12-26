@@ -11,9 +11,9 @@
 -- == The problem
 --
 -- The first build is a bucket sort on disk. Step 2 gives billions of spend
--- records, and each goes to the bucket file of the range of the height of
--- the output that it spends. A bucket file is written from start to end by
--- large writes, so a task holds a buffer for each bucket and writes a
+-- records, and each goes to the bucket of the range of the height of the
+-- output that it spends. The records of a bucket are written by large
+-- writes, so a task holds a buffer for each bucket and writes a
 -- buffer when it is full. Nothing may be done for one record in Haskell.
 --
 -- == The design
@@ -29,9 +29,10 @@
 --
 -- A record starts with a number of 4 bytes, most significant byte first:
 -- the height, in a spend record of the scanner
--- ("Haskoin.Store.Settled.Scan.BuildRecord"). A table of the caller gives
--- the bucket of each number, as outputs are not evenly spread over the
--- heights.
+-- ("Haskoin.Store.Settled.Scan.BuildRecord"), or the start of the key, in
+-- an address record. 'route' takes the bucket of each height from a table of
+-- the caller, as outputs are not evenly spread over the heights.
+-- 'routeEvenly' needs none: the keys are even.
 --
 -- == The foreign call
 --
@@ -47,6 +48,7 @@ module Haskoin.Store.Settled.Kernel.Route
     withBuckets,
     bucketCount,
     route,
+    routeEvenly,
     drain,
   )
 where
@@ -133,21 +135,37 @@ route ::
   (Int -> Ptr Word8 -> Int -> IO ()) ->
   IO (Either RouteError ())
 route table buckets recordSize records total full =
+  VS.unsafeWith table $ \numbers ->
+    routeWith
+      (\from left size -> c_routeTable from left size numbers (fromIntegral (VS.length table)))
+      buckets
+      recordSize
+      records
+      total
+      full
+
+-- | The same as 'route' with no table: the numbers of 4 bytes are cut in
+-- this count of even parts, and the bucket of a record is the part that its
+-- number is in, from 0. So the buckets rise with the numbers.
+routeEvenly ::
+  Word32 -> Buckets -> Int -> Ptr Word8 -> Int -> (Int -> Ptr Word8 -> Int -> IO ()) -> IO (Either RouteError ())
+routeEvenly parts = routeWith (\from left size -> c_routeEven from left size parts)
+
+-- | Calls a router until every record is in its buffer.
+routeWith ::
+  (Ptr Word8 -> CSize -> CSize -> Ptr KernelBuckets -> Ptr CSize -> Ptr CSize -> IO CInt) ->
+  Buckets ->
+  Int ->
+  Ptr Word8 ->
+  Int ->
+  (Int -> Ptr Word8 -> Int -> IO ()) ->
+  IO (Either RouteError ())
+routeWith kernel buckets recordSize records total full =
   alloca $ \done -> alloca $ \bucket ->
-    let call from = VS.unsafeWith table $ \numbers ->
-          c_routeTable
-            (at from)
-            (left from)
-            (fromIntegral recordSize)
-            numbers
-            (fromIntegral (VS.length table))
-            buckets.kernel
-            done
-            bucket
-        at from = records `plusPtr` (from * recordSize)
+    let at from = records `plusPtr` (from * recordSize)
         left from = fromIntegral (max 0 (total - from))
         go from = do
-          status <- call from
+          status <- kernel (at from) (left from) (fromIntegral recordSize) buckets.kernel done bucket
           routed <- (from +) . fromIntegral <$> peek done
           case status of
             0 -> pure (Right ())
@@ -179,3 +197,8 @@ empty buckets action bucket = do
 foreign import ccall safe "haskoin_store_route_table"
   c_routeTable ::
     Ptr Word8 -> CSize -> CSize -> Ptr Word32 -> CSize -> Ptr KernelBuckets -> Ptr CSize -> Ptr CSize -> IO CInt
+
+-- | @haskoin_store_route_even@: the same, with a count of even parts in
+-- place of the table.
+foreign import ccall safe "haskoin_store_route_even"
+  c_routeEven :: Ptr Word8 -> CSize -> CSize -> Word32 -> Ptr KernelBuckets -> Ptr CSize -> Ptr CSize -> IO CInt

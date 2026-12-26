@@ -50,7 +50,7 @@
  *
  * haskoin_store_scan_records is the scan of the bootstrap: it reads each
  * block with its undo record, which has the outputs that the block
- * spends, and fills six arrays with what the database is built from. See
+ * spends, and fills seven arrays with what the database is built from. See
  * "The scan with records" below. haskoin_store_scan_tx_id and
  * haskoin_store_scan_tx_size step over one transaction, for the answers of
  * the store.
@@ -190,6 +190,8 @@ struct haskoin_store_scan_block {
      * has one input in a block of a chain. */
     uint32_t spend_count;
     uint32_t address_count;
+    /* the kept outputs of the block: struct haskoin_store_scan_kept */
+    uint32_t kept_count;
     /* enum haskoin_store_scan_status */
     uint32_t status;
     /* When the block is refused: the offset of what is wrong, in the
@@ -205,9 +207,6 @@ struct haskoin_store_scan_block {
      * no block of this size has, numbers of transactions above 32 bits,
      * and a wrong checksum. */
     uint32_t stopped_at;
-    /* Always 0. It keeps the structure without a gap at its end, where
-     * the alignment of its numbers of 64 bits would put one. */
-    uint32_t reserved;
 };
 
 /* ---- The scan with records ---- */
@@ -221,7 +220,10 @@ struct haskoin_store_scan_block {
  *     is in the chain (struct haskoin_store_scan_tx_row), and where its
  *     coins start in the undo data (struct haskoin_store_scan_undo_offset);
  *   - for each input but the one of the coinbase, a spend record;
- *   - for each output whose script has an address, an address record;
+ *   - for each output whose script has an address, and for each input
+ *     that spends such an output, an address record;
+ *   - for each output that its address record does not say all of, or
+ *     that has none and can be spent, a kept output;
  *   - the totals of the block, with its fees.
  *
  * The undo data has the outputs that a block spends, in the order of its
@@ -247,11 +249,9 @@ struct haskoin_store_scan_block {
  *
  * The format of the undo data is the one of Bitcoin Core 32.1
  * (CBlockUndo, TxInUndoFormatter, ScriptCompression), which
- * Haskoin.Store.NodeFiles describes. A spent output is read for its
- * height and its amount, and its script is stepped over: the address
- * records are those of the outputs, which the block has. So nothing here
- * computes on the curve, and a public key of a short form is not
- * checked.
+ * Haskoin.Store.NodeFiles describes. The script of a spent output is read
+ * for its address. A bare public key has none, so nothing here computes
+ * on the curve, and a public key of a short form is not checked.
  *
  * A record is a plain structure with no gap between its fields, and not a
  * format of the database.
@@ -268,16 +268,18 @@ struct haskoin_store_scan_block {
  * with what it is sorted by. The chain has billions of these records: a
  * later pass that only turned their bytes would be waste. The router
  * kernel (haskoin_store_route.h) puts the spend records of an array in
- * buckets by the number that their first 4 bytes are, the height. An
- * address record starts with its route, which keeps the order of the
- * addresses.
+ * buckets by the number that their first 4 bytes are, the height, and the
+ * address records by the start of the key of their address.
  */
 
 /* Bytes of the start of an id that a record keeps. */
 #define HASKOIN_STORE_SCAN_ID_PREFIX 8
 
-/* Bytes of a compact address: the longest is 43, and the rest is zeros. */
-#define HASKOIN_STORE_SCAN_COMPACT_ADDRESS 44
+/* Bytes of the key of an address in the database. */
+#define HASKOIN_STORE_SCAN_ADDRESS_KEY 12
+
+/* Bytes of the seed of the hash of the addresses. */
+#define HASKOIN_STORE_SCAN_SEED 16
 
 /*
  * The kinds of script that have an address on a network, besides the two
@@ -295,9 +297,9 @@ enum haskoin_store_scan_address_kinds {
 };
 
 /*
- * The compact address of an output script, when the script has an
- * address on a network with these kinds. Writes the 44 bytes and gives
- * 1, or gives 0 and writes nothing.
+ * The key in the database of the address of an output script, when the
+ * script has an address on a network with these kinds. Writes the 12
+ * bytes and gives 1, or gives 0 and writes nothing.
  *
  * "Has an address" is what haskoin-core answers (scriptToAddressBS): the
  * script is one of the kinds above, byte for byte, with its hash or
@@ -308,81 +310,26 @@ enum haskoin_store_scan_address_kinds {
  * the script after the prefix, as in haskoin-core; a field that starts
  * with ef and has no valid prefix has no address.
  *
- * The compact address is the serialization of the address in
- * haskoin-core (Serial Address), with one change, and zeros after it up
- * to 44 bytes. A tag byte, then:
+ * The key is the start of a hash of the bytes of the address under the
+ * seed of the database: SipHash-2-4 with 128 bits, as keyed128 of
+ * Sediment.Seeded gives it. The bytes of the address are its
+ * serialization in haskoin-core (Serial Address): a tag byte, then
  *
  *   00  a key hash: its 20 bytes
  *   01  a script hash: its 20 bytes
  *   02  a witness program of version 0 and 20 bytes: the program
  *   03  a witness program of version 0 and 32 bytes: the program
- *   04  a witness program of version 1 to 16: the version, one byte of
- *       the length of the program (2 to 40), and the program
+ *   04  a witness program of version 1 to 16: the version, the length of
+ *       the program (2 to 40) in 8 bytes, the most significant first,
+ *       and the program
  *   05  a script hash of 256 bits: its 32 bytes
- *
- * The change: haskoin-core writes the length of a program of tag 04 in 8
- * bytes, most significant first, and this form in one. The order of the
- * bytes of two compact addresses is then the order of the bytes of their
- * serializations: the tag comes first, the addresses of a tag other than
- * 04 have one length, and two lengths compare in one byte as in eight.
- * So the address records sort as the keys of the database that the
- * caller writes from them, with the length of 8 bytes put back.
- *
- * Why not the serialization itself: its longest is 50 bytes, and a
- * record of fixed size would carry 6 more bytes that are always zeros.
- * Why not the script: its bytes do not sort as the keys of the database.
  *
  * "script" may be NULL when "size" is 0.
  */
-int haskoin_store_scan_compact_address(
+int haskoin_store_scan_address_key(
     const uint8_t *script, size_t size, uint32_t kinds,
-    uint8_t out[HASKOIN_STORE_SCAN_COMPACT_ADDRESS]);
-
-/*
- * The route of a compact address on a network with these kinds: a number
- * of 32 bits at the start of its record, which cuts the addresses into
- * ranges.
- *
- * It must keep the order of the addresses: when the bytes of one compact
- * address are below those of another, its route is not above the other
- * one's. Ranges of routes in their order then hold the addresses in their
- * order, and the sorted ranges one after the other are the sorted
- * records. And it must spread the records evenly enough over the 2^32
- * numbers that ranges of the same width hold about as much.
- *
- * The first bytes of a compact address keep the order, and spread
- * badly: the tag is one of six values, and most addresses have one or
- * two tags. So the addresses are cut into classes, in the order of their
- * bytes, and each class has a range of numbers of the width of its
- * share of the addresses of the chain:
- *
- *   class                         Bitcoin   Bitcoin Cash
- *   00 key hash                     30 %       80 %
- *   01 script hash                  20 %       15 %
- *   02 witness, 20 bytes            22 %       0.4 %
- *   03 witness, 32 bytes             6 %       0.4 %
- *   04 below version 1, 32 bytes     1 %       0.4 %
- *   04 version 1, 32 bytes          19 %       0.4 %
- *   04 above version 1, 32 bytes     1 %       0.4 %
- *   05 script hash of 256 bits       1 %        3 %
- *
- * The ranges follow each other in the order of the classes, from 0. In
- * the range of a class, an address goes by the first 3 bytes of its hash
- * or program, read as a number P below 2^24: the route is the start of
- * the range plus its width times P divided by 2^24. A hash is evenly
- * spread, so the class fills its range evenly. The two rare classes of
- * tag 04 are not spread: each of their addresses has the start of the
- * range as its route. Version 1 and 32 bytes is Taproot; the versions
- * below and above it, the anchor of version 1 and 2 bytes among them,
- * are a few addresses and outputs.
- *
- * The table of Bitcoin is for a network with
- * HASKOIN_STORE_SCAN_WITNESS, and the table of Bitcoin Cash for any
- * other. The shares are in round figures: a share that is wrong makes
- * ranges of unequal sizes, and nothing worse.
- */
-uint32_t haskoin_store_scan_address_route(
-    const uint8_t compact[HASKOIN_STORE_SCAN_COMPACT_ADDRESS], uint32_t kinds);
+    const uint8_t seed[HASKOIN_STORE_SCAN_SEED],
+    uint8_t key[HASKOIN_STORE_SCAN_ADDRESS_KEY]);
 
 /*
  * A block to scan with its undo record. 104 bytes, with no gap between
@@ -499,30 +446,60 @@ struct haskoin_store_scan_spend {
     uint8_t input[HASKOIN_STORE_SCAN_NUMBER];
 };
 
+/* The "output" of the address record of an input. No output has this
+ * position, as the outputs of a block are fewer. */
+#define HASKOIN_STORE_SCAN_SPENT 0xffffffffu
+
 /*
- * An output that pays to an address. 68 bytes, with no gap between the
- * fields, and each number with its most significant byte first. The
- * first 56 bytes are its sort key: the transactions that pay to an
- * address, the newest first.
+ * What a transaction pays to an address with one output, or spends from
+ * it with one input. 28 bytes, with no gap between the fields, and each
+ * number with its most significant byte first. The first 16 bytes are its
+ * sort key: the transactions of an address, the newest first.
  *
- * Only the outputs have records here. Whoever needs the transactions that
- * spend from an address finds them from the spenders of these outputs,
- * which the join of the spend records gives.
+ * The amount and the address of an input come from the undo data. So the
+ * records of an address are complete by themselves, and its history and
+ * its balance need no look at another block.
  */
 struct haskoin_store_scan_address {
-    /* haskoin_store_scan_address_route of the address */
-    uint8_t route[HASKOIN_STORE_SCAN_NUMBER];
-    /* haskoin_store_scan_compact_address of the script */
-    uint8_t address[HASKOIN_STORE_SCAN_COMPACT_ADDRESS];
-    /* where the transaction is, as in struct haskoin_store_scan_tx_row */
-    uint8_t height_inv[HASKOIN_STORE_SCAN_NUMBER];
-    uint8_t position_inv[HASKOIN_STORE_SCAN_NUMBER];
+    /* haskoin_store_scan_address_key of the script */
+    uint8_t key[HASKOIN_STORE_SCAN_ADDRESS_KEY];
+    /* 0xffffffff less the number of the transaction that pays or spends */
+    uint8_t tx_inv[HASKOIN_STORE_SCAN_NUMBER];
     /* the amount in satoshis, a number of 64 bits */
     uint8_t amount[8];
     /* The position of the output among the outputs of its block: the
      * count of the outputs of the transactions before, plus its index in
-     * its transaction. */
+     * its transaction. HASKOIN_STORE_SCAN_SPENT for an input. */
     uint8_t output[HASKOIN_STORE_SCAN_NUMBER];
+};
+
+/*
+ * What the unspent outputs of the database need of an output besides its
+ * address record. 28 bytes, with no gap between the fields, and each
+ * number with its most significant byte first. An output is kept when:
+ *
+ *   - it has no address, and the node counts it among its unspent outputs
+ *     until it is spent (IsUnspendable of Bitcoin Core: its script does
+ *     not start with OP_RETURN and has 10,000 bytes at most, a token
+ *     prefix left out). It counts in the check of the unspent outputs
+ *     with those of the node, and the size of its script is 0 here;
+ *   - it has an address and a token prefix: its script is not the one
+ *     that is made again from its address, so the record says where the
+ *     whole field of the script is, with its prefix.
+ */
+struct haskoin_store_scan_kept {
+    uint8_t height[HASKOIN_STORE_SCAN_NUMBER];
+    /* the position of its transaction in the block */
+    uint8_t position[HASKOIN_STORE_SCAN_NUMBER];
+    /* the amount in satoshis, a number of 64 bits */
+    uint8_t amount[8];
+    /* the position of the output among the outputs of its block, as in
+     * struct haskoin_store_scan_address */
+    uint8_t output[HASKOIN_STORE_SCAN_NUMBER];
+    /* where the script starts in the block, and its bytes: both 0 for an
+     * output with no address */
+    uint8_t script_offset[HASKOIN_STORE_SCAN_NUMBER];
+    uint8_t script_size[HASKOIN_STORE_SCAN_NUMBER];
 };
 
 /* A count of records for each array of a scan with records. */
@@ -531,10 +508,11 @@ struct haskoin_store_scan_counts {
     size_t txs;
     size_t spends;
     size_t addresses;
+    size_t kept;
 };
 
 /*
- * The arrays that a scan with records fills. 12 fields of the size of a
+ * The arrays that a scan with records fills. 15 fields of the size of a
  * pointer, with no gap between them. tx_places, tx_ids, txs and
  * undo_offsets all have room for capacity.txs records. A pointer may be
  * NULL when its capacity is 0.
@@ -546,6 +524,7 @@ struct haskoin_store_scan_records {
     struct haskoin_store_scan_undo_offset *undo_offsets;
     struct haskoin_store_scan_spend *spends;
     struct haskoin_store_scan_address *addresses;
+    struct haskoin_store_scan_kept *kept;
     /* the room of each array, from the caller */
     struct haskoin_store_scan_counts capacity;
     /* the records that the call wrote to each array */
@@ -557,7 +536,9 @@ struct haskoin_store_scan_records {
  * have: the room that haskoin_store_scan_records wants before it scans
  * such a block. A transaction takes 60 bytes or more, an input 41, and an
  * output that pays to an address 13: 8 of amount, 1 of size, and a script
- * of 4 bytes or more.
+ * of 4 bytes or more. So an address record, of such an output or of an
+ * input, takes 13 bytes or more. A kept output takes 9 bytes or more, as its script
+ * can be empty.
  */
 void haskoin_store_scan_room(uint32_t block_size,
                                struct haskoin_store_scan_counts *room);
@@ -567,13 +548,15 @@ void haskoin_store_scan_room(uint32_t block_size,
  *
  * "block_data" is the bytes of the block file and "undo_data" those of the
  * undo file with the same number, both unmasked. "kinds" is the kinds of
- * address of the network: enum haskoin_store_scan_address_kinds.
+ * address of the network: enum haskoin_store_scan_address_kinds. "seed"
+ * is the seed of the keys of the addresses.
  *
  * The call sets "records->count" to 0, then scans the jobs in their
  * order. The records of a block follow, in each array, those of the
  * blocks before it that were not refused, and "results" gives the counts
  * of each block. Inside a block, the records of each array are in the
- * order of the transactions, then of their inputs or outputs. A block
+ * order of the transactions, then of their inputs or outputs; the address
+ * records of a transaction are those of its inputs, then of its outputs. A block
  * that is refused leaves no record, and changes nothing for the others.
  *
  * The call stops before the first block for which an array has not the
@@ -603,7 +586,7 @@ size_t haskoin_store_scan_records(
     const uint8_t *block_data, size_t block_size,
     const uint8_t *undo_data, size_t undo_size,
     const struct haskoin_store_scan_job *jobs, size_t job_count,
-    uint32_t kinds,
+    uint32_t kinds, const uint8_t seed[HASKOIN_STORE_SCAN_SEED],
     struct haskoin_store_scan_records *records,
     uint8_t *checked,
     struct haskoin_store_scan_block *results);

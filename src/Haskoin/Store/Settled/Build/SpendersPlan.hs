@@ -42,7 +42,8 @@ module Haskoin.Store.Settled.Build.SpendersPlan
     blocksOfRange,
 
     -- * Memory
-    pieceRecords,
+    packedBytes,
+    rowsRead,
     rangeMemory,
     heldOnce,
     sharedMemory,
@@ -54,15 +55,17 @@ import Control.Monad (unless)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Store.Database.Records (txRecordSize)
+import Haskoin.Store.Settled.Build.Packed (packBufferBytes)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (unspentBytes)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
-import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize, spendSize)
+import Haskoin.Store.Settled.Kernel.Spend (slotCount, slotSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
 data RangeWork = RangeWork
-  { -- | the rank of the range, which names its file of spend records
+  { -- | the rank of the range, which finds its spend records
     range :: !Int,
     -- | the height of its first block
     firstHeight :: !BlockHeight,
@@ -87,7 +90,7 @@ data RangeWork = RangeWork
 -- of step 2 has them, and from the number of the first transaction and
 -- of the first output of each block, with the count of the whole chain
 -- after the last one
--- ('Haskoin.Store.Settled.Build.BlocksFile.runningCounts').
+-- ('Haskoin.Store.Settled.Build.CountedChain.runningCounts').
 --
 -- A range that starts after the last block has no block: step 2 takes
 -- any plan, also one with more ranges than the chain needs, and leaves
@@ -143,27 +146,32 @@ blocksOfRange firstTxs firstOutputs work =
     from = fromIntegral work.firstHeight
     starts numbers first = VS.generate (work.blocks + 1) (\block -> fromIntegral (numbers VU.! (from + block) - first))
 
--- | The spend records that a task reads from its file at once: 131,072,
--- which are 3.7 MB. The file of a range is hundreds of MB and is never
--- in memory whole: the join takes the records in the order of the file,
--- so a piece is all that it needs. A piece of this size is a read that
--- the drive serves in one go, and stays in the cache of the processor
--- while it is joined.
-pieceRecords :: Int
-pieceRecords = 131072
+-- | The most bytes of the files of spend records that a task holds at
+-- once, 4 MiB: the whole records of a range are hundreds of MB, and the
+-- join takes them in their order, still packed
+-- ("Haskoin.Store.Settled.Build.Packed"), so a part is all that it needs. A
+-- piece that a task of step 2 wrote is smaller.
+packedBytes :: Int
+packedBytes = 4 * packBufferBytes
+
+-- | The rows of the table of transactions that a task reads at once while
+-- it fills its index.
+rowsRead :: Int
+rowsRead = packBufferBytes `div` txRecordSize
 
 -- | The memory, in bytes, that the task of a range holds at its peak.
 --
 -- The index of the transactions stays for the whole task: 16 bytes for
 -- each slot. While it is filled, the task also holds the starts of the
--- ids and the places of the transactions, 16 bytes for each. After
+-- ids and the places of the transactions, 16 bytes for each, and the rows
+-- that it takes them from, some at a time. After
 -- that, it holds its part of the file of spenders, 8 bytes for each
--- output, and one piece of spend records. The arrays of the blocks are
--- 16 bytes for each block.
+-- output, and the packed spend records that it joins, some at a time. The
+-- arrays of the blocks are 16 bytes for each block.
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (16 * work.txs) (spenderSize * work.outputs + spendSize * pieceRecords)
+    + max (16 * work.txs + txRecordSize * min rowsRead work.txs) (spenderSize * work.outputs + packedBytes)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

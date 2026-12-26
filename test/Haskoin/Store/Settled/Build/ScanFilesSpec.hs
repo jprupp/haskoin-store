@@ -15,10 +15,10 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $ do
-    it "puts txs.dat in the index folder, and the other files in the folder scan of the build folder" $
-      map ($ folders) [txsFile, txIdsFile, totalsFile]
-        `shouldBe` ["/index/txs.dat", "/build/scan/txids.dat", "/build/scan/totals.dat"]
-    it "names the file of the spends of a range by its rank in 5 digits, in the folder spends" $
+    it "puts the files in the folder scan of the build folder" $
+      map ($ folders) [txRecordsFile, idRecordsFile, totalsFile]
+        `shouldBe` ["/build/scan/records.dat", "/build/scan/ids.dat", "/build/scan/totals.dat"]
+    it "names the file of the spends of a scan by its rank in 5 digits, in the folder spends" $
       map (spendsFile folders) [0, 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/spends/12345.dat"]
 
@@ -61,8 +61,8 @@ spec = do
 
   describe "storedRecords" $ do
     it
-      "reads the totals of a block from 52 bytes: the amount, the amount of the coinbase and the fees in 8 bytes \
-      \each, then 7 counts of 4 bytes, least significant byte first"
+      "reads the totals of a block from 56 bytes: the amount, the amount of the coinbase and the fees in 8 bytes \
+      \each, then 8 counts of 4 bytes, least significant byte first"
       $ storedRecords
         ( mconcat
             [ hex "e4bf0b5402000000",
@@ -74,7 +74,8 @@ spec = do
               hex "03000000",
               hex "07000000",
               hex "02000000",
-              hex "04000000"
+              hex "04000000",
+              hex "05000000"
             ]
         )
         `shouldBe` Just
@@ -89,7 +90,8 @@ spec = do
                     inputCount = 3,
                     outputCount = 7,
                     spendCount = 2,
-                    addressCount = 4
+                    addressCount = 4,
+                    keptCount = 5
                   }
               ]
           )

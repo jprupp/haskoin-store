@@ -45,9 +45,11 @@ static inline void copy_record(uint8_t *to, const uint8_t *from, size_t size)
         to[i] = from[i];
 }
 
-int haskoin_store_route_table(
+/* The router: the bucket of a number is that of the table, or, with no
+ * table, the one of "parts" even parts of the 2^32 numbers that it is in. */
+static inline int route(
     const uint8_t *records, size_t count, size_t record_size,
-    const uint32_t *table, size_t table_size,
+    const uint32_t *table, size_t table_size, uint32_t parts,
     const struct haskoin_store_route_buckets *buckets,
     size_t *done, size_t *bucket)
 {
@@ -62,11 +64,15 @@ int haskoin_store_route_table(
     for (size_t i = 0; i < count; i++) {
         const uint8_t *record = records + i * record_size;
         const uint32_t number = number_of(record);
-        if (number >= table_size || table[number] >= bucket_count) {
+        size_t to;
+        if (parts > 0)
+            to = (size_t)((uint64_t)number * parts >> 32);
+        else
+            to = number < table_size ? table[number] : bucket_count;
+        if (to >= bucket_count) {
             *done = i;
             return HASKOIN_STORE_ROUTE_NO_BUCKET;
         }
-        const size_t to = table[number];
         const size_t filled = buckets->filled[to];
         if (filled > most) {
             *done = i;
@@ -79,4 +85,27 @@ int haskoin_store_route_table(
     }
     *done = count;
     return HASKOIN_STORE_ROUTE_DONE;
+}
+
+int haskoin_store_route_table(
+    const uint8_t *records, size_t count, size_t record_size,
+    const uint32_t *table, size_t table_size,
+    const struct haskoin_store_route_buckets *buckets,
+    size_t *done, size_t *bucket)
+{
+    return route(records, count, record_size, table, table_size, 0, buckets,
+                 done, bucket);
+}
+
+int haskoin_store_route_even(
+    const uint8_t *records, size_t count, size_t record_size, uint32_t parts,
+    const struct haskoin_store_route_buckets *buckets,
+    size_t *done, size_t *bucket)
+{
+    *done = 0;
+    *bucket = 0;
+    if (parts == 0)
+        return HASKOIN_STORE_ROUTE_BAD_LAYOUT;
+    return route(records, count, record_size, NULL, 0, parts, buckets, done,
+                 bucket);
 }

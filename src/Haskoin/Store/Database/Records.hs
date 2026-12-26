@@ -225,6 +225,7 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (Balance (..))
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Settled.Build.Numbers (pokeBE64)
 import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
 import System.IO.Unsafe (unsafeDupablePerformIO)
 
@@ -254,7 +255,9 @@ vlqGroup n rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
 -- | Writes a number as 'vlq' does, at a place with room for ten bytes;
 -- the place after it.
 pokeVlq :: Word64 -> Ptr Word8 -> IO (Ptr Word8)
-pokeVlq n = go (vlqSize n - 1)
+pokeVlq n start
+  | n < 0x80 = start `plusPtr` 1 <$ pokeByteOff start 0 (fromIntegral n :: Word8)
+  | otherwise = go (vlqSize n - 1) start
   where
     go !rank !at
       | rank == 0 = at `plusPtr` 1 <$ pokeByteOff at 0 (vlqGroup n 0)
@@ -570,6 +573,7 @@ txNumber32 :: Word64 -> Either String Word32
 txNumber32 n
   | n > 0xfffffffe = Left ("the tx number " <> show n <> " does not fit in the 4 bytes of the tables")
   | otherwise = Right (fromIntegral n)
+{-# INLINE txNumber32 #-}
 
 -- | The payload of the index @txids@: a tx number in 4 bytes, most
 -- significant first.
@@ -584,9 +588,8 @@ decodeTxNumber bytes
 
 -- | A record of the slots @spenders@: the spender's tx number (the stamp)
 -- and its input index, 4 bytes each, most significant first: the
--- library reads a stamp most significant byte first. (The file of
--- spenders of the bootstrap, "Haskoin.Store.Settled.Files.Spenders",
--- still has them least significant first.)
+-- library reads a stamp most significant byte first. The bootstrap writes
+-- the same records ("Haskoin.Store.Settled.Files.Spenders").
 encodeSpender :: Spender -> ByteString
 encodeSpender s = runPut (putBE @Word32 s.tx >> putBE @Word32 s.input)
 
@@ -982,24 +985,30 @@ putEntries bits = mapM_ (putEntry bits)
 -- | One entry of a row, as 'encodeEntries' writes it, in one write of at
 -- most 19 bytes: a row has an entry for each transaction of its address.
 putEntry :: Int -> Entry -> Put ()
-putEntry bits e = putWith (entryLength e) (void . pokeEntry bits e)
+putEntry bits e = putWith (entryLength e) (void . pokeEntryWith pokeAmount bits e)
 
 -- | Bytes of an entry, as 'pokeEntry' writes it: 19 at most.
 entryLength :: Entry -> Int
 entryLength e = 3 + amountLength e.paid + amountLength e.spent
 
 -- | Write an entry at a place with room for 19 bytes; the place after it.
+-- It may write past the entry, but not past those 19 bytes.
 pokeEntry :: Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
-pokeEntry bits e at = do
+pokeEntry = pokeEntryWith pokeAmountWide
+
+-- | Writes an entry, with what writes an amount of so many bytes.
+pokeEntryWith :: (Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)) -> Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
+pokeEntryWith amount bits e at = do
   let l = e.number .&. low
       p = amountLength e.paid
       s = amountLength e.spent
   pokeByteOff at 0 (fromIntegral (l `shiftR` 8) :: Word8)
   pokeByteOff at 1 (fromIntegral l :: Word8)
   pokeByteOff at 2 (fromIntegral (p `shiftL` 4 .|. s) :: Word8)
-  pokeAmount (at `plusPtr` 3) p e.paid >>= \q -> pokeAmount q s e.spent
+  amount (at `plusPtr` 3) p e.paid >>= \q -> amount q s e.spent
   where
     low = (1 `shiftL` bits) - 1 :: Word64
+{-# INLINE pokeEntryWith #-}
 
 -- | Bytes of an amount without leading zeros: none for zero.
 amountLength :: Word64 -> Int
@@ -1011,6 +1020,12 @@ pokeAmount :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
 pokeAmount at len n = do
   forM_ [0 .. len - 1] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (8 * (len - 1 - i))) :: Word8)
   return (at `plusPtr` len)
+
+-- | What 'pokeAmount' does, in one write of 8 bytes: what is after the
+-- amount in them is zeros.
+pokeAmountWide :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
+pokeAmountWide at len n = at `plusPtr` len <$ pokeBE64 at 0 (n `shiftL` (64 - 8 * len))
+{-# INLINE pokeAmountWide #-}
 
 -- | The entries of the row of a span, newest first, as 'encodeEntries'
 -- wrote them. Fails on bytes that are not entries of numbers in

@@ -1,5 +1,3 @@
-{-# LANGUAGE PatternSynonyms #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Scan.Reference
 -- Copyright   : (c) Haskoin Developers
@@ -43,9 +41,9 @@
 -- "Haskoin.Store.Settled.Kernel.ScanRecords": the records of step 2 of the
 -- first build, from a block and its undo record. It decodes the undo
 -- data with "Haskoin.Store.NodeFiles", asks haskoin-core for the address
--- of each output and writes its serialization in the compact form
--- ('compactOf'), and sums the amounts in whole numbers of any size. Besides what makes bytes a
--- block, it demands what the kernel demands of the undo record:
+-- of each output, made or spent, for its key ('keyOf'), and sums the
+-- amounts in whole numbers of any size. Besides what makes bytes a block,
+-- it demands what the kernel demands of the undo record:
 --
 -- * its checksum is right for the block before;
 -- * it has one entry for each transaction but the first, and each entry
@@ -59,8 +57,7 @@
 --   a number below the largest of 32 bits.
 --
 -- A public key of the undo data is not checked to be a point of the
--- curve, as the kernel does not check it: the address records are those
--- of the outputs of the block, and a spent script is not needed.
+-- curve, as the kernel does not check it: such a script has no address.
 --
 -- == When to use it
 --
@@ -68,9 +65,8 @@
 -- and builds every value of the block.
 module Haskoin.Store.Settled.Scan.Reference
   ( scanRecords,
-    compactOf,
-    compactOfAddress,
-    routeOf,
+    keyOf,
+    keyOfAddress,
   )
 where
 
@@ -78,24 +74,26 @@ import Control.Monad (unless, when)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Short (toShort)
-import Data.ByteString.Short qualified as SBS
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Bytewise (Get, encode, get, getBytes, remaining, runGet)
-import Data.Maybe (isJust)
+import Data.List (zip4)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address, scriptToAddressBS, pattern CashAddress, pattern WitnessAddress)
+import Haskoin.Address (Address, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Constants (KnownNetwork)
-import Haskoin.Network.Data (KnownChain, Net, Network)
+import Haskoin.Network.Data (ChainFamily (..), KnownChain, Net (..), Network)
+import Haskoin.Script.CashToken (splitTokenData)
+import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo, undoListOffsets)
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..), isCoin)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxIn (..), TxOut (..), txHash)
 import Haskoin.Util (eitherToMaybe)
+import Sediment.Seeded (Seed, keyed128)
 
 -- | One transaction of a block: its id, its offset and its size in the
 -- block, its size without the marker, the flags and the witness of BIP
@@ -193,6 +191,8 @@ scanRecords ::
   (KnownNetwork n) =>
   -- | the network, which decides the scripts that have an address
   Network n ->
+  -- | the seed of the keys of the addresses
+  Seed ->
   -- | the count of transactions that the block must have
   Int ->
   -- | the height of the block
@@ -211,7 +211,7 @@ scanRecords ::
   -- chain is.
   Maybe ByteString ->
   Either String BlockRecords
-scanRecords network expected height firstTx previous root bytes undoRecord = do
+scanRecords network seed expected height firstTx previous root bytes undoRecord = do
   block <- decodeBlock @n expected bytes
   unless (block.merkleRoot == root) $ Left "the merkle root of the ids is not the one that was given"
   -- The largest number of 32 bits is kept free
@@ -236,13 +236,31 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
   fees <- in64Bits "the fees" (sum (map (.fee) entries))
   let spends = concatMap (.spends) entries
       outputs = [(position, output) | (position, tx) <- zip positions block.txs, output <- tx.outputs]
-      -- The position of an output is its rank among the outputs of the
-      -- block
+      -- For each transaction, what its inputs spend and then what its
+      -- outputs pay. The position of an output is its rank among the
+      -- outputs of the block
       addresses =
-        [ AddressRecord (routeOf network address) address height position output.value.get rank
-        | (rank, (position, output)) <- zip [0 ..] outputs,
-          Just address <- [compactOf network output.script]
+        [ AddressRecord {key, tx = number, amount = output.value.get, output = place}
+        | (number, tx, first, from) <- zip4 numbers block.txs firstOutputs ([] : spent),
+          (place, output) <-
+            [(Nothing, one.output) | one <- from]
+              <> zip (map Just [fromIntegral first ..]) tx.outputs,
+          Just key <- [keyOf network seed output.script]
         ]
+      -- What the unspent outputs need of the others: an output with no
+      -- address that can be spent, and the script of one that has an
+      -- address and a token prefix, which is the script that is not the
+      -- one that is left after it
+      kept =
+        [ KeptOutput height position output.value.get rank offset size
+        | (rank, (position, output), start) <- zip3 [0 ..] outputs scriptStarts,
+          let hasToken = either (const False) (const True) (splitTokenData output.script)
+              prefixed = BitcoinCash == network.chain && hasToken,
+          (offset, size) <- case keyOf network seed output.script of
+            Nothing -> [(0, 0) | isCoin network output.script]
+            Just _ -> [(fromIntegral start, fromIntegral (BS.length output.script)) | prefixed]
+        ]
+      scriptStarts = concat (zipWith (\tx at -> scriptOffsets tx at.offset) block.txs block.records)
   pure
     BlockRecords
       { totals =
@@ -256,7 +274,8 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
               inputCount = sum (map (.inputCount) block.records),
               outputCount = sum (map (.outputCount) block.records),
               spendCount = length spends,
-              addressCount = length addresses
+              addressCount = length addresses,
+              keptCount = length kept
             },
         txPlaces =
           VS.fromList
@@ -267,8 +286,27 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         txs = VS.fromList [TxRow at.txid height position | (position, at) <- zip positions block.records],
         undoOffsets = VS.fromList (map (UndoOffset . fromIntegral) undoOffsets),
         spends = VS.fromList spends,
-        addresses = VS.fromList addresses
+        addresses = VS.fromList addresses,
+        kept = VS.fromList kept
       }
+
+-- | Where the script of each output of a transaction starts, for a
+-- transaction that starts at an offset and has no witness data: Bitcoin
+-- Cash, whose token prefixes this serves, has none.
+scriptOffsets :: Tx n -> Int -> [Int]
+scriptOffsets tx start = zipWith3 (\at size script -> at + 8 + size - BS.length script) starts sizes scripts
+  where
+    scripts = [output.script | output <- tx.outputs]
+    -- the bytes of each script and of its length before it
+    sizes = [BS.length (encode (VarInt (fromIntegral (BS.length script)))) + BS.length script | script <- scripts]
+    starts = scanl (\at size -> at + 8 + size) firstOutput sizes
+    counted n = BS.length (encode (VarInt (fromIntegral n)))
+    firstOutput =
+      start
+        + 4
+        + counted (length tx.inputs)
+        + sum [36 + counted (BS.length input.script) + BS.length input.script + 4 | input <- tx.inputs]
+        + counted (length tx.outputs)
 
 -- | What a transaction that is not a coinbase spends.
 data Entry = Entry
@@ -311,59 +349,16 @@ entry height number tx offset outputs = do
     spent = sum [toInteger output.output.value.get | output <- outputs]
     paid = sum [toInteger output.value.get | output <- tx.outputs]
 
--- | The compact address of an output script on a network, from the
--- address that haskoin-core gives it ('compactOfAddress'), or 'Nothing'
--- for a script that has no address.
-compactOf :: forall n. (KnownNetwork n) => Network n -> ByteString -> Maybe CompactAddress
-compactOf _ script = eitherToMaybe (scriptToAddressBS @n script) >>= compactOfAddress
+-- | The key, under a seed, of the address of an output script on a network,
+-- or 'Nothing' for a script that has no address: that of the address that
+-- haskoin-core gives it ('keyOfAddress').
+keyOf :: forall n. (KnownNetwork n) => Network n -> Seed -> ByteString -> Maybe ShortByteString
+keyOf _ seed script = keyOfAddress seed <$> eitherToMaybe (scriptToAddressBS @n script)
 
--- | The compact address of an address: its serialization by haskoin-core,
--- where a witness program of tag 04 has the 8 bytes of its length, with
--- that length in one byte, padded with zeros to 44 bytes. 'Nothing' for
--- an address of tag 06, which no output script gives.
-compactOfAddress :: (KnownNetwork n) => Address n -> Maybe CompactAddress
-compactOfAddress address = do
-  compact <- case address of
-    WitnessAddress _ _ -> Just (BS.take 2 bytes <> BS.take 1 (BS.drop 9 bytes) <> BS.drop 10 bytes)
-    CashAddress _ _ -> Nothing
-    _ -> Just bytes
-  pure (CompactAddress (toShort (compact <> BS.replicate (compactAddressSize - BS.length compact) 0)))
-  where
-    bytes = encode address
+-- | The key of an address in a database with a seed: the start of the
+-- keyed hash of its serialization by haskoin-core.
+keyOfAddress :: (KnownNetwork n) => Seed -> Address n -> ShortByteString
+keyOfAddress seed = toShort . BS.take addressKeySize . keyed128 seed . encode
 
--- | The route of a compact address on a network: see
--- 'Haskoin.Store.Settled.Kernel.ScanRecords.addressRoute', which this
--- defines again from the table of the classes, in whole numbers.
-routeOf :: Network n -> CompactAddress -> Word32
-routeOf network (CompactAddress short) = fromInteger (start + spread)
-  where
-    bytes = SBS.unpack short
-    -- The class: its rank in the table, and where its hash or program
-    -- starts, for a class that is spread
-    (rank, hashAt) = case bytes of
-      0x00 : _ -> (0, Just 1)
-      0x01 : _ -> (1, Just 1)
-      0x02 : _ -> (2, Just 1)
-      0x03 : _ -> (3, Just 1)
-      0x04 : v : n : _
-        | (v, n) < (1, 32) -> (4, Nothing)
-        | (v, n) == (1, 32) -> (5, Just 3)
-        | otherwise -> (6, Nothing)
-      _ -> (7, Just 1)
-    -- The shares of the classes, in thousandths of 2^32
-    shares
-      | isJust network.bech32Prefix = [300, 200, 220, 60, 10, 190, 10, 10]
-      | otherwise = [800, 150, 4, 4, 4, 4, 4, 30]
-    startOf k = (sum (take k shares) * 2 ^ (32 :: Int)) `div` 1000 :: Integer
-    start = startOf rank
-    width = startOf (rank + 1) - start
-    spread = case hashAt of
-      Nothing -> 0
-      Just at ->
-        let prefix = foldl (\acc b -> acc * 256 + toInteger b) 0 (take 3 (drop at bytes))
-         in (width * prefix) `div` (2 ^ (24 :: Int))
-
--- | The start of an id, from the 32 bytes of the id in the order of the
--- hash.
 prefixOf :: ByteString -> IdPrefix
 prefixOf = IdPrefix . toShort . BS.take idPrefixSize

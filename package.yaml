@@ -89,7 +89,6 @@ library:
   c-sources:
     - cbits/haskoin_store_probe.c
     - cbits/haskoin_store_read.c
-    - cbits/haskoin_store_coins.c
     - cbits/haskoin_store_memory.c
     - cbits/haskoin_store_refs.c
     - cbits/haskoin_store_route.c

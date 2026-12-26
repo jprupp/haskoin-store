@@ -28,7 +28,6 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
-    cbits/haskoin_store_coins.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_read.h
     cbits/haskoin_store_refs.h
@@ -93,7 +92,6 @@ library
       Haskoin.Store.Bootstrap.Node
       Haskoin.Store.Bootstrap.Numbers
       Haskoin.Store.Bootstrap.Rows
-      Haskoin.Store.Bootstrap.Spread
       Haskoin.Store.Bootstrap.Survey
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
@@ -178,12 +176,12 @@ library
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
-      Haskoin.Store.Settled.Build.BlocksFile
-      Haskoin.Store.Settled.Build.BucketFiles
+      Haskoin.Store.Settled.Build.CountedChain
       Haskoin.Store.Settled.Build.Doubt
       Haskoin.Store.Settled.Build.Drive
       Haskoin.Store.Settled.Build.Machine
       Haskoin.Store.Settled.Build.Numbers
+      Haskoin.Store.Settled.Build.Packed
       Haskoin.Store.Settled.Build.Scan
       Haskoin.Store.Settled.Build.ScanFiles
       Haskoin.Store.Settled.Build.ScanPlan
@@ -194,9 +192,7 @@ library
       Haskoin.Store.Settled.Build.Tasks
       Haskoin.Store.Settled.Build.Twins
       Haskoin.Store.Settled.Build.UnspentBits
-      Haskoin.Store.Settled.Files.Blocks
       Haskoin.Store.Settled.Files.Spenders
-      Haskoin.Store.Settled.Kernel.Coins
       Haskoin.Store.Settled.Kernel.Route
       Haskoin.Store.Settled.Kernel.Scan
       Haskoin.Store.Settled.Kernel.ScanRecords
@@ -251,7 +247,6 @@ library
   c-sources:
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_read.c
-      cbits/haskoin_store_coins.c
       cbits/haskoin_store_memory.c
       cbits/haskoin_store_refs.c
       cbits/haskoin_store_route.c
@@ -420,8 +415,8 @@ test-suite spec
       Haskoin.Store.Bootstrap.EqualSpec
       Haskoin.Store.Bootstrap.KeyBucketsSpec
       Haskoin.Store.Bootstrap.MemorySpec
+      Haskoin.Store.Bootstrap.PartRecords
       Haskoin.Store.Bootstrap.RowsSpec
-      Haskoin.Store.Bootstrap.SpreadSpec
       Haskoin.Store.Bootstrap.SurveySpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CheckSpec
@@ -498,11 +493,11 @@ test-suite spec
       Haskoin.Store.ResolveSpec
       Haskoin.Store.Services
       Haskoin.Store.ServicesSpec
-      Haskoin.Store.Settled.Build.BlocksFileSpec
-      Haskoin.Store.Settled.Build.BucketFilesSpec
+      Haskoin.Store.Settled.Build.CountedChainSpec
       Haskoin.Store.Settled.Build.DoubtSpec
       Haskoin.Store.Settled.Build.DriveSpec
       Haskoin.Store.Settled.Build.MachineSpec
+      Haskoin.Store.Settled.Build.PackedSpec
       Haskoin.Store.Settled.Build.Runs
       Haskoin.Store.Settled.Build.ScanFilesSpec
       Haskoin.Store.Settled.Build.ScanPlanSpec
@@ -515,10 +510,8 @@ test-suite spec
       Haskoin.Store.Settled.Build.TasksSpec
       Haskoin.Store.Settled.Build.TwinsSpec
       Haskoin.Store.Settled.Build.UnspentBitsSpec
-      Haskoin.Store.Settled.Files.BlocksSpec
       Haskoin.Store.Settled.Files.SpendersSpec
       Haskoin.Store.Settled.Hex
-      Haskoin.Store.Settled.Kernel.CoinsSpec
       Haskoin.Store.Settled.Kernel.RouteSpec
       Haskoin.Store.Settled.Kernel.ScanRecordsSpec
       Haskoin.Store.Settled.Kernel.ScanSpec
@@ -527,7 +520,7 @@ test-suite spec
       Haskoin.Store.Settled.RegtestData
       Haskoin.Store.Settled.RegtestReads
       Haskoin.Store.Settled.Scan.ByHand
-      Haskoin.Store.Settled.Scan.CompactCases
+      Haskoin.Store.Settled.Scan.KeyCases
       Haskoin.Store.Settled.Scan.PlanSpec
       Haskoin.Store.Settled.Scan.RecordCases
       Haskoin.Store.Settled.Scan.Reference

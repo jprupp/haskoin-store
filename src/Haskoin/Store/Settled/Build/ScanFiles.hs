@@ -10,37 +10,42 @@
 --
 -- == The files
 --
--- All but @txs.dat@ are temporary: the later steps of the bootstrap read them and
--- delete them, and the bootstrap deletes the folder at its end. The folder
--- of the build holds the index files and a folder of steps:
+-- All are temporary: the later steps of the bootstrap read them and delete
+-- them, and the bootstrap deletes the folder at its end:
 --
--- > INDEX/txs.dat                 the place of each transaction
--- > BUILD/scan/txids.dat          the start of the id of each transaction
 -- > BUILD/scan/totals.dat         the totals of each block
--- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
--- > BUILD/scan/fundings/00000.dat the outputs with an address of a block file
--- > BUILD/scan/facts/00000.dat    what the blocks of a block file need for their rows
+-- > BUILD/scan/spends/00000.dat   the spend records of a scan
+-- > BUILD/scan/addresses/00000.dat the address records of a bucket
+-- > BUILD/scan/kept/00000.dat     what the coins of a block file need besides
+-- > BUILD/scan/scripts/00000.dat  the scripts with a token prefix of a block file
+-- > BUILD/scan/records.dat        the id and the place of each transaction, for the database
+-- > BUILD/scan/ids.dat            the records of the index of the ids
 -- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
 --
--- * @txs.dat@ and @txids.dat@ are flat: the record of a transaction is
---   at 8 times its number. A record of @txs.dat@ is a
---   t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace', and one of
---   @txids.dat@ the first 8 bytes of an id.
--- * @totals.dat@ is flat too: the record of a block is at 52 times its
+-- * @totals.dat@ is flat: the record of a block is at 56 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
--- * A file of spends holds whole spend records, in no order, 24 bytes
---   each, as "Haskoin.Store.Settled.Scan.BuildRecord" lays them out, every
---   number with its most significant byte first.
--- * A file of fundings holds the 68-byte address records of the outputs
---   of one block file ('fundingsFile'), and a file of facts the
---   t'Haskoin.Store.Bootstrap.Blocks.BlockFacts' of its blocks
---   ('factsFile'): the spread and the rows of the blocks read them by
---   block file.
+-- * A file of spends holds spend records, and a file of a bucket address
+--   records, both packed: "Haskoin.Store.Settled.Build.Packed" says how, and
+--   "Haskoin.Store.Settled.Scan.BuildRecord" what a record holds.
+-- * The spend records are in no order. Each scan writes those that it finds
+--   to one file, a piece at a time, and a piece is of one range of heights:
+--   the marker says with a t'Piece' where each piece of a range is.
+-- * The address records are in buckets, a file each ('addressesFile'): a
+--   bucket has all the records of an even part of the keys of the addresses,
+--   in no order, and the buckets rise with the keys.
+-- * @records.dat@ is the @txs@ table of the database, the record of a
+--   transaction at the place of its number, and @ids.dat@ has the records
+--   that its index of the ids is made of, in the same order
+--   ("Haskoin.Store.Database.Schema").
+-- * A file of kept outputs holds a t'Haskoin.Store.Settled.Scan.BuildRecord.KeptOutput'
+--   of 28 bytes for each output that the scan keeps ('keptFile'), and the
+--   file of scripts with the same number the scripts that they name, one
+--   after the other ('scriptsFile').
 -- * @settled.dat@ is there only when the chain has a block of a doubt
 --   ('Haskoin.Store.NodeFiles.ChainMap.Doubt'): it names the undo record
 --   that the scan chose for each such block, a t'SettledUndo'.
 --
--- The file of a range of heights holds the spend records of the outputs
+-- The pieces of a range of heights hold the spend records of the outputs
 -- that the blocks of the range made, whichever block spends them.
 --
 -- == What the step leaves
@@ -56,11 +61,12 @@ module Haskoin.Store.Settled.Build.ScanFiles
     ScanFolders (..),
     ScanSettings (..),
     scanFolder,
-    txsFile,
-    txIdsFile,
     totalsFile,
-    fundingsFile,
-    factsFile,
+    addressesFile,
+    keptFile,
+    scriptsFile,
+    txRecordsFile,
+    idRecordsFile,
     spendsFolder,
     spendsFile,
 
@@ -73,6 +79,7 @@ module Haskoin.Store.Settled.Build.ScanFiles
 
     -- * What the step leaves
     Marker (..),
+    Piece (..),
 
     -- * Records read back
     storedRecords,
@@ -86,6 +93,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Bytewise (getLE, putByteString, putLE, runGet, runPut)
+import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
@@ -124,15 +132,6 @@ data ScanSettings = ScanSettings
 scanFolder :: ScanFolders -> FilePath
 scanFolder folders = folders.build </> "scan"
 
--- | The file of transactions of the index, which step 2 writes at its
--- final place.
-txsFile :: ScanFolders -> FilePath
-txsFile folders = folders.index </> "txs.dat"
-
--- | The starts of the ids, by transaction number.
-txIdsFile :: ScanFolders -> FilePath
-txIdsFile folders = scanFolder folders </> "txids.dat"
-
 -- | The totals of the blocks, by height.
 totalsFile :: ScanFolders -> FilePath
 totalsFile folders = scanFolder folders </> "totals.dat"
@@ -143,8 +142,8 @@ totalsFile folders = scanFolder folders </> "totals.dat"
 --
 -- The map cannot tell which of the records of a doubt is the one of a
 -- block, and only a scan of the block can
--- ("Haskoin.Store.Settled.Build.Doubt"). The table of blocks of the index
--- names the undo record of each block, and step 3 writes it from the
+-- ("Haskoin.Store.Settled.Build.Doubt"). The table of blocks names the
+-- undo record of each block, and step 3 takes the blocks from the
 -- map, so step 2 leaves it what it found.
 data SettledUndo = SettledUndo
   { -- | the height of the block
@@ -205,26 +204,51 @@ readSettled folders = do
   where
     path = settledFile folders
 
--- | The fundings of the blocks of a block file of the node, by its
--- number: the address records of the scan
--- (@struct haskoin_store_scan_address@), in the order of the heights of
--- their blocks. The spread reads them with the spenders of the same
--- outputs ("Haskoin.Store.Bootstrap.Rows").
-fundingsFile :: ScanFolders -> Int -> FilePath
-fundingsFile folders file = scanFolder folders </> "fundings" </> printf "%05d.dat" file
+-- | The address records of a bucket, by its number, from 0: packed blocks
+-- ("Haskoin.Store.Settled.Build.Packed"), in no order.
+addressesFile :: ScanFolders -> Int -> FilePath
+addressesFile folders bucket = scanFolder folders </> "addresses" </> printf "%05d.dat" bucket
 
--- | What the scan learns of each block of a block file of the node, by
--- its number, for the rows of the blocks ("Haskoin.Store.Bootstrap.Blocks").
-factsFile :: ScanFolders -> Int -> FilePath
-factsFile folders file = scanFolder folders </> "facts" </> printf "%05d.dat" file
+-- | The outputs of the blocks of a block file that the scan keeps for the
+-- unspent outputs ("Haskoin.Store.Bootstrap.Coins"), in the order of the
+-- blocks and of their outputs.
+keptFile :: ScanFolders -> Int -> FilePath
+keptFile folders file = scanFolder folders </> "kept" </> printf "%05d.dat" file
+
+-- | The scripts of the kept outputs that have one, in their order, with
+-- nothing between them. Empty but on Bitcoin Cash.
+scriptsFile :: ScanFolders -> Int -> FilePath
+scriptsFile folders file = scanFolder folders </> "scripts" </> printf "%05d.dat" file
+
+-- | The table of the transactions, as the database has it: the id and the
+-- place of each, by its number.
+txRecordsFile :: ScanFolders -> FilePath
+txRecordsFile folders = scanFolder folders </> "records.dat"
+
+-- | The records of the index of the ids, by transaction number: the key of
+-- the id, then the number.
+idRecordsFile :: ScanFolders -> FilePath
+idRecordsFile folders = scanFolder folders </> "ids.dat"
 
 -- | The folder of the files of the spend records.
 spendsFolder :: ScanFolders -> FilePath
 spendsFolder folders = scanFolder folders </> "spends"
 
--- | The spend records of a range of heights, by its rank, from 0.
+-- | The spend records that a scan wrote, by its rank, from 0.
 spendsFile :: ScanFolders -> Int -> FilePath
-spendsFile folders range = spendsFolder folders </> printf "%05d.dat" range
+spendsFile folders rank = spendsFolder folders </> printf "%05d.dat" rank
+
+-- | A piece of a file of spend records: one block of packed records
+-- ("Haskoin.Store.Settled.Build.Packed"), all of one range of heights.
+data Piece = Piece
+  { -- | the rank of the scan that wrote it, which names its file
+    file :: !Int,
+    -- | the offset of its first byte in that file
+    offset :: !Int,
+    -- | its bytes
+    size :: !Int
+  }
+  deriving (Eq, Show)
 
 -- | What a complete step 2 leaves for the steps after it.
 data Marker = Marker
@@ -233,25 +257,29 @@ data Marker = Marker
     -- | The hash of that block: the chain that the files describe. A
     -- later step works on the chain that ends there, and on no other.
     tipHash :: !BlockHash,
-    -- | the transactions of the chain: the records of @txs.dat@ and of
-    -- @txids.dat@
+    -- | the transactions of the chain: the records of @records.dat@ and
+    -- of @ids.dat@
     transactions :: !Int,
     -- | the inputs of the chain, those of the coinbases too
     inputs :: !Int,
     -- | the outputs of the chain: the records that @spenders.dat@ will
     -- have
     outputs :: !Int,
+    -- | the address records of each bucket
+    addressCounts :: !(VU.Vector Int),
     -- | The first height of each range of heights, rising, from 0. A
     -- range ends before the next one starts, and the last one at the
     -- tip.
     heightRanges :: !(VU.Vector BlockHeight),
-    -- | the records in the file of each range of heights
-    spendCounts :: !(VU.Vector Int)
+    -- | the spend records of each range of heights
+    spendCounts :: !(VU.Vector Int),
+    -- | the pieces that hold the spend records of each range of heights
+    spendPieces :: !(V.Vector [Piece])
   }
   deriving (Eq, Show)
 
 -- | The records of the bytes of a file that holds whole records of one
--- kind, such as a file of spends: a copy. 'Nothing' when the bytes are not
+-- kind, such as a file of kept outputs: a copy. 'Nothing' when the bytes are not
 -- a whole count of records. For a file that fits in memory twice.
 storedRecords :: forall a. (Storable a) => ByteString -> Maybe (VS.Vector a)
 storedRecords bytes

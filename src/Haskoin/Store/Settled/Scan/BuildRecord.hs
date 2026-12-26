@@ -24,9 +24,12 @@
 -- * t'UndoOffset': where the coins that each transaction spends start in
 --   the undo data of its block, so that they are a read of their own.
 -- * t'SpendRecord': which output each input spends, for the spenders.
--- * t'AddressRecord': which outputs pay to each address, for the
---   histories, the balances and the unspent outputs. The transactions
---   that spend from an address come from the spenders of its outputs.
+-- * t'AddressRecord': what each output pays to an address and what each
+--   input spends from one, for the histories, the balances and the unspent
+--   outputs.
+-- * t'KeptOutput': what the unspent outputs need besides: the outputs
+--   that can be spent and have no address, and the scripts with a token
+--   prefix.
 --
 -- A value on the Haskell heap for each would cost more than the scan
 -- itself. So the scanner kernel in C writes them into arrays, the later
@@ -62,12 +65,15 @@
 -- * a t'SpendRecord' is the height, the start of the id, the index of the
 --   output, the spender and its input: its first 12 bytes sort the spends
 --   of a range of heights by block, then by id;
--- * a t'AddressRecord' is the route, the compact address, then the
---   inverted height and position: its first 56 bytes sort the outputs of
---   each address, the newest first.
+-- * a t'AddressRecord' is the key of the address, then the inverted number
+--   of the transaction: its first 16 bytes sort the history of each
+--   address, the newest first.
 --
--- The first 4 bytes of a spend record are the number that names its
--- bucket, the height ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
+-- A t'KeptOutput' is not sorted, and has the same order of bytes.
+--
+-- The first 4 bytes of a record name its bucket: the height of a spend
+-- record, and the start of the key of an address record
+-- ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
 -- records that only turned their bytes is what this layout saves.
 --
 -- A t'TxPlace' and a t'UndoOffset' are not sorted: they are read back by
@@ -88,9 +94,8 @@ module Haskoin.Store.Settled.Scan.BuildRecord
 
     -- * The records of an input or an output
     SpendRecord (..),
-    CompactAddress (..),
-    compactAddressSize,
     AddressRecord (..),
+    KeptOutput (..),
 
     -- * The scan of a block
     BlockResult (..),
@@ -106,7 +111,7 @@ import Data.Maybe (fromMaybe)
 import Data.String (IsString (..))
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Marshal.Utils (copyBytes, fillBytes)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHeight)
@@ -259,103 +264,83 @@ instance Storable SpendRecord where
     pokeNumber MostFirst p 16 4 spend.spender
     pokeNumber MostFirst p 20 4 spend.input
 
--- | The compact address of an output script: the serialization of its
--- address in haskoin-core (@Serial Address@), with the length of a
--- witness program of version 1 to 16 in one byte where haskoin-core
--- writes it in eight, and zeros after it up to 'compactAddressSize'
--- bytes. A tag byte, then:
---
--- * @00@, a key hash: its 20 bytes;
--- * @01@, a script hash: its 20 bytes;
--- * @02@, a witness program of version 0 and 20 bytes;
--- * @03@, a witness program of version 0 and 32 bytes;
--- * @04@, a witness program of version 1 to 16: the version, one byte of
---   length (2 to 40), the program;
--- * @05@, a script hash of 256 bits, on Bitcoin Cash: its 32 bytes.
---
--- Its bytes sort as the serializations do, so the address records sort
--- as the keys of the database that are written from them, with the
--- length of eight bytes put back. A record of fixed size is the reason
--- for the short length: the serialization is up to 50 bytes, and the
--- longest compact address 43. The C header says more, and
--- 'Haskoin.Store.Settled.Kernel.ScanRecords.compactAddress' computes it.
---
--- It is ordered as its bytes are. It shows and reads as the hex of its
--- bytes; a literal that is not hex is a mistake in the program and stops
--- it, and one that is short is padded with zeros.
-newtype CompactAddress = CompactAddress ShortByteString
-  deriving (Eq, Ord)
-
--- | The hex of the 44 bytes, in quotes.
-instance Show CompactAddress where
-  showsPrec _ (CompactAddress bytes) = shows (encodeHex (fromShort bytes))
-
--- | From the hex of the bytes, padded with zeros to 44.
-instance IsString CompactAddress where
-  fromString hex = CompactAddress (padded (toShort parsed))
-    where
-      parsed = fromMaybe (error ("not the hex of a compact address: " <> hex)) (decodeHex (fromString hex))
-      padded short = short <> SBS.replicate (compactAddressSize - SBS.length short) 0
-
-instance Storable CompactAddress where
-  sizeOf _ = compactAddressSize
-  alignment _ = 1
-  peek p = CompactAddress <$> peekBytes p 0 compactAddressSize
-  poke p (CompactAddress bytes) = do
-    fillBytes p 0 compactAddressSize
-    pokeBytes p 0 compactAddressSize bytes
-
--- | Bytes of a compact address.
-compactAddressSize :: Int
-compactAddressSize = 44
-
--- | An output that pays to an address.
--- @struct haskoin_store_scan_address@, 68 bytes: the route, the compact
--- address, the height and the position of its transaction inverted as in
--- a t'TxRow', the amount and the output, each number with its most
--- significant byte first. The first 56 bytes sort the outputs of an
--- address, the newest transaction first.
---
--- Only the outputs have records: the transactions that spend from an
--- address are found from the spenders of its outputs, which the join of
--- the spend records gives.
+-- | What a transaction pays to an address with one output, or spends from
+-- it with one input. @struct haskoin_store_scan_address@, 28 bytes: the key
+-- of the address, the number of the transaction inverted, the amount, and
+-- the position of the output, each number with its most significant byte
+-- first. So the records sort by address, the newest transaction first.
 data AddressRecord = AddressRecord
-  { -- | 'Haskoin.Store.Settled.Kernel.ScanRecords.addressRoute' of the
-    -- address: the number that names its bucket, and that keeps the order
-    -- of the addresses
-    route :: !Word32,
-    address :: !CompactAddress,
-    -- | the height of the block of the transaction
-    height :: !BlockHeight,
-    -- | the position of the transaction in its block
-    position :: !Word32,
+  { -- | the 12 bytes of the key of the address in the database
+    -- ('Haskoin.Store.Settled.Kernel.ScanRecords.scriptKey')
+    key :: !ShortByteString,
+    -- | the number of the transaction that pays or spends
+    tx :: !Word32,
     -- | the amount of the output in satoshis
     amount :: !Word64,
-    -- | The position of the output among the outputs of its block: the
+    -- | For an output, its position among the outputs of its block: the
     -- count of the outputs of the transactions before, plus its index in
-    -- its transaction.
-    output :: !Word32
+    -- its transaction. 'Nothing' for an input.
+    output :: !(Maybe Word32)
   }
   deriving (Eq, Show)
 
 instance Storable AddressRecord where
-  sizeOf _ = 68
+  sizeOf _ = 28
   alignment _ = 1
   peek p = do
-    route <- peekNumber MostFirst p 0 4
-    address <- peek (p `plusPtr` 4)
-    height <- complement <$> peekNumber MostFirst p 48 4
-    position <- complement <$> peekNumber MostFirst p 52 4
-    amount <- peekNumber MostFirst p 56 8
-    output <- peekNumber MostFirst p 64 4
-    pure AddressRecord {route, address, height, position, amount, output}
+    key <- peekBytes p 0 12
+    tx <- complement <$> peekNumber MostFirst p 12 4
+    amount <- peekNumber MostFirst p 16 8
+    output <- peekNumber MostFirst p 24 4
+    pure AddressRecord {key, tx, amount, output = if output == maxBound then Nothing else Just output}
   poke p record = do
-    pokeNumber MostFirst p 0 4 record.route
-    poke (p `plusPtr` 4) record.address
-    pokeNumber MostFirst p 48 4 (complement record.height)
-    pokeNumber MostFirst p 52 4 (complement record.position)
-    pokeNumber MostFirst p 56 8 record.amount
-    pokeNumber MostFirst p 64 4 record.output
+    pokeBytes p 0 12 record.key
+    pokeNumber MostFirst p 12 4 (complement record.tx)
+    pokeNumber MostFirst p 16 8 record.amount
+    pokeNumber MostFirst p 24 4 (fromMaybe maxBound record.output)
+
+-- | An output that the unspent outputs of the database need more of than
+-- its address record says. @struct haskoin_store_scan_kept@, 28 bytes: the
+-- fields in their order, each number with its most significant byte first.
+--
+-- Either the output has no address and can be spent: it counts among the
+-- unspent outputs of the node, and in no table. Or it has an address and a
+-- token prefix (Bitcoin Cash): its script cannot be made again from the
+-- address.
+data KeptOutput = KeptOutput
+  { height :: !BlockHeight,
+    -- | the position of the transaction in its block
+    position :: !Word32,
+    -- | the amount of the output in satoshis
+    amount :: !Word64,
+    -- | the position of the output among the outputs of its block, as in an
+    -- t'AddressRecord'
+    output :: !Word32,
+    -- | Where the script starts in the block, with its token prefix, and
+    -- its bytes: both 0 for an output with no address.
+    scriptOffset :: !Word32,
+    scriptSize :: !Word32
+  }
+  deriving (Eq, Show)
+
+instance Storable KeptOutput where
+  sizeOf _ = 28
+  alignment _ = 1
+  peek p = do
+    height <- peekNumber MostFirst p 0 4
+    position <- peekNumber MostFirst p 4 4
+    amount <- peekNumber MostFirst p 8 8
+    output <- peekNumber MostFirst p 16 4
+    scriptOffset <- peekNumber MostFirst p 20 4
+    scriptSize <- peekNumber MostFirst p 24 4
+    pure KeptOutput {height, position, amount, output, scriptOffset, scriptSize}
+  poke p kept = do
+    pokeNumber MostFirst p 0 4 kept.height
+    pokeNumber MostFirst p 4 4 kept.position
+    pokeNumber MostFirst p 8 8 kept.amount
+    pokeNumber MostFirst p 16 4 kept.output
+    pokeNumber MostFirst p 20 4 kept.scriptOffset
+    pokeNumber MostFirst p 24 4 kept.scriptSize
 
 -- | Which byte of a number comes first in a record.
 data ByteOrder
@@ -367,22 +352,28 @@ data ByteOrder
 -- | The number in this count of bytes at a place of a record. It is read
 -- byte by byte, so the byte order of the processor does not matter.
 peekNumber :: (Bits n, Num n) => ByteOrder -> Ptr a -> Int -> Int -> IO n
-peekNumber order p at width =
-  foldl' (\number byte -> number `shiftL` 8 .|. fromIntegral (byte :: Word8)) 0
-    <$> mapM (peekByteOff p) (mostFirst order at width)
+peekNumber order p at width = go 0 0
+  where
+    go rank !number
+      | rank == width = pure number
+      | otherwise = do
+          byte <- peekByteOff p (placeOf order at width rank) :: IO Word8
+          go (rank + 1) (number `shiftL` 8 .|. fromIntegral byte)
+{-# INLINE peekNumber #-}
 
 -- | Writes a number in this count of bytes at a place of a record.
 pokeNumber :: (Bits n, Integral n) => ByteOrder -> Ptr a -> Int -> Int -> n -> IO ()
 pokeNumber order p at width number =
-  forM_ (zip (mostFirst order at width) [width - 1, width - 2 ..]) $ \(place, rank) ->
-    pokeByteOff p place (fromIntegral (number `shiftR` (8 * rank)) :: Word8)
+  forM_ [0 .. width - 1] $ \rank ->
+    pokeByteOff p (placeOf order at width rank) (fromIntegral (number `shiftR` (8 * (width - 1 - rank))) :: Word8)
 
--- | The places of the bytes of a number, from its most significant byte
--- to its least.
-mostFirst :: ByteOrder -> Int -> Int -> [Int]
-mostFirst order at width = case order of
-  MostFirst -> [at .. at + width - 1]
-  LeastFirst -> [at + width - 1, at + width - 2 .. at]
+-- | The place of the byte of a number of this rank, where 0 is its most
+-- significant byte.
+placeOf :: ByteOrder -> Int -> Int -> Int -> Int
+placeOf order at width rank = case order of
+  MostFirst -> at + rank
+  LeastFirst -> at + width - 1 - rank
+{-# INLINE placeOf #-}
 
 -- | This count of bytes at a place of a record.
 peekBytes :: Ptr a -> Int -> Int -> IO ShortByteString
@@ -426,25 +417,33 @@ data BlockResult = BlockResult
     -- its first transaction, which has one input in a block of a chain.
     spendCount :: !Int,
     -- | the t'AddressRecord' of the block
-    addressCount :: !Int
+    addressCount :: !Int,
+    -- | the t'KeptOutput' of the block
+    keptCount :: !Int
   }
   deriving (Eq, Show)
 
 -- | The totals of a block as the first build keeps them in a file until
--- it writes the table of blocks: 52 bytes, each number with its least
+-- it writes the table of blocks: 56 bytes, each number with its least
 -- significant byte first. The amount, the amount of the coinbase and the
--- fees are 8 bytes each, at bytes 0, 8 and 16, and the 7 counts follow
+-- fees are 8 bytes each, at bytes 0, 8 and 16, and the 8 counts follow
 -- in the order of the fields, 4 bytes each. A count that does not fit in
 -- 4 bytes cannot be: a block has fewer than 2^32 bytes.
 instance Storable BlockResult where
-  sizeOf _ = 52
+  sizeOf _ = 56
   alignment _ = 1
   peek p = do
     amount <- peekNumber LeastFirst p 0 8
     coinbaseAmount <- peekNumber LeastFirst p 8 8
     fees <- peekNumber LeastFirst p 16 8
-    [baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, addressCount] <-
-      mapM (\at -> fromIntegral <$> (peekNumber LeastFirst p at 4 :: IO Word32)) [24, 28 .. 48]
+    baseSize <- peekNumber LeastFirst p 24 4
+    txCount <- peekNumber LeastFirst p 28 4
+    witnessTxCount <- peekNumber LeastFirst p 32 4
+    inputCount <- peekNumber LeastFirst p 36 4
+    outputCount <- peekNumber LeastFirst p 40 4
+    spendCount <- peekNumber LeastFirst p 44 4
+    addressCount <- peekNumber LeastFirst p 48 4
+    keptCount <- peekNumber LeastFirst p 52 4
     pure
       BlockResult
         { amount,
@@ -456,7 +455,8 @@ instance Storable BlockResult where
           inputCount,
           outputCount,
           spendCount,
-          addressCount
+          addressCount,
+          keptCount
         }
   poke p totals = do
     pokeNumber LeastFirst p 0 8 totals.amount
@@ -472,7 +472,8 @@ instance Storable BlockResult where
           totals.inputCount,
           totals.outputCount,
           totals.spendCount,
-          totals.addressCount
+          totals.addressCount,
+          totals.keptCount
         ]
 
 -- | What the scan of one block with its undo record gives: its totals and
@@ -494,7 +495,10 @@ data BlockRecords = BlockRecords
     undoOffsets :: !(VS.Vector UndoOffset),
     -- | one for each input but the one of the coinbase
     spends :: !(VS.Vector SpendRecord),
-    -- | one for each output that has an address
-    addresses :: !(VS.Vector AddressRecord)
+    -- | one for each output that has an address, and for each input that
+    -- spends one
+    addresses :: !(VS.Vector AddressRecord),
+    -- | the outputs that the scan keeps for the unspent outputs
+    kept :: !(VS.Vector KeptOutput)
   }
   deriving (Eq, Show)

@@ -31,10 +31,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 
 - **The first build of the database is faster.** The history of the addresses
-  was most of it: each spend read its spender at a random place of
-  the drive. It now travels with the outputs, and every step reads its files
-  from start to end. The first 389,396 blocks of Bitcoin took 12 minutes in
-  place of 21, on two processors
+  was most of it: each spend read its spender at a random place of the drive.
+  The scan of the blocks now writes it, outputs and spends, sorted into files by
+  address, and every step reads its files from start to end. The node's block files are read once, not twice
+  (on Bitcoin Cash once more, for the tokens): the unspent outputs come from the same step as the
+  history. The tables of the addresses and of the unspent outputs are written
+  on every core at the same time. The temporary files of the spends and the
+  outputs are packed, to about half their size, and the node's files are read
+  past the cache of the system. The tables of the transactions
+  are written by the scan of the blocks itself, and the index of the ids and
+  the table of the blocks on every core, at the same time
   ([docs/bootstrap.md](docs/bootstrap.md)).
 - **Lists are sent while they are read from disk**, and are never held whole
   in memory: `/transactions` and `/transactions/raw`, `/blocks`,

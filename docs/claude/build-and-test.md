@@ -134,7 +134,7 @@ Read this when you build, run or write tests.
   client, has passed again with the same seed; its cause is not known. Run
   the test again before taking such a failure for a fault of the change.
 - A change to a header of `cbits/` alone recompiles no `.c` that
-  includes it, and a stale object fails the bootstrap with funding records
+  includes it, and a stale object fails the bootstrap with address records
   that name no transaction. Touch each `.c` that includes the header.
 - A change to the size of a record of the scan changes literal figures
   in `ScanPlanSpec`, `PlanSpec`, `ScanFilesSpec`,

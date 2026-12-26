@@ -5,8 +5,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- What the steps of the first build ask of the drive, beside the bucket
--- files of "Haskoin.Store.Settled.Build.BucketFiles".
+-- What the steps of the first build ask of the drive.
 --
 -- == The problem
 --
@@ -31,32 +30,40 @@ module Haskoin.Store.Settled.Build.Drive
     writeAt,
     withFd,
 
+    -- * Files written from start to end
+    Appender,
+    withAppender,
+    writeNext,
+    SharedAppenders,
+    withAppenders,
+    appendTo,
+
     -- * Memory
     withMemory,
-    Arena,
-    withArena,
-    release,
+    withReadMemory,
 
     -- * A file read whole
-    readStartWith,
+    readStart,
 
     -- * Time
     timed,
   )
 where
 
-import Control.Exception (IOException, bracket, mask_, throwIO, try)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (void, when)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Set qualified as Set
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Vector qualified as V
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import GHC.Clock (getMonotonicTime)
+import Sediment.Drive (mallocForReads, readFileStart, startToDrive)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (..), fileAdvise, fileAllocate)
-import System.Posix.Files (fileSize, getFdStatus, setFdSize)
+import System.Posix.Files (setFdSize)
 import System.Posix.IO
   ( OpenFileFlags (..),
     OpenMode (ReadOnly, WriteOnly),
@@ -121,10 +128,8 @@ readAt path descriptor at memory size = do
 -- system takes no byte, as on a drive that is full: the path is for
 -- that message.
 --
--- Unlike a write at the end of a bucket file
--- ('Haskoin.Store.Settled.Build.BucketFiles.writeWhole'), a write at a place
--- that the system cut short is completed by a second call: nobody else
--- writes these bytes of the file.
+-- A write that the system cut short is completed by a second call: nobody
+-- else writes these bytes of the file.
 writeAt :: FilePath -> Fd -> Int -> Ptr Word8 -> Int -> IO ()
 writeAt path descriptor at bytes size = do
   _ <- fdSeek descriptor AbsoluteSeek (fromIntegral at)
@@ -150,89 +155,101 @@ writeAt path descriptor at bytes size = do
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
 
--- | Memory of the C heap that is freed when the run ends, however it
--- ends: the files that the readers load pass from thread to thread, and
--- a run that fails stops its threads wherever they are.
-newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
+-- | A new file that one thread writes from its start to its end.
+--
+-- The system is told to start to write each part of the file to the drive as
+-- soon as there is a mebibyte of it. Left alone, it keeps what is
+-- written in memory until a share of the memory is full of it, and then stops
+-- every thread that writes until the drive has caught up: the scan, which
+-- writes faster than that, stood still for half of its time.
+data Appender = Appender
+  { path :: !FilePath,
+    descriptor :: !Fd,
+    -- | the bytes written so far
+    end :: !(IORef Int),
+    -- | those of them that the drive was told of
+    started :: !(IORef Int)
+  }
 
--- | Runs an action with an arena, and frees what it still holds.
-withArena :: (Arena -> IO a) -> IO a
-withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
+-- | Runs an action with a new file. A file that exists stops it.
+withAppender :: FilePath -> (Appender -> IO a) -> IO a
+withAppender path action =
+  bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
+    end <- newIORef 0
+    started <- newIORef 0
+    let file = Appender {path, descriptor, end, started}
+    result <- action file
+    readIORef end >>= startUntil file
+    pure result
 
--- | This count of bytes of an arena.
-allocate :: Arena -> Int -> IO (Ptr Word8)
-allocate (Arena live) size = mask_ $ do
-  memory <- mallocBytes (max 1 size)
-  atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
-  pure memory
+-- | Writes this count of bytes at the end of the file, and gives the place
+-- of the first.
+writeNext :: Appender -> Ptr Word8 -> Int -> IO Int
+writeNext file bytes size = do
+  at <- readIORef file.end
+  writeAt file.path file.descriptor at bytes size
+  writeIORef file.end (at + size)
+  started <- readIORef file.started
+  -- Whole pages only: the next bytes go to the page that is not full
+  when (at + size - started >= startedAtOnce) (startUntil file ((at + size) `div` pageBytes * pageBytes))
+  pure at
+  where
+    pageBytes = 4096
 
--- | Frees memory of an arena. Nothing may read it after the call.
-release :: Arena -> Ptr Word8 -> IO ()
-release (Arena live) memory = mask_ $ do
-  held <- atomicModifyIORef' live (\held -> (Set.delete memory held, Set.member memory held))
-  when held (free memory)
+-- | New files that several threads write at the end of, each with a lock.
+newtype SharedAppenders = SharedAppenders (V.Vector (MVar Appender))
+
+-- | Runs an action with these new files, which stay open until it ends.
+withAppenders :: [FilePath] -> (SharedAppenders -> IO a) -> IO a
+withAppenders paths action = go paths []
+  where
+    go [] files = SharedAppenders . V.fromList <$> mapM newMVar (reverse files) >>= action
+    go (path : rest) files = withAppender path $ \file -> go rest (file : files)
+
+-- | Writes this count of bytes at the end of the file of this index.
+appendTo :: SharedAppenders -> Int -> Ptr Word8 -> Int -> IO ()
+appendTo (SharedAppenders files) index bytes size =
+  withMVar (files V.! index) $ \file -> void (writeNext file bytes size)
+
+-- | Has the system start to write the file to the drive up to a place.
+startUntil :: Appender -> Int -> IO ()
+startUntil file place = do
+  started <- readIORef file.started
+  startToDrive file.descriptor started (place - started)
+  writeIORef file.started place
+
+-- | The bytes that an t'Appender' has the system write to the drive at
+-- once: 1 MiB.
+startedAtOnce :: Int
+startedAtOnce = 1024 * 1024
+
+-- | Runs an action with memory of the C heap that 'readStart' reads this
+-- count of bytes into, and frees it.
+withReadMemory :: Int -> (Ptr Word8 -> IO a) -> IO a
+withReadMemory size = bracket (mallocForReads size) free
 
 -- | Reads the first bytes of a file, this count at most, into memory of
--- an arena: the memory and the count of the bytes read. A file that
--- nothing is wanted from is not opened: a chain of one block has no undo
--- record, and its folder may have no undo file.
+-- 'withReadMemory' that has the room: the count of the bytes read, which
+-- is less only when the file is shorter. A file that nothing is wanted
+-- from is not opened: a chain of one block has no undo record, and its
+-- folder may have no undo file.
 --
--- The file is read through its descriptor, with calls that leave the
--- other threads of the program free: a read through a
--- 'System.IO.Handle' holds one of the few threads of the runtime for as
--- long as the drive takes, and every other thread with it at the next
--- collection.
---
--- This is how the steps read a block file of a node, 128 MiB, whole and
--- once. So the system is told that the file is read from start to end,
--- which makes it read further ahead, and, once the bytes are in the
--- memory of the arena, that its pages of the file are not needed
--- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). A
--- bootstrap reads the block files of the chain this way, each byte once
--- in a pass: pages that the system would keep, count against the
--- memory limit of the unit, and have to free later for the pages that
--- the same steps write and read again. Both are advice: a file system
--- that takes none answers an error, which is ignored.
---
--- The action runs on each piece of the file as soon as it is read: its
--- memory, its offset in the file and its count of bytes.
--- A piece is what one read gave, @pieceSize@ bytes at most, and the
--- action sees the pieces in the order of the file.
---
--- For the unmasking of the files of a node: done on the whole file
--- after the read, it reads and writes 128 MiB that have left the caches
--- of the processor. On a piece that was just read, it works in the
--- cache.
-readStartWith :: (Ptr Word8 -> Int -> Int -> IO ()) -> Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStartWith action arena path wanted
-  | wanted <= 0 = (,0) <$> allocate arena 0
-  | otherwise =
-      bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
-        size <- min wanted . fromIntegral . fileSize <$> getFdStatus descriptor
-        memory <- allocate arena size
-        advise descriptor AdviceSequential
-        -- A read may give fewer bytes than it was asked for before the
-        -- end of the file: only a read that gives none says that the
-        -- file ends
-        let fill got
-              | got >= size = pure got
-              | otherwise =
-                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (min pieceSize (size - got))) >>= \case
-                    0 -> pure got
-                    more -> do
-                      action (memory `plusPtr` got) got (fromIntegral more)
-                      fill (got + fromIntegral more)
-        got <- fill 0
-        advise descriptor AdviceDontNeed
-        pure (memory, got)
-  where
-    advise descriptor advice =
-      void (try (fileAdvise descriptor 0 0 advice) :: IO (Either IOException ()))
-
--- | The bytes of a read of 'readStartWith': 1 MiB, which stays in the
--- caches of the processor until the action has seen it.
-pieceSize :: Int
-pieceSize = 1024 * 1024
+-- This is how the scan reads a block file of a node, 128 MiB, whole and
+-- once, with the other threads free to run. The read goes past the cache of
+-- the system where the file system allows it ('readFileStart'): the
+-- block files of a chain are many times the memory, and nothing reads them
+-- again, so in the cache they would only push out the temporary files that
+-- the build does read again. A file system that reads through the cache all
+-- the same is told that the pages are not needed ('AdviceDontNeed' of
+-- @posix_fadvise@). That is advice: an error is ignored.
+readStart :: Ptr Word8 -> FilePath -> Int -> IO Int
+readStart memory path wanted
+  | wanted <= 0 = pure 0
+  | otherwise = do
+      got <- readFileStart path memory wanted
+      withFd path ReadOnly $ \descriptor ->
+        void (try (fileAdvise descriptor 0 0 AdviceDontNeed) :: IO (Either IOException ()))
+      pure got
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

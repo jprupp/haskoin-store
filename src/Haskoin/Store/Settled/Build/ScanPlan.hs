@@ -6,8 +6,9 @@
 -- Portability : POSIX
 --
 -- The plan of step 2 of the first build, the scan that writes its
--- records to files: how many files are scanned and read at once, how
--- many files the spend records go to, and how large the buffers are.
+-- records to files: how many files are scanned at once, how
+-- many ranges of heights the spend records go to, how many buckets the
+-- address records go to, and how large the buffers are.
 --
 -- == The problem
 --
@@ -16,8 +17,9 @@
 -- in the memory that it is given. And it decides how large the inputs of
 -- step 3 are, which loads what one range of heights needs. A range that
 -- does not fit in the memory of its task cannot be made smaller once its
--- file is written. So the count of the ranges comes from the memory too,
--- before the first block is read.
+-- records are written. So the count of the ranges comes from the memory too,
+-- before the first block is read. The same goes for the buckets of the
+-- address records, which a task of the addresses sorts one at a time.
 --
 -- == What is known, and what is estimated
 --
@@ -34,27 +36,26 @@
 -- and for an estimate that is wrong: with the true counts at twice the
 -- estimate, the range alone still fits. Past that, step 3 is slower and
 -- not wrong: the marker of step 2 gives it the true size of every range,
--- and it runs fewer tasks at once.
+-- and it runs fewer tasks at once. So do the addresses with a bucket that is
+-- larger than planned, such as that of an address with a share of all the
+-- records.
 --
 -- == The memory of step 2
 --
--- A file that is scanned holds its block file, its undo file, the arrays
--- of the scanner, and one buffer for each range. A file that is read
--- ahead holds its two files. 'planScan' gives each processor a scan,
--- then as many files read ahead as scans, then the largest buffers that
--- fit, up to @largestBuffer@. With less memory it gives up the reads
--- ahead first, then scans, and it never plans buffers below
--- @smallestBuffer@. 'planMemory' is what a plan holds: on the smallest
--- memory, with one scan, it can be above the budget.
+-- A scan holds a block file, its undo file, the arrays of the scanner,
+-- one buffer for each range and for each bucket, and the memory that its
+-- records are packed in ('packBufferBytes'), and it keeps them from one file to the next.
+-- 'planScan' plans @scansApart@ scans for each processor, or as many as
+-- fit, then the largest buffers that fit, up to @largestBuffer@. It never
+-- plans buffers below @smallestBuffer@. 'planMemory' is what a plan holds:
+-- on the smallest memory, with one scan, it can be above the budget.
 --
--- == Reading ahead
+-- == The drive and the processors
 --
--- A scan that waits for the read of its next file leaves its processor
--- idle. So the reads are apart from the scans. Readers load files into
--- memory ahead, and each scan takes a file that is ready. The count of
--- the files in memory is the bound: 'filesInMemory'. When it is the
--- count of the scans, a file is read only when a scan has ended, which
--- is the plan of a machine with little memory.
+-- Each scan reads its own files. A scan that waits for the drive leaves its
+-- processor idle, so there are more scans than processors: while some
+-- wait, the others work. Nothing sets how many read at once: that comes
+-- from how fast the drive is.
 --
 -- Everything here is pure. "Haskoin.Store.Settled.Build.Scan" runs the plan.
 module Haskoin.Store.Settled.Build.ScanPlan
@@ -72,6 +73,7 @@ module Haskoin.Store.Settled.Build.ScanPlan
     planScan,
     reservedFiles,
     planMemory,
+    addressRecordMemory,
 
     -- * The ranges of heights
     heightRanges,
@@ -85,7 +87,8 @@ import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap (LinkedBlock (..))
-import Haskoin.Store.Settled.Scan.Plan (FileBlocks, fileBlocks, recordsEnd, recordsPeak, undoEnd)
+import Haskoin.Store.Settled.Build.Packed (packBufferBytes)
+import Haskoin.Store.Settled.Scan.Plan (FileBlocks, fileBlocks, recordsPeak)
 
 -- | What the first build may take from the machine.
 data Machine = Machine
@@ -111,11 +114,8 @@ data ChainSize = ChainSize
     transactions :: !Int,
     -- | the bytes of the blocks of the chain
     blockBytes :: !Int,
-    -- | The most bytes that one block file and its undo file take
-    -- together, as far as they are read.
-    largestFile :: !Int,
-    -- | The most memory, in bytes, that the scan of one file holds: its
-    -- two files and the arrays of the scanner
+    -- | The most memory, in bytes, that a scan holds: a block file, an
+    -- undo file and the arrays of the scanner
     -- ('Haskoin.Store.Settled.Scan.Plan.recordsPeak').
     largestScan :: !Int
   }
@@ -130,8 +130,7 @@ chainSize firstTxs files =
     { blocks = max 0 (VU.length firstTxs - 1),
       transactions = if VU.null firstTxs then 0 else VU.last firstTxs,
       blockBytes = sum [b.place.size | file <- files, b <- fileBlocks file],
-      largestFile = maximum (0 : [recordsEnd file + undoEnd file | file <- files]),
-      largestScan = maximum (0 : map recordsPeak files)
+      largestScan = recordsPeak files
     }
 
 -- | The counts that only the scan gives, as the plan estimates them.
@@ -156,37 +155,47 @@ estimateRecords size = Estimate {outputs, spends}
 
 -- | The plan of step 2.
 data Plan = Plan
-  { -- | the files that are scanned at once
+  { -- | the files that are read and scanned at once
     scanners :: !Int,
-    -- | the files that are read at once
-    readers :: !Int,
-    -- | The files that are held in memory at once: those that are read,
-    -- those that wait for a scan, and those that are scanned. At least
-    -- 'scanners'.
-    filesInMemory :: !Int,
     -- | The ranges of heights of the spend records: the first height of
-    -- each, rising, from 0. Each range has a file, which step 2 holds
-    -- open. Step 3 loads what one range needs.
+    -- each, rising, from 0. Step 3 loads what one range needs.
     heightRanges :: !(VU.Vector BlockHeight),
-    -- | bytes of the buffer of each range, for each scan
+    -- | the buckets of the address records
+    addressBuckets :: !Int,
+    -- | bytes of the buffer of each range and of each bucket, for each scan
     bufferBytes :: !Int
   }
   deriving (Eq, Show)
 
--- | How much of the memory of a task of step 3 its range may take, by the
--- estimate: one part in this many.
+-- | How much of the memory of a task its range of heights or its bucket of
+-- addresses may take, by the estimate: one part in this many.
 margin :: Int
 margin = 2
 
--- | The fewest ranges that a plan has for each processor. Step 3 runs
--- one task for each processor, and each task takes the next range: with
+-- | The memory, in bytes, that a task of the addresses holds at most for
+-- each address record of its bucket ("Haskoin.Store.Bootstrap.Rows"): the
+-- record, of 28 bytes, and what it gives the run. That is a row of its own
+-- and a balance of its own at most. Each has a key of 16 bytes and the size
+-- of its value in 1; an entry of a row is of 11 bytes, and the five numbers
+-- of the balance of 10, 1, 5, 5 and 10.
+addressRecordMemory :: Int
+addressRecordMemory = 28 + (17 + 11) + (17 + 31)
+
+-- | The fewest ranges, and buckets, that a plan has for each processor. The
+-- join and the address step run one task for each processor, and each task
+-- takes the next range or bucket: with
 -- few ranges for each, the last tasks run alone at the end.
 tasksApart :: Int
 tasksApart = 8
 
+-- | The scans that a plan has for each processor, when they fit in the
+-- memory: see the head of the module.
+scansApart :: Int
+scansApart = 2
+
 -- | The smallest buffer of a range that a plan has, in bytes. Below it,
--- a write to the file of a range is a few blocks of the file system, and the
--- calls of the system cost more than the copies.
+-- a write of the records of a range is a few blocks of the file system, and
+-- the calls of the system cost more than the copies.
 smallestBuffer :: Int
 smallestBuffer = 16 * 1024
 
@@ -208,19 +217,24 @@ largestBuffer = 256 * 1024
 --
 -- The count is also at least @tasksApart@ times the processors, so that
 -- the tasks of step 3, one for each processor, end at about the same
--- time. The files of the ranges are open all at once in step 2, so their
--- count is then cut down to what the process may open, less 4 files for
--- each processor and 64 for the rest of the program. The files that are
--- scanned and read at once and the buffers then come from the memory: see
+-- time, and otherwise at most what the memory has the smallest buffers of
+-- one scan for.
+--
+-- The buckets of the addresses are counted the same way, from what a task
+-- needs for its records ('addressRecordMemory'): one for each input and for
+-- each output, at most. They take half of the smallest buffers of one scan
+-- at most, and each is an open file, so they are no more than the files that
+-- the process may open.
+--
+-- The scans at once and the buffers then come from the memory: see
 -- the head of the module.
 planScan :: Machine -> ChainSize -> VU.Vector Int -> Plan
 planScan machine size firstTxs =
   Plan
     { scanners,
-      readers = if filesInMemory > scanners then filesInMemory - scanners else scanners,
-      filesInMemory,
       heightRanges = ranges,
-      bufferBytes = max smallestBuffer (min largestBuffer (spare `div` (scanners * files)))
+      addressBuckets,
+      bufferBytes = max smallestBuffer (min largestBuffer (spare `div` (scanners * buffers)))
     }
   where
     processors = max 1 machine.processors
@@ -228,49 +242,58 @@ planScan machine size firstTxs =
     -- What one task of step 3 may hold
     share = max 1 ((machine.memory - estimate.outputs `div` 8 - 256 * size.blocks) `div` processors)
     rangeBytes = 16 * size.transactions + 8 * estimate.outputs + 24 * estimate.spends
-    wanted = max (tasksApart * processors) (ceilDiv (margin * rangeBytes) share)
-    -- Cut down to the files that may be open
-    allowed = max 1 (machine.openFiles - reservedFiles processors)
-    ranges = heightRanges (min allowed wanted) firstTxs
-    -- A chain of no block has no range
-    files = max 1 (VU.length ranges)
-    -- The memory of so many scans with so many files in memory, with the
-    -- smallest buffers
-    needs scans held =
-      fixedMemory size + scans * (size.largestScan + files * smallestBuffer) + (held - scans) * size.largestFile
-    (scanners, filesInMemory) =
-      case [ (scans, held)
-           | scans <- [processors, processors - 1 .. 1],
-             held <- [2 * scans, 2 * scans - 1 .. scans],
-             needs scans held <= machine.memory
-           ] of
+    wanted = max (tasksApart * processors) (min (buffered - addressBuckets) (ceilDiv (margin * rangeBytes) share))
+    addressBytes = addressRecordMemory * (estimate.outputs + estimate.spends)
+    addressBuckets =
+      max 1 . min (machine.openFiles - scanFiles processors) $
+        max (tasksApart * processors) (min (buffered `div` 2) (ceilDiv (margin * addressBytes) share))
+    -- The smallest buffers that fit beside one scan
+    buffered = (machine.memory - fixedMemory size - scanMemory size) `div` smallestBuffer
+    ranges = heightRanges wanted firstTxs
+    buffers = VU.length ranges + addressBuckets
+    -- The memory of so many scans, with the smallest buffers
+    needs scans = fixedMemory size + scans * (scanMemory size + buffers * smallestBuffer)
+    scanners =
+      case filter ((<= machine.memory) . needs) [most, most - 1 .. 1] of
         fitting : _ -> fitting
-        [] -> (1, 1)
-    spare = machine.memory - needs scanners filesInMemory + scanners * files * smallestBuffer
+        [] -> 1
+    most = scansApart * processors
+    spare = machine.memory - needs scanners + scanners * buffers * smallestBuffer
 
 -- | The open files that the program keeps for its other work, with this
 -- many processors: those of the database, the logs and the sockets. The
--- plan leaves them out of what a step may open, and a store that follows
+-- steps leave them out of what they open, and a store that follows
 -- its node checks that they fit beside the node's files
 -- ('Haskoin.Store.Settled.Build.Machine.filesShort').
 reservedFiles :: Int -> Int
 reservedFiles processors = 4 * processors + 64
 
+-- | The files that step 2 may hold open beside those of the buckets of the
+-- addresses, and those that the program keeps ('reservedFiles'): 8 for each
+-- scan, which are its two files of the node, its spends, its kept outputs,
+-- their scripts, the two flat files, and one that is read again.
+scanFiles :: Int -> Int
+scanFiles processors = 8 * scansApart * processors + reservedFiles processors
+
 -- | The memory, in bytes, that step 2 holds with a plan: for each scan
--- its two files, the arrays of the scanner and its buffers, for each
--- other file in memory its two files, and what is held once: 56 bytes
--- for each block, and 256 MiB for the collector of the runtime.
+-- its two files, the arrays of the scanner, its buffers and the memory
+-- that it packs in, and what is held once: 60 bytes for each block, and
+-- 256 MiB for the collector of the runtime.
 planMemory :: Plan -> ChainSize -> Int
 planMemory plan size =
   fixedMemory size
-    + plan.scanners * (size.largestScan + VU.length plan.heightRanges * plan.bufferBytes)
-    + (plan.filesInMemory - plan.scanners) * size.largestFile
+    + plan.scanners * (scanMemory size + (VU.length plan.heightRanges + plan.addressBuckets) * plan.bufferBytes)
 
--- | What step 2 holds once, in bytes: for each block, 52 bytes of totals
+-- | What one scan holds beside its buffers, in bytes: its largest file with
+-- the arrays, and the memory that it packs records in.
+scanMemory :: ChainSize -> Int
+scanMemory size = size.largestScan + packBufferBytes
+
+-- | What step 2 holds once, in bytes: for each block, 56 bytes of totals
 -- and the 4 bytes of the table of the ranges of heights, and
 -- 'collectorMemory'.
 fixedMemory :: ChainSize -> Int
-fixedMemory size = 56 * size.blocks + collectorMemory
+fixedMemory size = 60 * size.blocks + collectorMemory
 
 -- | What the collector of the runtime holds during step 2 beside the
 -- map, in bytes: 256 MiB. The large arrays of the step are memory of the

@@ -3,10 +3,11 @@
 -- these cases, so that neither stands on the other.
 --
 -- Every expected value is the node's own, from @chain.json@ and
--- @stale.json@, or is written out here from those files. The compact
--- address of an output is the one of the address that the node names
--- for it, which haskoin-core reads and serializes, and the offsets of
--- the undo data are those of 'Haskoin.Store.Database.Places.blockTxPlaces'.
+-- @stale.json@, or is written out here from those files. The key of an
+-- output is the one of the address that the node names for it, which
+-- haskoin-core reads and serializes, or of the bytes of that address as
+-- they are written out here, and
+-- the offsets of the undo data are those of 'Haskoin.Store.Database.Places.blockTxPlaces'.
 -- @test\/data\/regtest\/README.md@ says where each case is.
 module Haskoin.Store.Settled.Scan.RecordCases
   ( Asked (..),
@@ -16,34 +17,38 @@ module Haskoin.Store.Settled.Scan.RecordCases
     askedAt,
     referenceRecords,
     kernelRecords,
-    compactNamed,
+    testSeed,
+    keyNamed,
+    keyOfBytes,
   )
 where
 
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
 import Haskoin.Address (textToAddr)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Constants (KnownNetwork, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Database.Places (blockTxPlaces)
+import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Database.Types (txPlace)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), ScanError)
-import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords)
+import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), UndoPlace (..), addressKeys, scanBlockRecords)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.BuildRecord
-import Haskoin.Store.Settled.Scan.Reference (compactOfAddress, routeOf, scanRecords)
+import Haskoin.Store.Settled.Scan.Reference (keyOfAddress, scanRecords)
+import Sediment.Seeded (Seed, keyed128, seedFromBytes)
 import Test.Hspec
 
 -- | What a scan with records is asked: a block, its undo record, and what
@@ -75,6 +80,7 @@ referenceRecords :: (KnownNetwork n) => Network n -> Asked -> Either String Bloc
 referenceRecords network asked =
   scanRecords
     network
+    testSeed
     asked.expectedTxs
     asked.blockHeight
     asked.firstNumber
@@ -88,7 +94,7 @@ referenceRecords network asked =
 -- record without the 32 bytes of its checksum.
 kernelRecords :: Network n -> Asked -> Either ScanError BlockRecords
 kernelRecords network asked =
-  scanBlockRecords (addressKinds network) job asked.blockBytes (fromMaybe BS.empty asked.undoRecord)
+  scanBlockRecords (addressKeys network testSeed) job asked.blockBytes (fromMaybe BS.empty asked.undoRecord)
   where
     job =
       BlockJob
@@ -144,15 +150,26 @@ recordsAgainstTheNode scan = do
                        NodeInput {txid = Just txid, vout = Just vout, prevout = Just spent} <- [input]
                      ]
     it
-      "gives an address record to each output that the node gives an address, and to no other, with the compact form \
-      \of that address, its route and its rank among the outputs of its block"
-      $ everyBlock scan
-      $ \node asked scanned ->
-        VS.toList scanned.addresses
-          `shouldBe` [ addressRecord (compactNamed name) asked.blockHeight position output.amount rank
-                     | (rank, (position, output)) <- zip [0 ..] (outputsOf node),
-                       Just name <- [output.address]
-                     ]
+      "gives an address record to each input that spends an output with an address and then to each output with one, \
+      \transaction by transaction: the key of the address that the node gives, the number of the transaction, the \
+      \amount, and for an output its rank among those of its block"
+      $ do
+        addresses <- addressesOfScripts
+        everyBlock scan $ \node asked scanned ->
+          let -- Each transaction with the ranks of its outputs
+              ranks = scanl (+) 0 (map (fromIntegral . length . (.outputs)) node.transactions)
+           in VS.toList scanned.addresses
+                `shouldBe` concat
+                  [ [ AddressRecord (keyNamed name) number spent.amount Nothing
+                    | NodeInput {prevout = Just spent} <- tx.inputs,
+                      Just name <- [addresses Map.! spent.script]
+                    ]
+                      <> [ AddressRecord (keyNamed name) number output.amount (Just rank)
+                         | (rank, output) <- zip [first ..] tx.outputs,
+                           Just name <- [output.address]
+                         ]
+                  | ((number, tx), first) <- zip (numbered asked node) ranks
+                  ]
     it "gives each block the sum of the fees that the node gives for its transactions" $
       everyBlock scan $ \node _ scanned ->
         scanned.totals.fees `shouldBe` sum [fee | NodeTx {fee = Just fee} <- node.transactions]
@@ -177,12 +194,12 @@ recordsAgainstTheNode scan = do
                      )
     it "counts the records of each kind that it gives for each block" $
       everyBlock scan $ \_ _ scanned ->
-        (scanned.totals.spendCount, scanned.totals.addressCount)
-          `shouldBe` (VS.length scanned.spends, VS.length scanned.addresses)
+        (scanned.totals.spendCount, scanned.totals.addressCount, scanned.totals.keptCount)
+          `shouldBe` (VS.length scanned.spends, VS.length scanned.addresses, VS.length scanned.kept)
 
   describe "on the cases of the regtest data" $ do
     it
-      "gives the first block of regtest, which has no undo record, one transaction and no other record: its output \
+      "gives the first block of regtest, which has no undo record, one transaction and one kept output, which \
       \pays to a public key"
       $ do
         asked <- askedAt 0
@@ -201,7 +218,8 @@ recordsAgainstTheNode scan = do
                       inputCount = 1,
                       outputCount = 1,
                       spendCount = 0,
-                      addressCount = 0
+                      addressCount = 0,
+                      keptCount = 1
                     },
                 txPlaces = VS.fromList [TxPlace 81 0],
                 -- The id is 4a5e1e4b...a33b as the node prints it,
@@ -211,7 +229,8 @@ recordsAgainstTheNode scan = do
                 -- No undo record: the coinbase has 0
                 undoOffsets = VS.fromList [UndoOffset 0],
                 spends = VS.empty,
-                addresses = VS.empty
+                addresses = VS.empty,
+                kept = VS.fromList [KeptOutput 0 0 5000000000 0 0 0]
               }
     it "gives block 121 the records of its two transactions, numbers 121 and 122 of the chain" $ do
       asked <- askedAt 121
@@ -231,7 +250,8 @@ recordsAgainstTheNode scan = do
                     inputCount = 2,
                     outputCount = 7,
                     spendCount = 1,
-                    addressCount = 4
+                    addressCount = 5,
+                    keptCount = 2
                   },
               -- The coinbase has 87 bytes and one output
               txPlaces = VS.fromList [TxPlace 81 0, TxPlace 168 1],
@@ -251,14 +271,18 @@ recordsAgainstTheNode scan = do
               -- key, to nobody and to a bare multisig script. The
               -- coinbase has one output, at position 0 of the block, so
               -- outputs 0, 4 and 5 of transaction 122 are at positions
-              -- 1, 5 and 6.
+              -- 1, 5 and 6. Its input spends the 50 coins of the coinbase
+              -- of block 1. Those to a public key and to the multisig
+              -- script, at 2 and 4, can be spent and are kept.
               addresses =
                 VS.fromList
-                  [ addressRecord keyHash 121 0 5000000000 0,
-                    addressRecord "007290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb3" 121 1 1000000000 1,
-                    addressRecord "01fb55c4bfcbb961950a137289074e28d2e847d70e" 121 1 200000000 5,
-                    addressRecord keyHash 121 1 3549990000 6
-                  ]
+                  [ AddressRecord (keyOfBytes keyHash) 121 5000000000 (Just 0),
+                    AddressRecord (keyOfBytes keyHash) 122 5000000000 Nothing,
+                    AddressRecord (keyOfBytes "007290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb3") 122 1000000000 (Just 1),
+                    AddressRecord (keyOfBytes "01fb55c4bfcbb961950a137289074e28d2e847d70e") 122 200000000 (Just 5),
+                    AddressRecord (keyOfBytes keyHash) 122 3549990000 (Just 6)
+                  ],
+              kept = VS.fromList [KeptOutput 121 1 100000000 2 0 0, KeptOutput 121 1 150000000 4 0 0]
             }
     it "gives an output that its own block made the height of that block: three of the four that block 127 spends" $ do
       -- Transactions 141 to 144 of the chain. Transaction 143 spends
@@ -296,68 +320,92 @@ recordsAgainstTheNode scan = do
         -- of the block has two outputs, so output N is at position N + 2
         -- of the block, and the first 19 outputs end before position 21.
         Just scanned <- scan <$> askedAt 126
-        [a | a <- VS.toList scanned.addresses, a.position == 1, a.output < 21]
-          `shouldBe` [ addressRecord keyHash 126 1 0 2,
-                       addressRecord "0046903d2c15130139e932206efe0166a62d573b37" 126 1 1 3,
-                       addressRecord "01fb55c4bfcbb961950a137289074e28d2e847d70e" 126 1 10 4,
-                       addressRecord "01daa141d86e8d979784657ab0f19a4509b43d02d2" 126 1 100 5,
-                       -- A witness program of version 0 and 20 bytes: tag 02
-                       addressRecord "0249f6432bcd4b9ea228756810bd715be312731056" 126 1 10000000 10,
-                       -- Of 32 bytes: tag 03
-                       addressRecord
-                         "0305ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c"
-                         126
-                         1
-                         100000000
-                         11,
-                       -- Taproot: tag 04, version 1, 32 bytes
-                       addressRecord
-                         "04012098a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
-                         126
-                         1
-                         1000000000
-                         12,
-                       -- Pay-to-anchor: version 1, 2 bytes
-                       addressRecord "0401024e73" 126 1 546 16,
-                       -- Version 2, 32 bytes
-                       addressRecord
-                         "04022055b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b"
-                         126
-                         1
-                         200000000
-                         17,
-                       addressRecord "01ec0cbea2ffd924dddb6ccf4abde6e217e794a44e" 126 1 2500000000 19,
-                       addressRecord
-                         "0394a6fc47739c500633ae72bda964d8e4adaff8210588f512a56aa6a933ceae1b"
-                         126
-                         1
-                         123456789
-                         20
+        [(a.key, a.amount, rank) | a <- VS.toList scanned.addresses, a.tx == 140, Just rank <- [a.output], rank < 21]
+          `shouldBe` [ (keyOfBytes address, amount, rank)
+                     | (address, amount, rank) <-
+                         [ (keyHash, 0, 2),
+                           ("0046903d2c15130139e932206efe0166a62d573b37", 1, 3),
+                           ("01fb55c4bfcbb961950a137289074e28d2e847d70e", 10, 4),
+                           ("01daa141d86e8d979784657ab0f19a4509b43d02d2", 100, 5),
+                           -- A witness program of version 0 and 20 bytes: tag 02
+                           ("0249f6432bcd4b9ea228756810bd715be312731056", 10000000, 10),
+                           -- Of 32 bytes: tag 03
+                           ("0305ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c", 100000000, 11),
+                           -- Taproot: tag 04, version 1, 32 bytes
+                           ( "0401"
+                               <> "0000000000000020"
+                               <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44",
+                             1000000000,
+                             12
+                           ),
+                           -- Pay-to-anchor: version 1, 2 bytes
+                           ("0401" <> "0000000000000002" <> "4e73", 546, 16),
+                           -- Version 2, 32 bytes
+                           ( "0402"
+                               <> "0000000000000020"
+                               <> "55b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b",
+                             200000000,
+                             17
+                           ),
+                           ("01ec0cbea2ffd924dddb6ccf4abde6e217e794a44e", 2500000000, 19),
+                           ("0394a6fc47739c500633ae72bda964d8e4adaff8210588f512a56aa6a933ceae1b", 123456789, 20)
+                         ]
                      ]
     it
-      "gives 280 spend records for the 280 inputs of tx 1 of block 130, its fee of 54,321 satoshis, and 2 address \
-      \records"
+      "gives tx 1 of block 126 an address record for each of its three inputs: a key hash, a witness key hash and a \
+      \taproot output of 50 coins each"
+      $ do
+        Just scanned <- scan <$> askedAt 126
+        [a | a <- VS.toList scanned.addresses, a.tx == 140, a.output == Nothing]
+          `shouldBe` [ AddressRecord (keyOfBytes address) 140 5000000000 Nothing
+                     | address <-
+                         [ keyHash,
+                           "0249f6432bcd4b9ea228756810bd715be312731056",
+                           "0401"
+                             <> "0000000000000020"
+                             <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
+                         ]
+                     ]
+    it
+      "gives 280 spend records for the 280 inputs of tx 1 of block 130, its fee of 54,321 satoshis, and 163 \
+      \address records: 161 of its inputs spend an output with an address, and 2 outputs of the block have one"
       $ do
         Just scanned <- scan <$> askedAt 130
-        (scanned.totals.spendCount, scanned.totals.fees, scanned.totals.addressCount) `shouldBe` (280, 54321, 2)
+        (scanned.totals.spendCount, scanned.totals.fees, scanned.totals.addressCount) `shouldBe` (280, 54321, 163)
   where
     -- The key hash of the address of the coinbases, mnG2dfiJ...
     keyHash = "0049f6432bcd4b9ea228756810bd715be312731056"
 
--- | An address record on regtest, with the route of its address.
-addressRecord :: CompactAddress -> BlockHeight -> Word32 -> Word64 -> Word32 -> AddressRecord
-addressRecord address = AddressRecord (routeOf btcRegTest address) address
+-- | The seed of the keys of these cases.
+testSeed :: Seed
+testSeed = fromMaybe (error "a seed has 16 bytes") (seedFromBytes "seed of my tests")
 
--- | The compact address of an address of regtest, from the name that the
--- node gives it.
-compactNamed :: Text -> CompactAddress
-compactNamed name =
-  fromMaybe (error ("not an address of regtest: " <> T.unpack name)) $
-    textToAddr @'BtcRegTest name >>= compactOfAddress
+-- | The key, under 'testSeed', of an address of regtest, from the name
+-- that the node gives it.
+keyNamed :: Text -> ShortByteString
+keyNamed name =
+  maybe (error ("not an address of regtest: " <> T.unpack name)) (keyOfAddress testSeed) $
+    textToAddr @'BtcRegTest name
 
--- | The outputs of a block, each with the position of its transaction.
-outputsOf :: NodeBlock -> [(Word32, NodeOutput)]
-outputsOf node = [(position, output) | (position, tx) <- zip [0 ..] node.transactions, output <- tx.outputs]
+-- | The key, under 'testSeed', of the address that haskoin-core serializes
+-- as these bytes, in hex: a tag and the hash, or tag 04, the version, the
+-- length of the program in 8 bytes and the program.
+keyOfBytes :: Text -> ShortByteString
+keyOfBytes = toShort . BS.take addressKeySize . keyed128 testSeed . hex
+
+-- | The address that the node gives each script that is the script of an
+-- output, by the script in hex: no spent output comes with its address.
+addressesOfScripts :: IO (Map.Map Text (Maybe Text))
+addressesOfScripts = do
+  described <- loadChainAndStale
+  pure
+    ( Map.fromList
+        [ (output.script, output.address)
+        | node <- described,
+          tx <- node.transactions,
+          output <- tx.outputs
+        ]
+    )
 
 -- | The transactions of a block with their numbers in the chain.
 numbered :: Asked -> NodeBlock -> [(Word32, NodeTx)]

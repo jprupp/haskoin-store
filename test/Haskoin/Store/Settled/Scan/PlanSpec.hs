@@ -101,16 +101,17 @@ spec = do
     it "gives the arrays of a file of small blocks the room of a block of 4,000,000 bytes" $ do
       files <- filesOf blocksFolder
       -- 4,000,000 / 60 = 66,666, 4,000,000 / 41 = 97,560 and
-      -- 4,000,000 / 13 = 307,692
-      recordCapacity (files !! 4) `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692}
+      -- 4,000,000 / 13 = 307,692, and 4,000,000 / 9 = 444,444
+      recordCapacity [files !! 4]
+        `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692, kept = 444444}
 
   describe "recordsPeak"
     $ it
-      "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 27,264,456 bytes of arrays and 1,024 for \
+      "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 27,401,208 bytes of arrays and 1,024 for \
       \each of its 13 blocks"
     $ do
       files <- filesOf blocksFolder
-      -- The arrays: 60 × 66,666 + 24 × 97,560 + 68 × 307,692 =
-      -- 3,999,960 + 2,341,440 + 20,923,056 = 27,264,456. In all: 3,426 +
-      -- 533 + 27,264,456 + 13,312
-      recordsPeak (files !! 4) `shouldBe` 27281727
+      -- The arrays: 60 × 66,666 + 24 × 97,560 + 28 × 307,692 +
+      -- 28 × 444,444 = 3,999,960 + 2,341,440 + 8,615,376 + 12,444,432 =
+      -- 27,401,208. In all: 3,426 + 533 + 27,401,208 + 13,312
+      recordsPeak [files !! 4] `shouldBe` 27418479

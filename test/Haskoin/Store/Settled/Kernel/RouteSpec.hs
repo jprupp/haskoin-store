@@ -73,6 +73,16 @@ spec = do
     it "stops at the first record when the table is empty" $
       routeRecords VS.empty 2 64 4 (hex "00000000") `shouldBe` Left (NoBucket 0)
 
+  describe "routeEvenly" $
+    it "cuts the numbers of 4 bytes in three even parts, whose last numbers are 55555555 and aaaaaaaa in hex" $
+      partedIn 3 (map hex ["ffffffffaa", "55555556bb", "00000000cc", "55555555dd", "aaaaaaabee", "aaaaaaaaff"])
+        `shouldReturn` ( Right (),
+                         [ foldMap hex ["00000000cc", "55555555dd"],
+                           foldMap hex ["55555556bb", "aaaaaaaaff"],
+                           foldMap hex ["ffffffffaa", "aaaaaaabee"]
+                         ]
+                       )
+
   describe "routeRecords refuses" $ do
     it "records of 3 bytes, shorter than their number" $
       routeRecords (VS.fromList [0, 1]) 2 64 3 (hex "000000") `shouldBe` Left BadLayout
@@ -98,6 +108,21 @@ spec = do
       "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
       \to drain"
       $ forAll routing (ioProperty . fmap (uncurry (===)) . fullBuffers)
+
+-- | What 'routeEvenly' puts in each of so many buckets, from records of
+-- one size.
+partedIn :: Int -> [ByteString] -> IO (Either RouteError (), [ByteString])
+partedIn count records = do
+  parts <- newIORef IntMap.empty
+  let keep bucket bytes size = do
+        part <- BS.packCStringLen (castPtr bytes, size)
+        modifyIORef' parts (IntMap.insertWith (flip (<>)) bucket part)
+  routed <- withBuckets count 64 $ \buckets -> do
+    routed <- BS.useAsCStringLen (BS.concat records) $ \(bytes, size) ->
+      routeEvenly (fromIntegral count) buckets (size `div` length records) (castPtr bytes) (length records) keep
+    routed <$ drain buckets keep
+  byBucket <- readIORef parts
+  pure (routed, [IntMap.findWithDefault "" bucket byBucket | bucket <- [0 .. count - 1]])
 
 -- | What 'routeRecords' by a table gives, and the plain partition: number
 -- N goes to bucket N modulo the count, in a table of 50.

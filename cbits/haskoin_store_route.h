@@ -3,8 +3,9 @@
  * the buffer of its bucket.
  *
  * Why: step 2 of the first build gives 3.6 billion spend records, and
- * each must reach the file of its bucket: a range of heights. A bucket
- * file is written from start to end, by large writes. So each task keeps
+ * each must reach the file of its bucket: a range of heights. The records
+ * of the addresses are twice as many, and their bucket is a range of the
+ * keys of the addresses. A bucket file is written from start to end, by large writes. So each task keeps
  * a buffer for each bucket, puts every record in the buffer of its
  * bucket, and writes a buffer when it is full. Nothing may be done for
  * one record in Haskell: one call routes the whole array that the scanner
@@ -14,7 +15,9 @@
  * of 4 bytes, most significant byte first: the spend records of the
  * scanner start with the height of the output (haskoin_store_scan.h). A
  * table of the caller gives the bucket of each number, as the outputs
- * are not evenly spread over the heights.
+ * are not evenly spread over the heights. The keys of the addresses are
+ * hashes, evenly spread, and need no table: their buckets are even parts of
+ * the 2^32 numbers.
  *
  * The buffers of a caller are one block of memory, "capacity" bytes for
  * each bucket, with the count of bytes that each holds. A call copies the
@@ -91,6 +94,17 @@ struct haskoin_store_route_buckets {
 int haskoin_store_route_table(
     const uint8_t *records, size_t count, size_t record_size,
     const uint32_t *table, size_t table_size,
+    const struct haskoin_store_route_buckets *buckets,
+    size_t *done, size_t *bucket);
+
+/*
+ * The same with no table: the 2^32 numbers are cut in "parts" even parts,
+ * and the bucket of a number is the part that it is in, from 0. A number of
+ * a part that is not below the count of buckets stops the call with
+ * HASKOIN_STORE_ROUTE_NO_BUCKET. 0 parts are a bad layout.
+ */
+int haskoin_store_route_even(
+    const uint8_t *records, size_t count, size_t record_size, uint32_t parts,
     const struct haskoin_store_route_buckets *buckets,
     size_t *done, size_t *bucket);
 
