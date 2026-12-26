@@ -160,7 +160,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
 8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the outputs with a token prefix that
    the scan kept, and the transaction that spends each, which the `spenders` table has. They are counted by category
    and address in step 7, one block file at a time, so that the outputs are not in memory together. This step writes
-   the counts to the `tokens` table, in the order of the keys. No block is read again.
+   the counts to the `tokens` table, in the order of the keys. The ids of the transactions that the rows carry
+   are read from `txs`. No block is read again.
 9. **The check**: the count of the coins and their amount in satoshis
    against what the node answers to `gettxoutsetinfo none HASH`, of the
    end, whose `bestblock` must be the end. A difference stops the bootstrap,

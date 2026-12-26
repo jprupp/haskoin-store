@@ -68,11 +68,9 @@ build there. Keys, decisions, Lua and member tests:
 
 ## Database migrations
 
-A release after 3.0.0 that changes `storeVersion` comes with a migration
-from earlier Store 3 databases; none from Store 2 or older layouts, ever
-(the owner, 2026-12-08). Exception: 4.0.0 has a new database format and
-ships no migration; a database of 3.0.0 is refused and rebuilt (the owner).
-Details: `docs/claude/release-and-style.md`.
+A change of `storeVersion` ships no migration for now: a first build is quick
+enough to take its place (the owner, 2026-12-26). That may change years from
+now. Details: `docs/claude/release-and-style.md`.
 
 ## Documentation
 

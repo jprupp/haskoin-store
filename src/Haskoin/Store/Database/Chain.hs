@@ -195,10 +195,11 @@ import Haskoin.Store.Database.Records
     decodeAddressesKey,
     decodeBalance,
     decodeBlockRecord,
+    decodeCatOut,
+    decodeCatTx,
     decodeCoin,
     decodeCoinKey,
     decodeEntries,
-    decodeOutVal,
     decodeSpender,
     decodeTokBal,
     decodeTokensKey,
@@ -218,7 +219,7 @@ import Haskoin.Store.Database.Records
     txidKeyOfIndex,
     valToBalance,
   )
-import Haskoin.Store.Database.RefPage (RefPage (..), refPageList)
+import Haskoin.Store.Database.RefPage (RefPage (..))
 import Haskoin.Store.Database.Schema
   ( Name,
     addressesName,
@@ -1457,14 +1458,17 @@ categoryC c from prefix keyAt = do
 chainCatTxsC :: Chain n -> Maybe BlockRef -> TxHash -> ConduitT i TxRef IO ()
 chainCatTxsC c from cat =
   categoryC c from (catTxPrefix cat) (tokensKey . CatTxOf cat)
-    .| concatMapC number
+    .| concatMapC row
     .| batchesC
-    .| mapMC (fmap refPageList . refPage c . VU.fromList)
+    .| mapMC refs
     .| concatC
   where
-    number = \case
-      (CatTxOf _ n, _) -> Just (fromIntegral n :: Word64)
+    row = \case
+      (CatTxOf _ n, v) -> Just (fromIntegral n :: Word64, v)
       _ -> Nothing
+    refs rows = withPlaces c $ \places ->
+      forM rows $ \(n, v) ->
+        TxRef <$> placeOf places n <*> orFail "a transaction of a category" (decodeCatTx v)
 
 -- | Unspent outputs of a category in the chain, newest first, from where a
 -- page starts. Those that the pool uses up are among them.
@@ -1479,19 +1483,15 @@ chainCatUnspentsC c from cat =
     output = \case
       (CatOutOf _ n i, v) -> Just (fromIntegral n :: Word64, i, v)
       _ -> Nothing
-    outs rows = withPlaces c $ \places -> do
-      decoded <- forM rows $ \(n, i, v) -> do
-        OutVal value script <- orFail "an unspent output of a category" (decodeOutVal v)
-        ref <- placeOf places n
-        return (ref, i, value, script)
-      ids <- idsOfNumbers c [n | (n, _, _) <- rows]
-      return
-        [ Unspent
+    outs rows = withPlaces c $ \places ->
+      forM rows $ \(n, i, v) -> do
+        (txid, OutVal value script) <- orFail "an unspent output of a category" (decodeCatOut v)
+        block <- placeOf places n
+        return
+          Unspent
             { block,
-              outpoint = OutPoint h i,
+              outpoint = OutPoint txid i,
               value = Satoshi value,
               script,
               address = eitherToMaybe (scriptToAddressBS script)
             }
-        | ((block, i, value, script), h) <- zip decoded ids
-        ]

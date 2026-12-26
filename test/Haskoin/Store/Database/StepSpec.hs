@@ -365,13 +365,13 @@ plainModel net keyed spanBits chain' =
           ]
         | ((a, c), v) <- M.toList (tokenBalances chain')
         ]
-        <> [ (R.tokensKey (R.CatTxOf c (fromIntegral t.number)), R.catTxMarker)
+        <> [ (R.tokensKey (R.CatTxOf c (fromIntegral t.number)), R.encodeCatTx t.txid)
            | c <-
                categories chain',
              t <- categoryTxs chain' c
            ]
         <> [ ( R.tokensKey (R.CatOutOf c (fromIntegral o.maker) o.point.index),
-               R.encodeOutVal (R.OutVal o.value o.script)
+               R.encodeCatOut o.point.hash (R.OutVal o.value o.script)
              )
            | c <- categories chain',
              o <- categoryCoins chain' c

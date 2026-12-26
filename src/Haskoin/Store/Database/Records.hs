@@ -135,9 +135,10 @@ module Haskoin.Store.Database.Records
     decodeCoin,
     encodeTokBal,
     decodeTokBal,
-    catTxMarker,
-    encodeOutVal,
-    decodeOutVal,
+    encodeCatTx,
+    decodeCatTx,
+    encodeCatOut,
+    decodeCatOut,
 
     -- * Combine
     combineAddresses,
@@ -850,23 +851,34 @@ decodeTokBal bytes
   | BS.length bytes /= 40 = Left ("a token balance of " <> show (BS.length bytes) <> " bytes")
   | otherwise = decode bytes
 
--- | The value of a transaction of a category in @tokens@ (kind 15): one
--- byte, @01@, since an empty value deletes.
-catTxMarker :: ByteString
-catTxMarker = BS.singleton 1
+-- | The value of a transaction of a category in @tokens@ (kind 15): its
+-- txid, 32 bytes. The txid is in @txs@ too, under the tx number of the key:
+-- here a list reads it with the row, and not once more for each transaction.
+encodeCatTx :: TxHash -> ByteString
+encodeCatTx = encodeTxId
 
--- | An unspent output of a category in @tokens@ (kind 16): the bytes
+-- | The txid of a transaction of a category from its bytes.
+decodeCatTx :: ByteString -> Either String TxHash
+decodeCatTx bytes
+  | BS.length bytes /= 32 = Left ("a transaction of a category of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = decodeTxId bytes
+
+-- | An unspent output of a category in @tokens@ (kind 16): its txid, for
+-- the reason of 'encodeCatTx' (32 bytes), then the bytes
 -- of a t'OutVal' (the amount, 8 bytes, the length of the
 -- script, 8 bytes, and the script).
-encodeOutVal :: OutVal -> ByteString
-encodeOutVal = encode
+encodeCatOut :: TxHash -> OutVal -> ByteString
+encodeCatOut txid out = encodeTxId txid <> encode out
 
--- | An unspent output of a category from its bytes.
-decodeOutVal :: ByteString -> Either String OutVal
-decodeOutVal bytes = do
-  v@(OutVal _ script) <- decode bytes
-  if 16 + BS.length script == BS.length bytes
-    then Right v
+-- | The txid of an unspent output of a category, and the output, from its
+-- bytes.
+decodeCatOut :: ByteString -> Either String (TxHash, OutVal)
+decodeCatOut bytes = do
+  let (first, rest) = BS.splitAt 32 bytes
+  txid <- decodeCatTx first
+  v@(OutVal _ script) <- decode rest
+  if 16 + BS.length script == BS.length rest
+    then Right (txid, v)
     else Left "an unspent output of a category with bytes after it"
 
 -------------------------------------------------------------------------------
