@@ -302,7 +302,8 @@ tokenTxIds tables tokens = do
         copyBytes (out `plusPtr` (32 * i)) record 32
   pure (TxIds numbers ids)
   where
-    numbers = VU.fromList (map fromIntegral (IntSet.toAscList (IntSet.unions [one.txs | one <- Map.elems tokens.categories])))
+    named = IntSet.unions [one.txs | one <- Map.elems tokens.categories]
+    numbers = VU.fromList (map fromIntegral (IntSet.toAscList named))
     -- not all in one list
     groups [] = []
     groups items = let (these, others) = splitAt 10000 items in these : groups others
@@ -347,7 +348,11 @@ tokenRecords keyed ids tokens =
        ]
     <> [ record
        | (c, one) <- categories,
-         record <- sort [(tokensKey (CatOutOf c n index), encodeCatOut (txIdOf ids n) v) | ((n, index), v) <- Map.toList one.outputs]
+         record <-
+           sort
+             [ (tokensKey (CatOutOf c n index), encodeCatOut (txIdOf ids n) v)
+             | ((n, index), v) <- Map.toList one.outputs
+             ]
        ]
   where
     categories = Map.toList tokens.categories

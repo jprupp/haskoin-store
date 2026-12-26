@@ -94,7 +94,8 @@ spec = describe "the records of the sediment folder" $ do
         conjoin
           [ decodeBalance (encodeBalance b) === Right b,
             decodeTokBal (encodeTokBal t) === Right t,
-            decodeCatOut (encodeCatOut category (OutVal amount "\x6a\x01")) === Right (category, OutVal amount "\x6a\x01"),
+            decodeCatOut (encodeCatOut category (OutVal amount "\x6a\x01"))
+              === Right (category, OutVal amount "\x6a\x01"),
             decodeCoin address (encodeCoin address txid amount "\x6a") === Right (txid, amount, "\x6a"),
             case addressToScriptBS address of
               Just script ->
@@ -186,7 +187,8 @@ spec = describe "the records of the sediment folder" $ do
         `shouldBe` BS.replicate 40 0
     it "takes the newer transaction or output of a category, and an empty one deletes" $ do
       combineTokens catTx (encodeCatTx category) "" `shouldBe` ""
-      combineTokens catOut "" (encodeCatOut category (OutVal 1 "\x6a")) `shouldBe` encodeCatOut category (OutVal 1 "\x6a")
+      let output = encodeCatOut category (OutVal 1 "\x6a")
+      combineTokens catOut "" output `shouldBe` output
     it "refuses a key of another kind" $
       evaluate (combineTokens (BS.cons 0x20 (BS.replicate 65 0)) "\x01" "\x02") `shouldThrow` anyErrorCall
     prop "is associative for every kind" $
@@ -262,7 +264,10 @@ goldens =
       [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]
     ),
     ("a transaction of a category", encodeCatTx category, [countHex]),
-    ("an output of a category", encodeCatOut category (OutVal 0x0102 "\x6a"), [countHex, "0000000000000102", "0000000000000001", "6a"])
+    ( "an output of a category",
+      encodeCatOut category (OutVal 0x0102 "\x6a"),
+      [countHex, "0000000000000102", "0000000000000001", "6a"]
+    )
   ]
 
 -- | The first 212 bytes of 'block0', up to its undo place: header, hash,
