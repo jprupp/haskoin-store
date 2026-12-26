@@ -109,10 +109,10 @@ sortedBucket (buckets, bucket) (packed, size) (count, records) also =
 
     counted :: Ptr Word32 -> PackedBlock -> IO Bool
     counted places block =
-      (== 0) <$> c_count block.body bytes records parts (fromIntegral bucket) bits places
+      (== 0) <$> c_count block.body blockBytes blockRecords parts (fromIntegral bucket) bits places
       where
-        bytes = fromIntegral (block.bytes - 8)
-        records = fromIntegral block.records
+        blockBytes = fromIntegral (block.bytes - 8)
+        blockRecords = fromIntegral block.records
 
     -- Makes the count of a group the place of its end
     toEnds :: Ptr Word32 -> Word32 -> Int -> IO Word32
