@@ -692,18 +692,14 @@ binfoHistory pricing st p r = do
     convert cur addrs tx rate =
       let ins = tx.inputs
           outs = tx.outputs
-          fins = filter (input_addr addrs) ins
           fouts = filter (output_addr addrs) outs
-          vin = fromIntegral . sum $ map (.value.get) fins
+          vin = fromIntegral $ sum [value.get | StoreInput {address = Just a, value} <- ins, a `HashSet.member` addrs]
           vout = fromIntegral . sum $ map (.value.get) fouts
           fee = tx.fee.get
           v = vout - vin
           t = tx.timestamp
           h = txHash $ transactionData tx
        in toBinfoHistory v t rate cur fee h
-    input_addr addrs' StoreInput {address = Just a} =
-      a `HashSet.member` addrs'
-    input_addr _ _ = False
     output_addr addrs' StoreOutput {address = Just a} =
       a `HashSet.member` addrs'
     output_addr _ _ = False
@@ -1244,24 +1240,19 @@ binfoTxFee :: (KnownNetwork n) => WebState n -> Pinned n -> BinfoTxId -> IO Word
 binfoTxFee st p txid =
   withMetrics st (.binfoQtxfee) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    let i = sum $ map (.value.get) $ filter f tx.inputs
+    let i = spentValue tx
         o = sum $ map (.value.get) tx.outputs
     return (i - o)
-  where
-    f StoreInput {} = True
-    f StoreCoinbase {} = False
 
 -- | What a transaction gave an address, less what it took from it.
 binfoTxResult :: (KnownNetwork n) => WebState n -> Pinned n -> (BinfoTxId, Address n) -> IO Integer
 binfoTxResult st p (txid, owner) =
   withMetrics st (.binfoQtxresult) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    let i = toInteger $ sum $ map (.value.get) $ filter (f owner) tx.inputs
+    let i = toInteger $ sum [value.get | StoreInput {address = Just a, value} <- tx.inputs, a == owner]
         o = toInteger $ sum $ map (.value.get) $ filter (g owner) tx.outputs
     return (o - i)
   where
-    f addr StoreInput {address = Just a} = a == addr
-    f _ _ = False
     g addr StoreOutput {address = Just a} = a == addr
     g _ _ = False
 
@@ -1270,10 +1261,11 @@ binfoTotalInput :: (KnownNetwork n) => WebState n -> Pinned n -> BinfoTxId -> IO
 binfoTotalInput st p txid =
   withMetrics st (.binfoQtxtotalbtcinput) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    return $ sum $ map (.value.get) $ filter f $ tx.inputs
-  where
-    f StoreInput {} = True
-    f StoreCoinbase {} = False
+    return (spentValue tx)
+
+-- | The value of the outputs that a transaction spends: nothing for a coinbase.
+spentValue :: Tx n -> Word64
+spentValue tx = sum [value.get | StoreInput {value} <- tx.inputs]
 
 -- | The transactions of the mempool, as Blockchain.info.
 binfoMempoolTxs :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMempoolRequest -> IO (Stream (BinfoTx n))
