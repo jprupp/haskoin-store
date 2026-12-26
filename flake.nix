@@ -23,50 +23,50 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/0ae3a00588f26055862e8fa0a06208f794659b98";
+      url = "github:jprupp/haskoin-core/404637d62a2041142754d22357c0299e4216b4b8";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/bdf288d26e70c0994c2139e332dfd17434b84570";
+      url = "github:jprupp/haskoin-client/e43907c05b0d51445818e50df815d4b0e4b20a68";
       flake = false;
     };
-    # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
+    # TEMPORARY: bytewise, from GitHub until it is on Hackage.
     bytewise = {
-      url = "github:jprupp/bytewise/3fcf66a455f68fe3ec12b117da6f051521039504";
+      url = "github:jprupp/bytewise/cd07ecdc6c05714a00aa9627bf8fa719561c0c48";
       flake = false;
     };
     # TEMPORARY: sediment, the store's folder of flat files, from its master
     # until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/3c36421acece6f29bf99c29564f6cacbcb2e1219";
+      url = "github:jprupp/sediment/4c3c6db363973d2dca1a4ac6b1bcdbad777124be";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/40e9c7b329ac0dc53554bead99d2dfa6b09ffff8";
+      url = "github:jprupp/warpy/f689ee577f699272eba37474fb4be48b81acc625";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/2441ee1d32fc3ab7dc6f4d5ca5b7a129d5eb97f8";
+      url = "github:jprupp/warpy-server/bda9be2db2890c16a605c9efb9e99169a3050b5c";
       flake = false;
     };
     nqe = {
-      url = "github:jprupp/nqe/13cc67165738b52290bc28c05d66869d1cc44aab";
+      url = "github:jprupp/nqe/b00070bcac996fc817c2bc7590a5ff8a973adae3";
       flake = false;
     };
     statsd-rupp = {
-      url = "github:jprupp/statsd-rupp/169870ea7435386b17f71a2d9063cb3bce1891be";
+      url = "github:jprupp/statsd-rupp/f4b28c85d527bce2cb55f7e9665c9b969a277779";
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/da72bd2700a07d8a3e2f3bf43ca09d993c97059f";
+      url = "github:jprupp/secp256k1-haskell/1a9ccad67f91fb8dd04171ad297a79c71558ad36";
       flake = false;
     };
     murmur3 = {
-      url = "github:jprupp/murmur3/3d74585a828e3591ceac3085e7be143c2b9950c7";
+      url = "github:jprupp/murmur3/3efcd8219160793aa229c207e7e624809df1a8da";
       flake = false;
     };
     testbed = {
-      url = "github:jprupp/testbed/72d4463689d405a73a798aadb05620a32197803d";
+      url = "github:jprupp/testbed/90997e00be94abf22e39493ec875cdff1e096160";
       flake = false;
     };
   };
