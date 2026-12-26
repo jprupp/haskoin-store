@@ -41,7 +41,7 @@ spec = do
         BS.readFile (out </> "flat") `shouldReturn` "0123abc789"
 
   describe "writeNext" $ do
-    it "writes parts one after the other, also past the count that the drive is told of at once, and says where each starts" $
+    it "writes parts one after the other, also more than the drive is told of at once, and says where each starts" $
       withFolderOf [] $ \out -> do
         let parts = [BS.replicate size byte | (size, byte) <- [(700000, 1), (700001, 2), (3, 3), (3000000, 4), (1, 5)]]
         places <- withAppender (out </> "new") $ \file ->

@@ -73,7 +73,9 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
                 (scanl (+) (80 + (if node.txCount < 253 then 1 else 3)) [tx.size | tx <- node.transactions])
                 (scanl (+) 0 [length tx.outputs | tx <- node.transactions])
         rowsIn folders
-          `shouldReturn` [(txid, fromIntegral at, fromIntegral out) | (txid, at, out) <- concatMap rows reference.nodes]
+          `shouldReturn` [ (txid, fromIntegral at, fromIntegral out)
+                         | (txid, at, out) <- concatMap rows reference.nodes
+                         ]
   it
     "writes to totals.dat, at 56 times its height, what chain.json gives each block: its transactions, its weight, \
     \its fees, the amount of its outputs, its inputs and its outputs"
