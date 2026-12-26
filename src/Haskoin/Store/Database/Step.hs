@@ -128,13 +128,13 @@ import Haskoin.Store.Database.Records
     addressKey,
     addressKeyBytes,
     balanceKey,
-    catTxMarker,
     coinKey,
     encodeBalance,
     encodeBlockRecord,
+    encodeCatOut,
+    encodeCatTx,
     encodeCoin,
     encodeEntries,
-    encodeOutVal,
     encodeSpender,
     encodeTokBal,
     encodeTxNumber,
@@ -482,30 +482,32 @@ keyOrder k = KeyOrder (number (B.take 8 bytes)) (number (B.drop 8 bytes))
 -- the combines of the runs sum them.
 data Effects n = Effects
   { tokBals :: !(Map (Address n, TxHash) TokBalVal),
-    catTxs :: !(S.Set (TxHash, Word32)),
-    catMade :: !(Map (TxHash, Word32, Word32) OutVal),
+    -- | with the txid of each
+    catTxs :: !(Map (TxHash, Word32) TxHash),
+    catMade :: !(Map (TxHash, Word32, Word32) (TxHash, OutVal)),
     catTaken :: !(S.Set (TxHash, Word32, Word32))
   }
 
 -- | A block that does nothing to the tokens.
 noEffects :: Effects n
-noEffects = Effects M.empty S.empty M.empty S.empty
+noEffects = Effects M.empty M.empty M.empty S.empty
 
 -- | Whether a block touches the tokens.
 hasTokens :: Effects n -> Bool
-hasTokens e = not (M.null e.tokBals && S.null e.catTxs && M.null e.catMade && S.null e.catTaken)
+hasTokens e = not (M.null e.tokBals && M.null e.catTxs && M.null e.catMade && S.null e.catTaken)
 
 -- | Add what one transaction does to the tokens.
 addTx :: (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
 addTx inp e t =
   Effects
     { tokBals = foldl' (\m (k, v) -> M.insertWith (flip addTokBalVal) k v m) e.tokBals tokenChanges,
-      catTxs = foldl' (\s c -> S.insert (c, n) s) e.catTxs categories,
+      catTxs = foldl' (\m c -> M.insert (c, n) txid m) e.catTxs categories,
       catMade = foldl' (\m (k, v) -> M.insert k v m) e.catMade catOutsMade,
       catTaken = foldl' (flip S.insert) e.catTaken catOutsTaken
     }
   where
     p = t.prepared
+    txid = p.txid
     n = t.number
     addressOf script = eitherToMaybe (scriptToAddressBS script)
     tokensOf = scriptTokens inp.net
@@ -530,7 +532,7 @@ addTx inp e t =
                madeTokens
            ]
         <> [((a, tk.category), tokensOut tk) | (Just a, tk, _, _) <- spentTokens]
-    catOutsMade = [((tk.category, n, i), OutVal o.value.get o.script) | (_, tk, i, o) <- madeTokens]
+    catOutsMade = [((tk.category, n, i), (txid, OutVal o.value.get o.script)) | (_, tk, i, o) <- madeTokens]
     catOutsTaken = [(tk.category, s.number, o.index) | (_, tk, o, s) <- spentTokens]
 
 -- | A change of a balance: confirmed amount, unspent outputs,
@@ -614,9 +616,9 @@ tokenRecords inp e =
         ]
       | ((a, c), v) <- M.toList e.tokBals
       ]
-      <> [(tokensKey (CatTxOf c n), catTxMarker) | (c, n) <- S.toList e.catTxs]
-      <> [ (tokensKey (CatOutOf c n i), encodeOutVal v)
-         | (k@(c, n, i), v) <- M.toList e.catMade,
+      <> [(tokensKey (CatTxOf c n), encodeCatTx txid) | ((c, n), txid) <- M.toList e.catTxs]
+      <> [ (tokensKey (CatOutOf c n i), encodeCatOut txid v)
+         | (k@(c, n, i), (txid, v)) <- M.toList e.catMade,
            not (S.member k e.catTaken)
          ]
       <> [(tokensKey (CatOutOf c n i), B.empty) | k@(c, n, i) <- S.toList e.catTaken, not (M.member k e.catMade)]

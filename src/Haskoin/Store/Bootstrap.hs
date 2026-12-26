@@ -197,7 +197,7 @@ import Haskoin.Store.Bootstrap.KeyBuckets
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows (addressParts)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, surveyFolder)
-import Haskoin.Store.Bootstrap.Tokens (Tables (..), tokenRecords)
+import Haskoin.Store.Bootstrap.Tokens (Tables (..), tokenRecords, tokenTxIds)
 import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Database.Schema
@@ -511,6 +511,7 @@ folderWith f b node = do
     machine <- readMachine cores (Just memory)
     unspent <- B.readFile (unspentFile folders)
     let outputs = ChainOutputs {unspent, firstOutputs, firstTxs}
+        recordTables = Tables {txs = pathOf builder txsName, spenders = pathOf builder spendersName}
         left = max 1 (memory - B.length unspent)
         files = max 1 (machine.openFiles - reservedFiles cores)
         addressBuckets = zip (map (addressesFile folders) [0 ..]) (VU.toList marker.addressCounts)
@@ -524,7 +525,7 @@ folderWith f b node = do
         keptCoins
           b.net
           outputs
-          Tables {txs = pathOf builder txsName, spenders = pathOf builder spendersName}
+          recordTables
           (\height -> (chain V.! fromIntegral height).block.hash)
           KeptFiles {kept = keptFile folders file, scripts = scriptsFile folders file}
     staged <- mapM (\range -> (range,) . fromIntegral <$> getFileSize range.path) ranges
@@ -545,8 +546,9 @@ folderWith f b node = do
     keyBucketParts coinBuckets >>= addRunParts builder coinsName cores left
     when cashTokens $ do
       b.tell "writing the tokens"
+      ids <- tokenTxIds recordTables kept.tokens
       (put, end) <- addRun builder tokensName
-      mapM_ (uncurry put) (tokenRecords keyed kept.tokens) <* end
+      mapM_ (uncurry put) (tokenRecords keyed ids kept.tokens) <* end
     b.tell "checking the coins with the node"
     b.checkCoins top endHash (found.count, toInteger found.amount) >>= either failed pure
     b.tell "writing the manifest"

@@ -122,8 +122,8 @@ bytes: a kind byte, then 65 bytes. The kind says what the record is:
 | --- | --- | --- |
 | `0x13`, token balance | address (12-byte key), zeros | token balance, joined by its own combine ([below](#the-amount-received)) |
 | `0x14`, holder | category, address bytes themselves | the same token balance, written with the same changes; kept, as the one of kind `0x13`, when it falls to nothing |
-| `0x15`, category transaction | category, number of the transaction (inverted, so newest first) | a marker; `addresses` has no transaction id |
-| `0x16`, category output | category, number of the transaction (inverted), output index | the output, as in `coins` |
+| `0x15`, category transaction | category, number of the transaction (inverted, so newest first) | the transaction's id, so that a list needs no other table for it |
+| `0x16`, category output | category, number of the transaction (inverted), output index | the transaction's id, the amount and the script |
 
 The address bytes are in the key of a holder, not their 12-byte key, because the endpoint lists the holders in the
 order of those bytes ([architecture.md](architecture.md#addresses)).

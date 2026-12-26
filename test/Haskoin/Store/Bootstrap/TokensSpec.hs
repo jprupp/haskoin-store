@@ -82,7 +82,14 @@ tokensWith net height txs spenders = tokensIn (: []) net height txs spenders
 tokensIn ::
   (KnownNetwork n) =>
   ([TokenOutput n] -> [[TokenOutput n]]) -> Network n -> Word32 -> [Made] -> [Maybe Word32] -> IO (Tokens n)
-tokensIn parts net height txs spenders =
+tokensIn parts net height txs spenders = fst <$> tokensAndIds parts net height txs spenders
+
+-- | The same, with the ids of their transactions: that of number @n@ has 32
+-- bytes @n@.
+tokensAndIds ::
+  (KnownNetwork n) =>
+  ([TokenOutput n] -> [[TokenOutput n]]) -> Network n -> Word32 -> [Made] -> [Maybe Word32] -> IO (Tokens n, TxIds)
+tokensAndIds parts net height txs spenders =
   withSystemTempDirectory "haskoin-store-tokens" $ \dir -> do
     let tables = Tables {txs = dir </> "txs", spenders = dir </> "spenders"}
         firsts = scanl (+) 0 (map (fromIntegral . length) txs) :: [Word32]
@@ -91,10 +98,20 @@ tokensIn parts net height txs spenders =
           | (at, (tx, (script, spender))) <- zip [0 ..] [(n, o) | (n, os) <- zip [0 ..] txs, o <- os]
           ]
     B.writeFile tables.txs $
-      B.concat [runPut (putByteString (B.replicate 40 7) >> putBE first) | first <- zipWith const firsts txs]
+      B.concat
+        [ runPut (putByteString (idBytes n <> B.replicate 8 7) >> putBE first)
+        | -- and the transactions that spend, which make nothing here
+          (n, first) <- zip [0 .. 30] (zipWith const firsts txs <> repeat 0)
+        ]
     B.writeFile tables.spenders (runPut (mapM_ (\s -> putBE (fromMaybe maxBound s) >> putBE @Word32 0) spenders))
     -- in any order
-    mconcat <$> mapM (fileTokens tables) (parts (reverse (catMaybes outputs)))
+    tokens <- mconcat <$> mapM (fileTokens tables) (parts (reverse (catMaybes outputs)))
+    (tokens,) <$> tokenTxIds tables tokens
+
+-- | The bytes of the id of the transaction of a number, as many as a table
+-- of these tests has.
+idBytes :: Int -> ByteString
+idBytes n = B.replicate 32 (fromIntegral n)
 
 -- | The transactions of the category, its unspent outputs, and the
 -- addresses with their balances, whose count is that of the transactions.
@@ -172,20 +189,21 @@ spec = do
     it "gives the same tokens whatever block files the outputs are in" $ do
       let made = [outputsOf n | n <- [0 .. 11]]
           spenders = [spender | (_, spender) <- concat made]
-          records parts = tokenRecords (keyed128 tokenSeed) <$> tokensIn parts bchRegTest 5 made spenders
+          records parts = recordsOf <$> tokensAndIds parts bchRegTest 5 made spenders
           oneByOne = map (: [])
           alternate os = [[o | (n, o) <- zip [0 :: Int ..] os, even n == side] | side <- [True, False]]
       whole <- records (: [])
       records oneByOne `shouldReturn` whole
       records alternate `shouldReturn` whole
   describe "tokenRecords" $
-    it "gives the records in the order of their keys, none twice" $ do
+    it "gives the records in the order of their keys, none twice, with the ids of their transactions" $ do
       -- more outputs in a transaction than a byte counts: the index is in the
       -- key with its low byte first
       let many = replicate 300 (withTokens (fungible 1) (payTo 1), Nothing)
           made = [outputsOf n | n <- [0 .. 11]] <> [many]
-      tokens <- tokensAt bchRegTest 5 made
-      let keys = map fst (tokenRecords (keyed128 tokenSeed) tokens)
+      found@(tokens, _) <- tokensAndIds (: []) bchRegTest 5 made [spender | (_, spender) <- concat made]
+      let records = recordsOf found
+          keys = map fst records
       Map.size tokens.categories `shouldBe` 3
       keys `shouldBe` Set.toAscList (Set.fromList keys)
       -- each address at each category twice, each transaction, each output
@@ -193,7 +211,12 @@ spec = do
       let count of' = sum (map of' (Map.elems tokens.categories))
       length keys
         `shouldBe` count (\c -> 2 * Map.size c.holders + IntSet.size c.txs + Map.size c.outputs)
+      -- the number of the transaction is in the key, inverted
+      let named = [(B.take 32 v, 255 - B.index k 36) | (k, v) <- records, B.head k `elem` [0x15, 0x16]]
+      length named `shouldBe` count (\c -> IntSet.size c.txs + Map.size c.outputs)
+      named `shouldSatisfy` all (\(txid, n) -> txid == idBytes (fromIntegral n))
   where
+    recordsOf (tokens, ids) = tokenRecords (keyed128 tokenSeed) ids tokens
     -- outputs of three categories to five addresses, a third of them spent
     outputsOf :: Int -> Made
     outputsOf n =
