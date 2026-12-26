@@ -210,8 +210,8 @@ struct haskoin_store_scan_block {
  *   - for each input but the one of the coinbase, a spend record;
  *   - for each output whose script has an address, and for each input
  *     that spends such an output, an address record;
- *   - for each output that its address record does not say all of, or
- *     that has none and can be spent, a kept output;
+ *   - for each output with a token prefix, and for each other one that has
+ *     no address record and can be spent, a kept output;
  *   - the totals of the block, with its fees.
  *
  * The undo data has the outputs that a block spends, in the order of its

@@ -146,7 +146,10 @@ tokenOutput ::
   Network n -> BlockHeight -> Word32 -> Word64 -> Word32 -> Bool -> Word64 -> ByteString -> Maybe (TokenOutput n)
 tokenOutput net height tx output position isUnspent amount script
   | first == 0 || height < first = Nothing
-  | otherwise = made <$> scriptTokens net script
+  | otherwise = case scriptTokens net script of
+      Nothing -> Nothing
+      -- made now, so that it does not hold the scripts of its file
+      Just tokens -> Just $! made tokens
   where
     first = firstTokenHeight net
     made tokens =
@@ -155,7 +158,7 @@ tokenOutput net height tx output position isUnspent amount script
           output,
           position,
           category = tokens.category,
-          address = either (const Nothing) Just (scriptToAddressBS script),
+          address = either (const Nothing) (Just $!) (scriptToAddressBS script),
           held = defaultTokBalVal {amount = tokens.amount.get, nfts = maybe 0 (const 1) tokens.nft, outputs = 1},
           unspent = if isUnspent then Just $! OutVal amount $! B.copy script else Nothing
         }

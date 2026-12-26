@@ -31,7 +31,7 @@
 -- least significant. A bit that is set says that nothing spends the
 -- output. The file has one byte for each 8 outputs, the last byte for
 -- those that are left, and the bits after the last output are not set.
--- 'unspentBytes' is its size and 'isUnspent' reads a bit.
+-- 'unspentBytes' is its size.
 --
 -- == What the step leaves
 --
@@ -48,17 +48,12 @@ module Haskoin.Store.Settled.Build.SpendersFiles
 
     -- * The bits of the unspent outputs
     unspentBytes,
-    isUnspent,
 
     -- * What the step leaves
     SpendersMarker (..),
   )
 where
 
-import Data.Bits (testBit)
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
@@ -80,13 +75,6 @@ unspentFile folders = spendersFolder folders </> "unspent"
 -- and one for those that are left.
 unspentBytes :: Int -> Int
 unspentBytes outputs = (outputs + 7) `div` 8
-
--- | Whether the bits say that an output number is unspent. An output
--- number past the bytes is not.
-isUnspent :: ByteString -> Word64 -> Bool
-isUnspent bits output = case bits BS.!? fromIntegral (output `div` 8) of
-  Just byte -> testBit byte (fromIntegral (output `mod` 8))
-  Nothing -> False
 
 -- | What a complete step 3 leaves for the steps after it.
 data SpendersMarker = SpendersMarker

@@ -10,6 +10,7 @@
 -- output: 507 outputs are unspent.
 module Haskoin.Store.Settled.Build.SpendersSpec (spec) where
 
+import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32BE)
@@ -122,12 +123,16 @@ spendersSpec = describe "spenders.dat of spendersToFiles" $ do
         take 7 . drop 574 <$> readWords (spendersFile folders)
           `shouldReturn` [none, none, (143, 0), (144, 1), (144, 0), none, none]
 
+-- | The numbers of the outputs whose bits are set.
+unspentIn :: ByteString -> [Int]
+unspentIn bits = [8 * n + bit | (n, byte) <- zip [0 ..] (BS.unpack bits), bit <- [0 .. 7], testBit byte bit]
+
 bitsSpec :: SpecWith [NodeBlock]
 bitsSpec = describe "the bits of the unspent outputs of spendersToFiles" $ do
   it "say unspent for each output of chain.json that no input spends, and for no other" $ \nodes ->
     spent plain 2 ample $ \folders _ -> do
       bits <- BS.readFile (unspentFile folders)
-      filter (isUnspent bits) [0 .. 1342] `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
+      unspentIn bits `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
   it "are 168 bytes for 1,343 outputs, and no bit is set after the last output" $ \_ ->
     -- 167 bytes for 1,336 outputs, and one byte for the last 7: 7f
     spent plain 2 ample $ \folders _ -> do
@@ -234,7 +239,7 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
     $ \nodes ->
       spent (planWith [0, 10 .. 240] 136) 4 ample $ \folders _ -> do
         bits <- BS.readFile (unspentFile folders)
-        filter (isUnspent bits) [0 .. 1342] `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
+        unspentIn bits `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
   it "runs one task at a time, and writes the same files, with a memory of 1 byte, which holds no task" $ \_ -> do
     plenty <- spent (planWith [0, 10 .. 240] 136) 4 ample (\folders _ -> results folders)
     spent (planWith [0, 10 .. 240] 136) 4 1 $ \folders done -> do
