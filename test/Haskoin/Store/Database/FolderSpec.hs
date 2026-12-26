@@ -20,7 +20,7 @@ where
 
 import Control.Concurrent.Async (Async, ExceptionInLinkedThread (..), asyncThreadId, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, withMVar)
-import Control.Concurrent.STM (readTVarIO)
+import Control.Concurrent.STM (atomically, check, readTVar, readTVarIO)
 import Control.Exception (fromException)
 import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString (ByteString)
@@ -322,6 +322,10 @@ importing folder imports action = do
   withAsync (takeMVar start >> imports) $ \importer -> do
     withMVar folder.sediment.upkeep $ \() -> do
       putMVar start ()
+      -- The layer first: before it is full the thread can wait in STM for
+      -- something else, for a moment.
+      let filled = readTVar folder.sediment.published >>= check . (== Just full) . fmap (Recent.held . (.layer))
+      timeout 60000000 (atomically filled) `shouldReturn` Just ()
       blockedWithin 60 [BlockedOnSTM] (asyncThreadId importer) `shouldReturn` Just (ThreadBlocked BlockedOnSTM)
       fmap (Recent.held . (.layer)) <$> readTVarIO folder.sediment.published `shouldReturn` Just full
     action importer
