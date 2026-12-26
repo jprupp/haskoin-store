@@ -11,7 +11,8 @@
 -- "Haskoin.Store.Database.Schema", in the formats of
 -- "Haskoin.Store.Database.Records".
 --
--- 'blockStep' is pure. It is given what the import has of a block: the
+-- 'blockStep' reads and writes nothing: it is in 'IO' only to make the
+-- records on all cores. It is given what the import has of a block: the
 -- block worked out once, a t'PreparedBlock'; its node; its places in the
 -- node's files and its undo record; the numbers of the chain before it;
 -- and, for each output that the block spends from an earlier block, where
@@ -45,6 +46,17 @@
 -- in the folder. Tags are not set here: the caller adds @left-for-good@
 -- when it moves.
 --
+-- = On all cores
+--
+-- Making the records is most of the work, and it is split twice. First by
+-- transaction: a piece of the block makes its records of @txs@ and
+-- @txids@, and a @Touch@ for each output with an address, with the keyed
+-- hash of the address. Each piece deals its touches into 64 shards, by the
+-- first bits of that hash. Then by shard: one shard has all that the block
+-- does to its addresses, so its records of @addresses@ and @coins@ need
+-- nothing of another. The shards in their order give the records in the
+-- order of their keys, with a small sort in each and no merge.
+--
 -- = Two coinbases with one id
 --
 -- Two coinbases of 2010 on Bitcoin have the id of an earlier one. A step
@@ -60,9 +72,11 @@ module Haskoin.Store.Database.Step
   )
 where
 
+import Control.DeepSeq (force)
+import Control.Exception (evaluate)
 import Control.Monad (foldM)
 import Data.Bifunctor qualified as Bifunctor
-import Data.Bits (complement)
+import Data.Bits (complement, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -75,6 +89,8 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (isJust)
 import Data.Ord (Down (..), comparing)
 import Data.Set qualified as S
+import Data.Vector (Vector, (!))
+import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as U
 import Data.Word (Word32, Word64, byteSwap32)
 import Haskoin
@@ -94,6 +110,7 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockNode (BlockNode (..))
+import Haskoin.Store.Cores (onAllCores)
 import Haskoin.Store.Data (scriptTokens)
 import Haskoin.Store.Database.Places (blockTxPlaces)
 import Haskoin.Store.Database.Records
@@ -190,17 +207,38 @@ data Placed n = Placed
     spent :: ![(OutPoint, Source, TxOut)]
   }
 
--- | The step of a block, or why it cannot be imported: 'OrphanInput' for
--- an output that is not in the chain, is spent, or is spent twice in the
--- block; 'UndoNotRead' for an undo record that is missing, does not
--- decode, or does not have one coin for each input.
+-- | A block with every output that it spends in its place, from which its
+-- records are made.
+data PlacedBlock n = PlacedBlock
+  { -- | its transactions, each with its place in the block and that of its
+    -- coins in the undo record
+    txs :: ![(Placed n, (Word32, Word32))],
+    -- | the spender of each output spent, by the number of the output
+    filled :: !(Map Word64 ByteString),
+    outputCount :: !Int
+  }
+
+-- | The step of a block, with its records made, or why it cannot be
+-- imported: 'OrphanInput' for an output that is not in the chain, is
+-- spent, or is spent twice in the block; 'UndoNotRead' for an undo record
+-- that is missing, does not decode, or does not have one coin for each
+-- input.
 blockStep ::
   (KnownNetwork n) =>
   StepInput n ->
   PreparedBlock n ->
   BlockNode ->
-  Either ImportException Step
-blockStep inp pb node = do
+  IO (Either ImportException Step)
+blockStep inp pb node = traverse (stepOf inp pb node) (placeBlock inp pb node)
+
+-- | Find the place of every output that a block spends, or why it cannot be
+-- imported ('blockStep').
+placeBlock ::
+  StepInput n ->
+  PreparedBlock n ->
+  BlockNode ->
+  Either ImportException (PlacedBlock n)
+placeBlock inp pb node = do
   let txs = pb.txs
       count = length txs
       start = B.length (encode node.header) + B.length (encode (VarInt (fromIntegral count)))
@@ -266,47 +304,87 @@ blockStep inp pb node = do
       (Left (UndoNotRead "it does not place the coins of every transaction"))
       Right
       (mapM (txPlace places) [0 .. count - 1])
-  let effects = foldl' (addTx inp) noEffects placed
-      touches = concatMap (txTouches inp) placed
-      spentHere position = M.member (inp.firstOutput + fromIntegral position) filled
-      fees = sum (map fee placed)
-      record =
-        BlockRecord
-          { header = node.header,
-            hash = headerHash node.header,
-            work = node.work,
-            size = fromIntegral pb.size,
-            weight = if inp.net.segWit then fromIntegral pb.weight else 0,
-            count = fromIntegral count,
-            first = inp.first,
-            firstOutput = inp.firstOutput,
-            outputCount = fromIntegral outputCount,
-            outputs = sum [o.value.get | p <- drop 1 txs, o <- p.tx.outputs],
-            fee = fees,
-            subsidy = inp.subsidy,
-            block = inp.places.block,
-            undo = inp.places.undo
-          }
-      txRecords =
-        [ encodeTxRecord TxRecord {txid = t.prepared.txid, offset, coins = c, firstOutput = t.firstOut}
-        | (t, (offset, c)) <- zip placed places'
-        ]
+  return PlacedBlock {txs = zip placed places', filled, outputCount}
+
+-- | The step of a block whose outputs are in their places, with its records
+-- made on all cores.
+stepOf :: (KnownNetwork n) => StepInput n -> PreparedBlock n -> BlockNode -> PlacedBlock n -> IO Step
+stepOf inp pb node block = do
+  pieces <- onAllCores 4 64 (evaluate . txPiece inp) block.txs
+  made <- onAllCores 4 1 (evaluate . force . map (shardOf pieces)) [0 .. shards - 1]
+  let (addresses, coins) = unzip (concat made)
   return
     Step
-      { id = StepId {height = node.height, hash = encode (headerHash node.header)},
+      { id = StepId {height = node.height, hash = encode record.hash},
         appended =
           [ (blocksName, encodeBlockRecord record),
-            (txsName, B.concat txRecords)
+            (txsName, B.concat (map (.records) pieces))
           ],
-        grown = [(spendersName, fromIntegral outputCount)],
-        fills = [(spendersName, M.toList filled)],
-        bounds = [(spendersName, inp.first + fromIntegral count)],
-        entries = [(txidsName, [(txidKey t.prepared.txid, encodeTxNumber t.number) | t <- placed])],
+        grown = [(spendersName, fromIntegral block.outputCount)],
+        fills = [(spendersName, M.toList block.filled)],
+        bounds = [(spendersName, inp.first + fromIntegral record.count)],
+        entries = [(txidsName, concatMap (.ids) pieces)],
         records =
-          [(addressesName, addressRecords inp touches), (coinsName, coinRecords inp spentHere touches)]
+          [(addressesName, concat addresses), (coinsName, concat coins)]
             <> [(tokensName, tokenRecords inp effects) | hasTokens effects],
         tags = []
       }
+  where
+    placed = map fst block.txs
+    effects = foldl' (addTx inp) noEffects placed
+    shardOf pieces n =
+      let touches = concatMap ((! n) . (.touches)) pieces
+       in (addressRecords inp touches, coinRecords inp spentHere touches)
+    spentHere position = M.member (inp.firstOutput + fromIntegral position) block.filled
+    record =
+      BlockRecord
+        { header = node.header,
+          hash = headerHash node.header,
+          work = node.work,
+          size = fromIntegral pb.size,
+          weight = if inp.net.segWit then fromIntegral pb.weight else 0,
+          count = fromIntegral (length placed),
+          first = inp.first,
+          firstOutput = inp.firstOutput,
+          outputCount = fromIntegral block.outputCount,
+          outputs = sum [o.value.get | t <- drop 1 placed, o <- t.prepared.tx.outputs],
+          fee = sum (map fee placed),
+          subsidy = inp.subsidy,
+          block = inp.places.block,
+          undo = inp.places.undo
+        }
+
+-- | What a piece of the block gives.
+data Piece n = Piece
+  { -- | its records of @txs@
+    records :: !ByteString,
+    -- | its entries of @txids@
+    ids :: ![(ByteString, ByteString)],
+    -- | its touches, by the shard of their address
+    touches :: !(Vector [Touch n])
+  }
+
+-- | Work out a piece of the block, given its transactions.
+txPiece :: (KnownNetwork n) => StepInput n -> [(Placed n, (Word32, Word32))] -> Piece n
+txPiece inp txs =
+  Piece
+    { records =
+        B.concat
+          [ encodeTxRecord TxRecord {txid = t.prepared.txid, offset, coins, firstOutput = t.firstOut}
+          | (t, (offset, coins)) <- txs
+          ],
+      ids = force [(txidKey t.prepared.txid, encodeTxNumber t.number) | (t, _) <- txs],
+      -- the order in a shard does not matter: its records are sorted
+      touches =
+        V.accum (flip (:)) (V.replicate shards []) [(shard touch, touch) | (t, _) <- txs, touch <- txTouches inp t]
+    }
+  where
+    shard touch = let KeyOrder high _ = touch.place in fromIntegral (high `shiftR` 58)
+
+-- | How many shards the addresses are dealt into, by the first six bits of
+-- their keys: enough that a core that is slower leaves work to the others.
+shards :: Int
+shards = 64
 
 -- | The coins that each transaction of a block spends, from its undo
 -- record, in the order of the block: none for the coinbase, which comes
@@ -349,7 +427,7 @@ fee t
 
 -- | An output with an address, as one transaction of the block makes it or
 -- spends it. A block has thousands: each is made once, with the key of its
--- address, and the records come from one sort of them all.
+-- address, and the records come from a sort of those of a shard.
 data Touch n = Touch
   { place :: {-# UNPACK #-} !KeyOrder,
     key :: !AddressKey,

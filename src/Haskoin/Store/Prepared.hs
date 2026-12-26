@@ -25,7 +25,6 @@ import Control.Exception (Exception, evaluate)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
 import Data.Text qualified as T
-import Data.Word (Word32)
 import GHC.Generics (Generic)
 import Haskoin
   ( Address,
@@ -46,7 +45,6 @@ import Haskoin
     scriptToAddressBS,
     txHashToHex,
   )
-import Haskoin.Store.Common (sortTxsWith)
 import Haskoin.Store.Cores (onAllCores)
 import Haskoin.Store.Data (scriptTokens)
 
@@ -110,9 +108,6 @@ data PreparedTx (n :: Net) = PreparedTx
 data PreparedBlock (n :: Net) = PreparedBlock
   { -- | its transactions, in its order
     txs :: ![PreparedTx n],
-    -- | the same, each after those that it spends, with its position in
-    -- the block ('Haskoin.Store.Common.sortTxs')
-    ordered :: ![(Word32, PreparedTx n)],
     -- | bytes of the block
     size :: !Int,
     -- | weight of the block, as BIP 141 defines it
@@ -135,10 +130,7 @@ prepareBlock net b = do
       overhead = B.length (encode b.header) + B.length (encode (VarInt (fromIntegral count)))
       base = overhead + sum (map (.base) txs)
       full = overhead + sum (map (.size) txs)
-      ordered = sortTxsWith (.txid) (.tx) txs
-  -- the sort is part of this stage
-  _ <- evaluate (length ordered)
-  return PreparedBlock {txs, ordered, size = full, weight = 3 * base + full}
+  return PreparedBlock {txs, size = full, weight = 3 * base + full}
 
 -- | Work out what the import of a block needs of one of its transactions.
 prepareTx :: forall n. (KnownNetwork n) => Network n -> Tx n -> PreparedTx n

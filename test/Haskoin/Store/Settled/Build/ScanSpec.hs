@@ -217,14 +217,17 @@ oneBlockSpec = describe "a chain of one block" $
 -- | A block that the scanner refuses.
 failureSpec :: Spec
 failureSpec = describe "a failed block" $ do
-  it "stops the build with block 121, whose input has a byte changed, and its refusal" $
+  it "stops the build with block 121, whose count of inputs has a bit changed, and its refusal" $
     withFolderOf regtestFiles $ \copy -> do
-      -- Byte 33,208 of blk00000.dat, in the first outpoint of tx 1 of block 121: byte 33,208 of blk00000.dat,
-      -- in the first outpoint of tx 1 of block 121
-      changeByte (copy </> "blk00000.dat") 33208
+      -- Block 121 is at 33,035, and the count of the inputs of its tx 1
+      -- at byte 172 of the block. The count becomes 0, the marker of a
+      -- witness, the next byte is read as the flags, and the one after
+      -- it as a count of 29: the undo record of the block, whose entry
+      -- at byte 1 has one output, does not fit.
+      changeByte (copy </> "blk00000.dat") 33207
       withFolderOf [] $ \out -> do
         result <- scanInto out plain copy
-        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError WrongRoot 575)))
+        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UndoInputCount 1)))
   it "stops the build with block 121, whose undo record has a byte changed since the map was made" $
     withFolderOf regtestFiles $ \copy -> do
       (_, survey) <- surveyed copy
@@ -237,9 +240,9 @@ failureSpec = describe "a failed block" $ do
           scanWithPlan plain (foldersIn out) testSeed folder (bestChain survey.tree survey.pairing) [] (\_ -> pure ())
         fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UndoChecksum 0)))
   it "names the block, its file and the refusal in the message of a refused block" $
-    describeFailure (BlockFailed (failedBlock121 (ScanError WrongRoot 575)))
+    describeFailure (BlockFailed (failedBlock121 (ScanError UnknownFlags 173)))
       `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac), at byte 33035 \
-                 \of blk00000.dat, was refused: WrongRoot at byte 575 of the block."
+                 \of blk00000.dat, was refused: UnknownFlags at byte 173 of the block."
   it "names the undo file in the message of a refused undo record" $
     describeFailure (BlockFailed (failedBlock121 (ScanError UndoChecksum 0)))
       `shouldBe` "The undo record of block 121 \

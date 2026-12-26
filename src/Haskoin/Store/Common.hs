@@ -83,7 +83,6 @@ module Haskoin.Store.Common
     applyLimitsC,
     applyLimitC,
     sortTxs,
-    sortTxsWith,
     nub',
     mergeDescGroups,
     mergeDescBounded,
@@ -909,22 +908,12 @@ applyLimitC l = takeC (fromIntegral l)
 -- | Sort transactions so that every transaction comes after those it spends.
 -- Each transaction is returned with its position in the original list.
 sortTxs :: [Tx n] -> [(Word32, Tx n)]
-sortTxs = sortTxsWith txHash id
-
--- | 'sortTxs' for transactions that come with something else, given how to
--- get the hash and the transaction of each. The order is the one that
--- 'sortTxs' gives the same transactions.
---
--- It is for a caller that has the hashes already: a hash is two rounds of
--- SHA-256 over the whole transaction, dearer than the sort itself.
-sortTxsWith :: forall a n. (a -> TxHash) -> (a -> Tx n) -> [a] -> [(Word32, a)]
-sortTxsWith hashOf txOf xs = ts
+sortTxs xs = ts
   where
     hm :: M.HashMap TxHash Int
-    hm = M.fromList $ zip (map hashOf xs) [0 ..]
-    ns :: [(a, Int, [Int])]
+    hm = M.fromList $ zip (map txHash xs) [0 ..]
     ns =
-      let is x = nub' $ map (.outpoint.hash) (txOf x).inputs
+      let is x = nub' $ map (.outpoint.hash) x.inputs
           hs x = mapMaybe (`M.lookup` hm) (is x)
           tp i x = (x, i, hs x)
        in zipWith tp [0 ..] xs

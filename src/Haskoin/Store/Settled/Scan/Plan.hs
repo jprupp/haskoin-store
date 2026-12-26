@@ -128,8 +128,7 @@ fileJobs firstTxs = map (blockJob firstTxs) . fileChainBlocks
 -- | A block of a chain as the scan with records takes it: its place and
 -- the place of its undo data in their files, its number of transaction
 -- from 'firstTxNumbers' for the same chain, and the hash of the block
--- before and the merkle root of its header, which the kernel checks the
--- undo record and the ids against.
+-- before, which the kernel checks the undo record against.
 blockJob :: VU.Vector Int -> ChainBlock -> BlockJob
 blockJob firstTxs b =
   BlockJob
@@ -137,8 +136,7 @@ blockJob firstTxs b =
       undo = undoData <$> b.undo,
       height = b.block.height,
       firstTx = firstTxs VU.! fromIntegral b.block.height,
-      previous = b.block.header.prev,
-      merkleRoot = b.block.header.merkle
+      previous = b.block.header.prev
     }
   where
     undoData place = UndoPlace place.offset place.size

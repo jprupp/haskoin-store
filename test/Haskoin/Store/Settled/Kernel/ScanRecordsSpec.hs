@@ -11,15 +11,13 @@ import Data.Bits (shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
-import Data.Bytewise (decode, encode)
+import Data.Bytewise (encode)
 import Data.Either (isLeft, isRight)
-import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
-import Haskoin.Block.Merkle (buildMerkleRoot)
+import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Network.Common (VarInt (..))
 import Haskoin.Network.Constants (bch, btc, btcRegTest)
 import Haskoin.Network.Data (Net (..))
@@ -45,7 +43,6 @@ import Haskoin.Transaction.Common
     Tx (..),
     TxIn (..),
     TxOut (..),
-    txHash,
   )
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
@@ -59,7 +56,6 @@ import Test.QuickCheck
     choose,
     chooseInt,
     counterexample,
-    discard,
     elements,
     forAll,
     frequency,
@@ -329,18 +325,6 @@ spec = do
       it "refuses each block that the tests above refuse, as the reference does" $
         [what | (what, txCount, given, _) <- blockRefusals, isRight (referenceRecords btc (alone txCount given))]
           `shouldBe` []
-      it "takes the merkle root of two ids, and of three ids with the third hashed with itself" $
-        -- The roots are the double SHA-256 of the ids, from Python's hashlib
-        map
-          (isRight . kernelRecords btc)
-          [ (alone 2 (block [plainTx "00000000", plainTx "01000000"]))
-              { headerRoot = "b7b445ff849ddd4cd97891261e2bfd1e2e1cf971baf5362c27b2ed499594ddff"
-              },
-            (alone 3 (block [plainTx "00000000", plainTx "01000000", plainTx "02000000"]))
-              { headerRoot = "0840d61bfcf084a14221d9c8b98012c9a2faac816dceb4eda68203b97251c098"
-              }
-          ]
-          `shouldBe` [True, True]
       it "gives a transaction with a witness the id without it" $
         fmap (map (.txid) . VS.toList . (.txs)) (kernelRecords btc (alone 1 (block [witnessTx "01" "0101aa"])))
           `shouldBe` Right ["12d9670a57d494ef1c68731357868862b4ed5871b71942e5b607d8e62e2412eb"]
@@ -436,7 +420,7 @@ spec = do
           -- hash of another block before it
           wrong =
             [ if job.height == 204
-                then BlockJob job.block job.undo job.height job.firstTx parent job.merkleRoot
+                then BlockJob job.block job.undo job.height job.firstTx parent
                 else job
             | job <- jobs
             ]
@@ -578,19 +562,16 @@ withUndo undo =
       blockHeight = 5,
       firstNumber = 10,
       parentHash = parent,
-      -- The double SHA-256 of the two ids, from Python's hashlib
-      headerRoot = "217fec13248a9f8f423ab8a6c8348c7a98d77ccc6e1b97b514ec47b7f3b0b76a",
       blockBytes = handBlock,
       undoRecord = Just (withChecksum parent (hex undo))
     }
 
 -- | A block of the smallest transaction alone, with an undo record of no
--- entry. With one transaction, the root is its id.
+-- entry.
 coinbaseOnly :: Asked
 coinbaseOnly =
   (withUndo "00")
     { expectedTxs = 1,
-      headerRoot = "eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912",
       blockBytes = block [plainTx "00000000"]
     }
 
@@ -603,8 +584,7 @@ handJob undo =
       undo,
       height = 5,
       firstTx = 10,
-      previous = parent,
-      merkleRoot = "217fec13248a9f8f423ab8a6c8348c7a98d77ccc6e1b97b514ec47b7f3b0b76a"
+      previous = parent
     }
 
 -- | Scripts as the undo data stores them, each with the bytes of its
@@ -819,8 +799,7 @@ refusals =
             block
               [ plainTx "00000000",
                 txWith ("02" <> spendingInput "11" <> spendingInput "12") ("01" <> payment) "00000000"
-              ],
-          headerRoot = "431946bda5cac802787a9ee85a97ef2ca9b84ed4f87bffea5468b37cc8ce5f03"
+              ]
         },
       -- The second output follows the 29 bytes of the first, which has
       -- an amount of 6 bytes: 2 + 29
@@ -834,8 +813,7 @@ refusals =
     ( "fees that do not sum in 64 bits, at the transaction that passes them",
       (withUndo ("02" <> "01" <> huge <> "01" <> huge))
         { expectedTxs = 3,
-          blockBytes = block [plainTx "00000000", spender "11", spender "12"],
-          headerRoot = "01d238fffe5cd8f8bf4eaa09e16935373e597f387d32c9b47f7c97b7533fcafd"
+          blockBytes = block [plainTx "00000000", spender "11", spender "12"]
         },
       -- 141 + 83
       ScanError AmountOverflow 224
@@ -852,10 +830,6 @@ refusals =
     ( "a negative first transaction number",
       (spending spentOutput) {firstNumber = -1},
       ScanError TxNumberOverflow 0
-    ),
-    ( "a block whose ids do not have the merkle root that is given, at the end of the block",
-      (spending spentOutput) {headerRoot = "217fec13248a9f8f423ab8a6c8348c7a98d77ccc6e1b97b514ec47b7f3b0b76b"},
-      ScanError WrongRoot 224
     ),
     ( "a block with a byte after its last transaction",
       (spending spentOutput) {blockBytes = handBlock <> BS.singleton 0},
@@ -911,15 +885,12 @@ madeBlock fair = do
   spent <- forM (drop 1 txs) $ \tx -> do
     outputs <- vectorOf (length tx.inputs) (storedOutput fair blockHeight)
     pure (if fair then paying tx outputs else outputs)
-  -- Two equal transactions make a tree that is refused: another case
-  headerRoot <- either (const discard) pure (buildMerkleRoot (map txHash txs))
   let asked =
         Asked
           { expectedTxs = count,
             blockHeight,
             firstNumber,
             parentHash,
-            headerRoot,
             blockBytes = BS.replicate 80 0 <> encode (VarInt (fromIntegral count)) <> foldMap encode txs,
             undoRecord = Just (withChecksum parentHash (undoData spent))
           }
@@ -1133,9 +1104,7 @@ data StoredScript
 -- of transactions, at height 5 after 'parent'. A block of 2 to 10
 -- transactions has undo data in which each transaction but the first
 -- spends one 'spentOutput' of 50 coins, as a 'plainTx' does; other
--- blocks have no undo record. The root of the header is the one of the
--- transactions that haskoin-core reads in the bytes, or zeros when it
--- reads none.
+-- blocks have no undo record.
 alone :: Int -> ByteString -> Asked
 alone txCount given =
   Asked
@@ -1143,7 +1112,6 @@ alone txCount given =
       blockHeight = 5,
       firstNumber = 10,
       parentHash = parent,
-      headerRoot = either (const zeros) id (decodeBlock given >>= \made -> buildMerkleRoot (map txHash made.txs)),
       blockBytes = given,
       undoRecord =
         if txCount >= 2 && txCount <= 10
@@ -1155,9 +1123,6 @@ alone txCount given =
               )
           else Nothing
     }
-  where
-    zeros = fromString (replicate 64 '0')
-    decodeBlock = decode @(Block 'Btc)
 
 -- | What a scan is asked for a block of these transactions at height 5,
 -- with undo data in which each input of each transaction but the first
@@ -1305,18 +1270,6 @@ blockRefusals =
       block [plainTx "00000000"] <> BS.singleton 0,
       ScanError TrailingBytes 141
     ),
-    ( "a block with the same transaction twice, whose merkle tree has two equal ids side by side",
-      2,
-      block [plainTx "00000000", plainTx "00000000"],
-      -- 81 + 60 + 60
-      ScanError Mutated 201
-    ),
-    ( "a block of four transactions whose last two pairs are equal: two equal nodes side by side above the ids",
-      4,
-      block [plainTx "00000000", plainTx "01000000", plainTx "00000000", plainTx "01000000"],
-      -- 81 + 4 × 60
-      ScanError Mutated 321
-    ),
     ( "amounts that sum to more than 64 bits hold, at the output that passes them",
       1,
       -- The second output follows the 9 bytes of the first: 128 + 9
@@ -1368,7 +1321,7 @@ shapes =
     ( "a block of 65,536 transactions, whose count takes 5 bytes",
       [txOf lockTime [inputOf 0] [outputOf 0] [] | lockTime <- [1 .. 65536]]
     ),
-    ( "a block of 7 transactions, some with a witness, whose merkle tree has an odd count of nodes at two levels",
+    ( "a block of 7 transactions, some with a witness, fewer than are hashed together",
       [txOf lockTime [inputOf 0] [outputOf 0] [[BS.singleton 1 | odd lockTime]] | lockTime <- [1 .. 7]]
     )
   ]

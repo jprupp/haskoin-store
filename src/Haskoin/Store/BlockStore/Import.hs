@@ -41,8 +41,6 @@ where
 
 import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, (>=>))
-import Data.ByteString qualified as B
-import Data.Bytewise (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
@@ -245,17 +243,9 @@ getBestBlock self = Q.getBestBlock self.config.db
 getBlock :: Importer n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock self = Q.getBlock self.config.db
 
--- | Describe a block for logs: height, time, hash and, if the block is given, size.
-blockText :: (KnownNetwork n) => BlockNode -> Maybe (Block n) -> Text
-blockText bn mblock = case mblock of
-  Nothing ->
-    height <> sep <> t <> sep <> hash
-  Just block ->
-    height <> sep <> t <> sep <> hash <> sep <> size block
+-- | Describe an imported block for logs: height, time, hash and size.
+blockText :: BlockData n -> Text
+blockText b = T.intercalate " | " [T.pack (show b.height), time, blockHashToHex (headerHash b.header), size]
   where
-    height = T.pack $ show bn.height
-    b = posixSecondsToUTCTime $ fromIntegral bn.header.timestamp
-    t = T.pack $ formatTime defaultTimeLocale "%FT%T" b
-    hash = blockHashToHex (headerHash bn.header)
-    sep = " | "
-    size = (<> " bytes") . T.pack . show . B.length . encode
+    time = T.pack (formatTime defaultTimeLocale "%FT%T" (posixSecondsToUTCTime (fromIntegral b.header.timestamp)))
+    size = T.pack (show b.size) <> " bytes"

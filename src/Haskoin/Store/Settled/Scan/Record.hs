@@ -6,7 +6,7 @@
 -- Portability : POSIX
 --
 -- The hashes in the records that the scanner kernel in C fills: an id or
--- a merkle root, 32 bytes in the byte order of the hash, read and
+-- the hash of a block, 32 bytes in the byte order of the hash, read and
 -- written where they are, for the bindings of the kernel.
 module Haskoin.Store.Settled.Scan.Record
   ( peekHash,
@@ -21,7 +21,7 @@ import Data.Word (Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 
--- | Bytes of an id and of a merkle root.
+-- | Bytes of the id of a transaction and of the hash of a block.
 hashSize :: Int
 hashSize = 32
 

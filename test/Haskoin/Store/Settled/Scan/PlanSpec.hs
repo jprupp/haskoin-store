@@ -52,8 +52,8 @@ spec = do
 
   describe "fileJobs" $ do
     it
-      "gives block 131, alone in blk00001.dat, its place, its undo data, its height, the number 150, the hash \
-      \of block 130 and its merkle root"
+      "gives block 131, alone in blk00001.dat, its place, its undo data, its height, the number 150 and the \
+      \hash of block 130"
       $ do
         numbers <- firstTxNumbers <$> chainOf blocksFolder
         files <- filesOf blocksFolder
@@ -65,8 +65,7 @@ spec = do
                            undo = Just (UndoPlace 8 7649),
                            height = 131,
                            firstTx = 150,
-                           previous = blockHash "412c0f90501cdf753d56a7b3d91c485c1751c3edf903df031b7e2ba5796430cc",
-                           merkleRoot = "912fbf8ac0b898e93fe6c29fa54041547790d31153b3123c8cb3cbaf8c7a1e54"
+                           previous = blockHash "412c0f90501cdf753d56a7b3d91c485c1751c3edf903df031b7e2ba5796430cc"
                          }
                      ]
     it "gives the first block of the chain no undo record, and the number 0" $ do
@@ -80,8 +79,7 @@ spec = do
                          firstTx = 0,
                          -- The first block has the hash of no block
                          -- before it
-                         previous = blockHash "0000000000000000000000000000000000000000000000000000000000000000",
-                         merkleRoot = "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"
+                         previous = blockHash "0000000000000000000000000000000000000000000000000000000000000000"
                        }
                    ]
     it "gives the 13 blocks of blk00004.dat, heights 228 to 240, the numbers 517 to 529: each has one transaction" $ do
