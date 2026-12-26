@@ -146,7 +146,7 @@ txTokens net unspent block tx spent acc
   | null spentTokens && null madeTokens = acc
   | otherwise =
       Tokens
-        { txs = foldl' (flip Set.insert) acc.txs [(c, ref) | c <- categories],
+        { txs = foldl' touch acc.txs categories,
           outputs = foldl' keep acc.outputs [(i, o, t) | (i, o, _, t) <- madeTokens, unspent i],
           balances = foldl' add acc.balances (counted <> received <> held)
         }
@@ -165,14 +165,16 @@ txTokens net unspent block tx spent acc
       ]
     received = [((a, t.category), defaultTokBalVal {received = t.amount.get}) | (_, _, Just a, t) <- madeTokens]
     held = [((a, t.category), tokensIn t) | (i, _, Just a, t) <- madeTokens, unspent i]
-    -- Made at once, with its own copy of the script: it would hold the
-    -- decoded transaction and the bytes of the whole block otherwise.
+    -- What these three keep is evaluated at once, and a script is
+    -- copied: each would hold the decoded transaction and the bytes of
+    -- the whole block otherwise.
+    touch kept !category = let !tx' = ref in Set.insert (category, tx') kept
     keep kept (i, o, t) =
       let !category = t.category
           !point = OutPoint h (fromIntegral i)
           !value = OutVal o.value.get $! B.copy o.script
        in (category, block, point, value) : kept
-    add m (k, v) = Map.insertWith addTokBalVal k v m
+    add m (k@(!_, !_), v) = Map.insertWith addTokBalVal k v m
 
 -- | What an output that holds tokens adds to the balance of its address
 -- while it is unspent.

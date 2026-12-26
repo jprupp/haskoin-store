@@ -562,13 +562,12 @@ withUndo undo =
       blockHeight = 5,
       firstNumber = 10,
       parentHash = parent,
-      -- The double SHA-256 of the two ids, from Python's hashlib
       blockBytes = handBlock,
       undoRecord = Just (withChecksum parent (hex undo))
     }
 
 -- | A block of the smallest transaction alone, with an undo record of no
--- entry. With one transaction, the root is its id.
+-- entry.
 coinbaseOnly :: Asked
 coinbaseOnly =
   (withUndo "00")

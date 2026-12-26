@@ -315,7 +315,7 @@ int haskoin_store_scan_address_key(
     uint8_t key[HASKOIN_STORE_SCAN_ADDRESS_KEY]);
 
 /*
- * A block to scan with its undo record. 104 bytes, with no gap between
+ * A block to scan with its undo record. 72 bytes, with no gap between
  * the fields. All of it comes from the map of the chain.
  */
 struct haskoin_store_scan_job {

@@ -419,7 +419,7 @@ batchOf buffers counts results = do
   spends <- filled buffers.spends counts.spends
   addresses <- filled buffers.addresses counts.addresses
   kept <- filled buffers.kept counts.kept
-  -- Evaluated here: a result that waits would keep the hash of its block
+  -- Evaluated here: a batch holds no work that waits
   blocks <- mapM (evaluate . blockResult) results
   pure Batch {blocks, txPlaces, txIds, txs, undoOffsets, spends, addresses, kept}
   where

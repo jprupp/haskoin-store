@@ -430,7 +430,6 @@ loadAsked = do
             blockHeight = fromIntegral node.height,
             firstNumber = firstTxs !! node.height,
             parentHash = blockHash (fromMaybe (T.replicate 64 "0") node.previous),
-            -- The root is bytes 36 to 67 of the 80 bytes of the header
             blockBytes = blocks Map.! node.hash,
             undoRecord = Map.lookup node.hash undo
           }
