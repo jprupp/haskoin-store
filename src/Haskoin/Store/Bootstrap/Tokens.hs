@@ -29,7 +29,7 @@
 --   table has.
 --
 -- The two tables are read in the order of their numbers, and only where they
--- have something that is asked ('readRecords').
+-- have something that is asked.
 --
 -- An output with a valid token prefix that is below the first block where an
 -- output may hold tokens (@firstTokenHeight@, one above @upgrade9Height@ of
