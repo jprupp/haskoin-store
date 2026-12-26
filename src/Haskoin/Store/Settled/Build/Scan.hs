@@ -469,9 +469,10 @@ scanFromNothing plan folders seed node chain doubts files report = do
             totals,
             settled
           }
-  (run, scanCost) <- withAppenders [addressesFile folders n | n <- [0 .. plan.addressBuckets - 1]] $ \addressFiles -> do
-    let run = runWith addressFiles
-    (run,) <$> runTasks run files report
+  (run, scanCost) <-
+    withAppenders [addressesFile folders n | n <- [0 .. plan.addressBuckets - 1]] $ \addressFiles -> do
+      let run = runWith addressFiles
+      (run,) <$> runTasks run files report
   (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
   let totalsBytes = sizeOf (undefined :: BlockResult) * blocks
       spendsWritten = sum [piece.size | pieces <- V.toList marker.spendPieces, piece <- pieces]

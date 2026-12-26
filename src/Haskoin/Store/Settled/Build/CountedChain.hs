@@ -85,7 +85,13 @@ countedChain chain settled totals = do
     height : _ ->
       Left ("the scan chose an undo record for block " <> show height <> ", and the chain has no such block")
     [] -> pure ()
-  pure CountedChain {blocks = V.imap settle mapped, totals, firstTxs, firstOutputs = runningCounts (.outputCount) totals}
+  pure
+    CountedChain
+      { blocks = V.imap settle mapped,
+        totals,
+        firstTxs,
+        firstOutputs = runningCounts (.outputCount) totals
+      }
   where
     mapped = V.fromListN (chainLength chain) (chainBlocks chain)
     firstTxs = runningCounts (.txCount) totals

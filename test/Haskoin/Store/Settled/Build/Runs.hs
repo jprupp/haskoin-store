@@ -101,7 +101,9 @@ spendBytes :: ScanFolders -> Marker -> Int -> IO ByteString
 spendBytes folders marker range =
   maybe (fail "a piece of the spend records is not whole blocks") pure
     =<< unpacked spendForm . BS.concat
-    =<< forM (marker.spendPieces V.! range) (\piece -> BS.take piece.size . BS.drop piece.offset <$> BS.readFile (spendsFile folders piece.file))
+    =<< forM
+      (marker.spendPieces V.! range)
+      (\piece -> BS.take piece.size . BS.drop piece.offset <$> BS.readFile (spendsFile folders piece.file))
 
 -- | The spend records of a range of heights that a scan wrote.
 spendsOf :: ScanFolders -> Marker -> Int -> IO [SpendRecord]
@@ -197,7 +199,14 @@ surveyed path = (,) <$> openRegtest path <*> surveyOf path
 scanInto :: FilePath -> Plan -> FilePath -> IO (Either ScanFailure Scanned)
 scanInto out plan path = do
   (folder, survey) <- surveyed path
-  scanWithPlan plan (foldersIn out) testSeed folder (bestChain survey.tree survey.pairing) survey.pairing.doubts (\_ -> pure ())
+  scanWithPlan
+    plan
+    (foldersIn out)
+    testSeed
+    folder
+    (bestChain survey.tree survey.pairing)
+    survey.pairing.doubts
+    (\_ -> pure ())
 
 -- | Step 2 into a new temporary folder, which must succeed: the action
 -- gets the folders and what the step gives.

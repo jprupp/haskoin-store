@@ -57,8 +57,9 @@ blockRows threads net path chain firstOutputs firstTxs totals = do
     throwIO (FileError path ("the scan counted " <> show (VS.length totals) <> " blocks of " <> show (V.length chain)))
   createFlat path (blockRecordSize * V.length chain)
   inThreads threads [0, atOnce .. V.length chain - 1] (const (pure ())) (withFd path WriteOnly) $ \descriptor from ->
-    B.unsafeUseAsCStringLen (B.concat (map (encodeBlockRecord . row) [from .. min (V.length chain) (from + atOnce) - 1])) $
-      \(bytes, size) -> writeAt path descriptor (blockRecordSize * from) (castPtr bytes) size
+    B.unsafeUseAsCStringLen
+      (B.concat (map (encodeBlockRecord . row) [from .. min (V.length chain) (from + atOnce) - 1]))
+      $ \(bytes, size) -> writeAt path descriptor (blockRecordSize * from) (castPtr bytes) size
   where
     -- The heights that a thread writes at once: about 1 MB of records
     atOnce = 4096

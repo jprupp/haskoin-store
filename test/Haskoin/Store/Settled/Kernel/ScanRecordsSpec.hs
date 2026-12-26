@@ -617,14 +617,20 @@ storedForms =
     ("form 4, a public key of 65 bytes, with an x that is on the curve or not", "04" <> T.replicate 64 "0", Nothing),
     ("form 5, a public key of 65 bytes", "05" <> T.replicate 64 "a", Nothing),
     -- 22 bytes: form 22 + 6 = 28, 1c in hex
-    ("a witness program of version 0 and 20 bytes, stored as it is", "1c" <> "0014" <> T.replicate 40 "a", Just ("02" <> T.replicate 40 "a")),
+    ( "a witness program of version 0 and 20 bytes, stored as it is",
+      "1c" <> "0014" <> T.replicate 40 "a",
+      Just ("02" <> T.replicate 40 "a")
+    ),
     -- 1 byte: form 7
     ("the script OP_1, stored as it is", "07" <> "51", Nothing),
     -- No byte: form 6
     ("an empty script", "06", Nothing),
     -- 25 bytes: form 31, 1f in hex. The node never stores this script as
     -- it is, but a reader of the format must take it.
-    ("a key hash script that is stored as it is", "1f" <> "76a914" <> T.replicate 40 "a" <> "88ac", Just ("00" <> T.replicate 40 "a"))
+    ( "a key hash script that is stored as it is",
+      "1f" <> "76a914" <> T.replicate 40 "a" <> "88ac",
+      Just ("00" <> T.replicate 40 "a")
+    )
   ]
 
 -- | The large blocks of the regtest node, with the three bytes that start

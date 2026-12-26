@@ -183,7 +183,10 @@ blocksSpec = describe "the chain of spendersToFiles" $ do
     \529, with outputs 1,341 and 1,342"
     $ \_ ->
       spent plain 2 ample $ \_ done ->
-        [(numbers VU.! height, numbers VU.! (height + 1)) | height <- [127, 240], numbers <- [done.chain.firstTxs, done.chain.firstOutputs]]
+        [ (numbers VU.! height, numbers VU.! (height + 1))
+        | height <- [127, 240],
+          numbers <- [done.chain.firstTxs, done.chain.firstOutputs]
+        ]
           `shouldBe` [(141, 145), (574, 581), (529, 530), (1341, 1343)]
   it
     "names the undo record that the scan chose for a block of a doubt, and not the one of the map: the one at offset \
@@ -242,7 +245,8 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
     -- Written: 10,744 of spenders.dat and 168 of bits.
     spent plain 2 ample $ \folders done -> do
       spends <- sum <$> mapM (getFileSize . spendsFile folders) [0 .. 2]
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (23320 + fromIntegral spends, 10912)
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost
+        `shouldBe` Just (23320 + fromIntegral spends, 10912)
   it "finds no twins in the regtest chain" $ \_ ->
     spent plain 2 ample $ \_ done ->
       fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (0, 0)

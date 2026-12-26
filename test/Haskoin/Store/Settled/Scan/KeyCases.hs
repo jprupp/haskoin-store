@@ -82,7 +82,10 @@ addressExamples =
       "5120" <> aa 32,
       Just ("0401" <> "0000000000000020" <> aa 32)
     ),
-    ("tag 04, version 1 and length 2 to the pay-to-anchor script", "51024e73", Just ("0401" <> "0000000000000002" <> "4e73")),
+    ( "tag 04, version 1 and length 2 to the pay-to-anchor script",
+      "51024e73",
+      Just ("0401" <> "0000000000000002" <> "4e73")
+    ),
     ( "tag 04, version 16 and length 2 to a witness program of version 16 and 2 bytes, the shortest",
       "6002aaaa",
       Just ("0410" <> "0000000000000002" <> "aaaa")

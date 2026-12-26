@@ -55,7 +55,9 @@ edgeSpends =
 
 edgeAddresses :: [AddressRecord]
 edgeAddresses =
-  [AddressRecord key 5 9 (Just 2) | key <- ["\xa9\x1d\xf0\x9c\x9a\xac\xb4\xd6\x00\x11\x22\x33", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", anyKey]]
+  [ AddressRecord key 5 9 (Just 2)
+  | key <- ["\xa9\x1d\xf0\x9c\x9a\xac\xb4\xd6\x00\x11\x22\x33", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", anyKey]
+  ]
     <> [AddressRecord anyKey tx 9 (Just 2) | tx <- edges]
     <> [AddressRecord anyKey 5 amount (Just 2) | amount <- edges]
     -- The largest position is the mark of a spend

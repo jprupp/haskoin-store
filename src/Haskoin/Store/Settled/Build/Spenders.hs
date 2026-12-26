@@ -371,7 +371,11 @@ readInputs folders scanned chain = do
     $ \(what, summed, marked) ->
       unless (summed == marked) . differ $
         printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
-  works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts counted.firstTxs counted.firstOutputs)
+  works <-
+    either
+      differ
+      pure
+      (rangeWorks scanned.heightRanges scanned.spendCounts counted.firstTxs counted.firstOutputs)
   pure Inputs {counted, works}
   where
     differ :: String -> IO a

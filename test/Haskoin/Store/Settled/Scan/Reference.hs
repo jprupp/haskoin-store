@@ -242,7 +242,9 @@ scanRecords network seed expected height firstTx previous root bytes undoRecord 
       addresses =
         [ AddressRecord {key, tx = number, amount = output.value.get, output = place}
         | (number, tx, first, from) <- zip4 numbers block.txs firstOutputs ([] : spent),
-          (place, output) <- [(Nothing, one.output) | one <- from] <> zip (map Just [fromIntegral first ..]) tx.outputs,
+          (place, output) <-
+            [(Nothing, one.output) | one <- from]
+              <> zip (map Just [fromIntegral first ..]) tx.outputs,
           Just key <- [keyOf network seed output.script]
         ]
       -- What the unspent outputs need of the others: an output with no

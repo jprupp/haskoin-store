@@ -249,7 +249,14 @@ import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult)
 import Sediment.Build (Finish (..), abandon, addIndexWith, addRun, addRunParts, commit, create, pathOf, seedOf)
 import Sediment.Schema (StepId (..))
 import Sediment.Seeded (Seed, keyed128)
-import System.Directory (createDirectoryIfMissing, getFileSize, removeDirectoryRecursive, removeFile, removePathForcibly, renameFile)
+import System.Directory
+  ( createDirectoryIfMissing,
+    getFileSize,
+    removeDirectoryRecursive,
+    removeFile,
+    removePathForcibly,
+    renameFile,
+  )
 import System.FilePath ((</>))
 import Text.Printf (printf)
 
@@ -473,7 +480,8 @@ folderWith f b node = do
   createDirectoryIfMissing True b.dbDir
   builder <- create b.dbDir (Schema.tables cashTokens) >>= either (failed . ("the folder: " <>) . show) pure
   flip onException (abandon builder) $ do
-    Front {cores, memory, marker, top, firstOutputs, firstTxs, chain, totals, endHash} <- scanFront b (seedOf builder) node
+    Front {cores, memory, marker, top, firstOutputs, firstTxs, chain, totals, endHash} <-
+      scanFront b (seedOf builder) node
     let txCount = fromIntegral marker.transactions :: Word64
         outputCount = fromIntegral marker.outputs :: Word64
         keyed = keyed128 (seedOf builder)

@@ -6,7 +6,8 @@
 -- @stale.json@, or is written out here from those files. The key of an
 -- output is the one of the address that the node names for it, which
 -- haskoin-core reads and serializes, or of the bytes of that address as
--- they are written out here, and the offsets of the undo data are those of 'Haskoin.Store.Database.Places.blockTxPlaces'.
+-- they are written out here, and
+-- the offsets of the undo data are those of 'Haskoin.Store.Database.Places.blockTxPlaces'.
 -- @test\/data\/regtest\/README.md@ says where each case is.
 module Haskoin.Store.Settled.Scan.RecordCases
   ( Asked (..),
@@ -331,14 +332,18 @@ recordsAgainstTheNode scan = do
                            -- Of 32 bytes: tag 03
                            ("0305ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c", 100000000, 11),
                            -- Taproot: tag 04, version 1, 32 bytes
-                           ( "0401" <> "0000000000000020" <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44",
+                           ( "0401"
+                               <> "0000000000000020"
+                               <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44",
                              1000000000,
                              12
                            ),
                            -- Pay-to-anchor: version 1, 2 bytes
                            ("0401" <> "0000000000000002" <> "4e73", 546, 16),
                            -- Version 2, 32 bytes
-                           ( "0402" <> "0000000000000020" <> "55b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b",
+                           ( "0402"
+                               <> "0000000000000020"
+                               <> "55b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b",
                              200000000,
                              17
                            ),
@@ -356,7 +361,9 @@ recordsAgainstTheNode scan = do
                      | address <-
                          [ keyHash,
                            "0249f6432bcd4b9ea228756810bd715be312731056",
-                           "0401" <> "0000000000000020" <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
+                           "0401"
+                             <> "0000000000000020"
+                             <> "98a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
                          ]
                      ]
     it
@@ -391,7 +398,14 @@ keyOfBytes = toShort . BS.take addressKeySize . keyed128 testSeed . hex
 addressesOfScripts :: IO (Map.Map Text (Maybe Text))
 addressesOfScripts = do
   described <- loadChainAndStale
-  pure (Map.fromList [(output.script, output.address) | node <- described, tx <- node.transactions, output <- tx.outputs])
+  pure
+    ( Map.fromList
+        [ (output.script, output.address)
+        | node <- described,
+          tx <- node.transactions,
+          output <- tx.outputs
+        ]
+    )
 
 -- | The transactions of a block with their numbers in the chain.
 numbered :: Asked -> NodeBlock -> [(Word32, NodeTx)]
