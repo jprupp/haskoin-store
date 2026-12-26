@@ -258,7 +258,8 @@ readStart memory path wanted
 readWhole :: FilePath -> Ptr Word8 -> Int -> IO ()
 readWhole path memory size = do
   got <- readStart memory path size
-  when (got < size) . ioError . userError $ path <> ": the file ends after " <> show got <> " of " <> show size <> " bytes"
+  when (got < size) . ioError . userError $
+    path <> ": the file ends after " <> show got <> " of " <> show size <> " bytes"
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

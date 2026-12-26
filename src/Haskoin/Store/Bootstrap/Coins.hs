@@ -108,7 +108,16 @@ import Haskoin.Store.Bootstrap.Tokens (Tables, Tokens, fileTokens, tokenOutput)
 import Haskoin.Store.Database.Records (addressKeySize, txRecordSize)
 import Haskoin.Store.Database.Schema (coinsKeySize)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
-import Haskoin.Store.Settled.Build.Drive (SharedAppenders, appendTo, readAt, readWhole, withAppenders, withFd, withMemory, withReadMemory)
+import Haskoin.Store.Settled.Build.Drive
+  ( SharedAppenders,
+    appendTo,
+    readAt,
+    readWhole,
+    withAppenders,
+    withFd,
+    withMemory,
+    withReadMemory,
+  )
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32, pokeLE32)
 import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm)
 import Haskoin.Store.Settled.Kernel.Addresses (ChainOutputs (..), CoinsError (..), findCoins)
