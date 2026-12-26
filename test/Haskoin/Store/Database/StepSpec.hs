@@ -82,7 +82,8 @@ spec = describe "blockStep" $ do
     withSteps btcRegTest blocks $ \_ _ steps -> do
       (inp, pb, node) <- lastOf steps
       let same _ = inp.source (OutPoint (coinbaseHash 1) 0)
-      (refusal <$> blockStep (withSource same inp) pb node) `shouldReturn` Just (OrphanInput (OutPoint (coinbaseHash 2) 0))
+      (refusal <$> blockStep (withSource same inp) pb node)
+        `shouldReturn` Just (OrphanInput (OutPoint (coinbaseHash 2) 0))
   it "says what is wrong with an undo record that does not fit the block" $ do
     let blocks = spending [[OutPoint (coinbaseHash 1) 0, OutPoint (coinbaseHash 2) 0]]
     withSteps btcRegTest blocks $ \_ _ steps -> do
