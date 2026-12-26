@@ -179,7 +179,7 @@ tokensKeySize = tokensKeyLength
 -- Raised when a change of the tables makes older folders unreadable, or
 -- wrong ("Haskoin.Store.Database.Version").
 storeVersion :: Word32
-storeVersion = 37
+storeVersion = 38
 
 -- | The tag of the version of the store's data.
 versionTag :: ByteString

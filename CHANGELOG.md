@@ -149,6 +149,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   answers are the same, and they now read the transactions that they pass
   over and that may be sent. The database and the temporary files of its
   first build are smaller.
+- **Token rows carry the id of their transaction in the database**, which is
+  version 38: a folder of version 37, of the development of 4.0.0, is built
+  again. The lists of a category's transactions and of its unspent outputs no
+  longer look each id up.
 - **Blocks asked for with `notx=true` read one id, not all.** The ids of
   all the transactions were read, and all but that of the coinbase left
   out of the answer.
@@ -312,7 +316,7 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (version 37; 2.2.0 wrote
+4. **Build the database again.** Its format is new (version 38; 2.2.0 wrote
    24) and nothing converts it. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
@@ -531,7 +535,7 @@ names (README, "Using it from Haskell").
   `multiaddr` and `rawaddr` for one xpub, passes over
   whole runs and reads only the addresses that the run it shows has touched. An offset into the unspent outputs of
   one address steps over them in the index. The JSON of every route is the
-  same, byte for byte. The database is of version 37 and is built again by
+  same, byte for byte. The database is of version 38 and is built again by
   the bootstrap ([docs/architecture.md](docs/architecture.md#the-number-of-a-transaction)).
 - **Long answers are streamed**, and raw blocks are read a slice at a time.
 - **An idle store wakes far less often**: its loops wait for events.

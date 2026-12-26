@@ -31,7 +31,9 @@
 --   table has.
 --
 -- The two tables are read in the order of their numbers, and only where they
--- have something that is asked.
+-- have something that is asked. When the tokens of all the files are together,
+-- the ids of their transactions are read from @txs@ too ('tokenTxIds'): the
+-- records carry them.
 --
 -- An output with a valid token prefix that is below the first block where an
 -- output may hold tokens (@firstTokenHeight@, one above @upgrade9Height@ of
@@ -74,20 +76,26 @@ module Haskoin.Store.Bootstrap.Tokens
     fileTokens,
 
     -- * The run of the tokens
+    TxIds,
+    tokenTxIds,
     tokenRecords,
   )
 where
 
 import Control.Exception (throwIO)
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Internal qualified as BI
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (partition, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64, Word8)
+import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import Haskoin
   ( Address,
@@ -106,8 +114,9 @@ import Haskoin.Store.Database.Records
   ( TokensKey (..),
     addressBytes,
     addressKey,
-    catTxMarker,
-    encodeOutVal,
+    decodeTxId,
+    encodeCatOut,
+    encodeCatTx,
     encodeTokBal,
     tokensKey,
     txRecordSize,
@@ -278,18 +287,51 @@ readRecords path size number items action =
         mapM (\item -> action (memory `plusPtr` (place item - start)) item >>= \ !a -> pure (item, a)) these
     pieceBytes = 1024 * 1024
 
+-- | The ids of the transactions of the tokens of a chain, by number: the
+-- numbers, in order, and their ids, 32 bytes each.
+data TxIds = TxIds !(VU.Vector Word32) !ByteString
+
+-- | Reads the ids of all the transactions that the tokens name, once each.
+-- They are in memory together, 36 bytes for each.
+tokenTxIds :: Tables -> Tokens n -> IO TxIds
+tokenTxIds tables tokens = do
+  ids <- BI.create (32 * VU.length numbers) $ \out ->
+    forM_ (groups (zip [0 ..] (VU.toList numbers))) $ \items ->
+      readRecords tables.txs txRecordSize (fromIntegral . snd) items $ \record (i, _) ->
+        -- a record starts with the id
+        copyBytes (out `plusPtr` (32 * i)) record 32
+  pure (TxIds numbers ids)
+  where
+    numbers = VU.fromList (map fromIntegral (IntSet.toAscList (IntSet.unions [one.txs | one <- Map.elems tokens.categories])))
+    -- not all in one list
+    groups [] = []
+    groups items = let (these, others) = splitAt 10000 items in these : groups others
+
+-- | The id of a transaction that the tokens name.
+txIdOf :: TxIds -> Word32 -> TxHash
+txIdOf (TxIds numbers ids) n = search 0 (VU.length numbers)
+  where
+    search from to
+      | from >= to = error ("no id was read for transaction " <> show n <> " of the tokens")
+      | otherwise = case compare n (numbers VU.! middle) of
+          LT -> search from middle
+          GT -> search (middle + 1) to
+          EQ -> either error id (decodeTxId (B.take 32 (B.drop (32 * middle) ids)))
+      where
+        middle = (from + to) `div` 2
+
 -- | The records of the run @tokens@ of a sediment folder, in the order of
 -- their keys, as the steps of the blocks leave them: each category at
 -- each address, by its key and by its bytes ('TokBalOf', 'HolderOf'),
 -- the transactions of each category ('CatTxOf') and its unspent outputs
 -- ('CatOutOf'), the last ones first. Takes the keyed hash of the folder's
--- seed.
+-- seed and the ids of the transactions.
 --
 -- The list is made as it is read. Only the balances by address key are
 -- sorted whole: the rest is in the order of the categories already, and at
 -- most the records of one category are sorted at once.
-tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> Tokens n -> [(ByteString, ByteString)]
-tokenRecords keyed tokens =
+tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> TxIds -> Tokens n -> [(ByteString, ByteString)]
+tokenRecords keyed ids tokens =
   sort
     [ (tokensKey (TokBalOf (addressKey keyed a) c), held h)
     | (c, one) <- categories,
@@ -299,10 +341,13 @@ tokenRecords keyed tokens =
        | (c, one) <- categories,
          record <- sort [(tokensKey (HolderOf c (addressBytes a)), held h) | (a, h) <- Map.toList one.holders]
        ]
-    <> [(tokensKey (CatTxOf c (fromIntegral n)), catTxMarker) | (c, one) <- categories, n <- IntSet.toDescList one.txs]
+    <> [ (tokensKey (CatTxOf c n), encodeCatTx (txIdOf ids n))
+       | (c, one) <- categories,
+         n <- map fromIntegral (IntSet.toDescList one.txs)
+       ]
     <> [ record
        | (c, one) <- categories,
-         record <- sort [(tokensKey (CatOutOf c n index), encodeOutVal v) | ((n, index), v) <- Map.toList one.outputs]
+         record <- sort [(tokensKey (CatOutOf c n index), encodeCatOut (txIdOf ids n) v) | ((n, index), v) <- Map.toList one.outputs]
        ]
   where
     categories = Map.toList tokens.categories
