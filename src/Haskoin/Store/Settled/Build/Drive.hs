@@ -44,6 +44,7 @@ module Haskoin.Store.Settled.Build.Drive
 
     -- * A file read whole
     readStart,
+    readWhole,
 
     -- * Time
     timed,
@@ -250,6 +251,14 @@ readStart memory path wanted
       withFd path ReadOnly $ \descriptor ->
         void (try (fileAdvise descriptor 0 0 AdviceDontNeed) :: IO (Either IOException ()))
       pure got
+
+-- | Reads a file of this size whole into memory of 'withReadMemory', as
+-- 'readStart' does: for a temporary file that a step reads once and then
+-- deletes. Throws an 'IOError' when the file ends before.
+readWhole :: FilePath -> Ptr Word8 -> Int -> IO ()
+readWhole path memory size = do
+  got <- readStart memory path size
+  when (got < size) . ioError . userError $ path <> ": the file ends after " <> show got <> " of " <> show size <> " bytes"
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

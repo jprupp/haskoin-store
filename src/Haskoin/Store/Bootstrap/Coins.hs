@@ -108,7 +108,7 @@ import Haskoin.Store.Bootstrap.Tokens (Tables, Tokens, fileTokens, tokenOutput)
 import Haskoin.Store.Database.Records (addressKeySize, txRecordSize)
 import Haskoin.Store.Database.Schema (coinsKeySize)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
-import Haskoin.Store.Settled.Build.Drive (SharedAppenders, appendTo, readAt, withAppenders, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Drive (SharedAppenders, appendTo, readAt, readWhole, withAppenders, withFd, withMemory, withReadMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32, pokeLE32)
 import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm)
 import Haskoin.Store.Settled.Kernel.Addresses (ChainOutputs (..), CoinsError (..), findCoins)
@@ -247,8 +247,8 @@ rangeCoins txs scripts put range = do
   pure found
   where
     transactions = range.after - range.first
-    ofRange size = withMemory size $ \staged -> withMemory (txRecordSize * transactions) $ \table -> do
-      withFd range.path ReadOnly $ \fd -> readAt range.path fd 0 staged size
+    ofRange size = withReadMemory size $ \staged -> withMemory (txRecordSize * transactions) $ \table -> do
+      readWhole range.path staged size
       withFd txs ReadOnly $ \fd -> readAt txs fd (txRecordSize * range.first) table (txRecordSize * transactions)
       let go :: Int -> Word64 -> Int -> IO (Coins, Sum Int)
           go !at !total !used

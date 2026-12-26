@@ -52,7 +52,7 @@ import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Database.Records (BalVal (..), Entry (..), addressKeySize, pokeBalance, pokeEntry, spanOf)
-import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Drive (readWhole, withMemory, withReadMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
 import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm)
 import Haskoin.Store.Settled.Build.ScanPlan (addressRecordMemory)
@@ -60,7 +60,6 @@ import Haskoin.Store.Settled.Kernel.Addresses (padding, sortMemory, sortedBucket
 import Sediment.Build (RunPart (..))
 import Sediment.Vlq (pokeVlq, vlqSize)
 import System.Directory (getFileSize, removeFile)
-import System.Posix.IO (OpenMode (ReadOnly))
 
 -- | The memory, in bytes, of a bucket of so many address records until the
 -- records of the run are written: what the records take
@@ -152,8 +151,8 @@ addressRows ::
 addressRows bits part path count takeRecords give = do
   withMemory size $ \records -> do
     packedSize <- fromIntegral <$> getFileSize path
-    withMemory (packedSize + padding) $ \packed -> do
-      withFd path ReadOnly $ \fd -> readAt path fd 0 packed packedSize
+    withReadMemory (packedSize + padding) $ \packed -> do
+      readWhole path packed packedSize
       takeRecords $ \also -> do
         whole <- sortedBucket part (packed, packedSize) (count, records) also
         unless whole $ refuse "a bucket file does not hold the records that the scan counted"
