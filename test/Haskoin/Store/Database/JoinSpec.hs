@@ -83,13 +83,14 @@ spec = describe "The outputs and the transactions of several addresses" $ do
         ten = replicate 10 (member (Just 100) (Just 7))
     -- all of them
     [inHand bound Nothing ten | bound <- [1000, 999]] `shouldBe` [True, False]
-    -- a page: 32 rows of each member at most, or the page
-    [inHand 1000 (Just want) ten | want <- [32, 33]] `shouldBe` [True, False]
-    [inHand bound (Just 32) ten | bound <- [320, 319]] `shouldBe` [True, False]
+    -- a page: the first rows of each member and twice the page, or the page
+    let open n = replicate 10 (member (Just n) Nothing)
+    [inHand 1000 (Just 20) (open n) | n <- [8, 9]] `shouldBe` [True, False]
+    [inHand bound (Just 20) (open 8) | bound <- [80, 79]] `shouldBe` [True, False]
     [inHand 1000 (Just 500) [member (Just n) (Just 7)] | n <- [900, 100]] `shouldBe` [True, True]
     -- a page of fewer items than members that the join can leave closed
-    [inHand 1000 (Just want) ten | want <- [10, 9]] `shouldBe` [True, False]
-    inHand 1000 (Just 9) (replicate 10 (member (Just 100) Nothing)) `shouldBe` True
+    [inHand 1000 (Just want) (replicate 10 (member (Just 5) (Just 7))) | want <- [10, 9]] `shouldBe` [True, False]
+    inHand 1000 (Just 9) (open 5) `shouldBe` True
     -- a member with nothing in the chain, and one that may have any number
     [inHand 0 Nothing [member chain (Just 7)] | chain <- [Just 0, Nothing]] `shouldBe` [True, False]
   where

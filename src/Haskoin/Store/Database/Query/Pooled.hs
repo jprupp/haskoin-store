@@ -170,6 +170,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
 import Haskoin.Store.Database.Bodies (chainTx, chainTxBytes, chainTxsWith)
+import Haskoin.Store.Database.Chain (coinBatch)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -313,30 +314,29 @@ keyedRead = pooledRead
 -- limit of 0, in pages of 'mempoolPage' ids. Each page is a call of its own,
 -- from where the one before it ended, for a call holds Redis, and every
 -- other request to it, for as long as it runs. What the offset passes over
--- is read the same way.
+-- is read the same way, in one call with the first ids of the answer where
+-- a page has room for both.
 mempoolPages :: PoolReads n -> Limits -> IO (Pages TxHash)
-mempoolPages pool l = skip (fromIntegral l.offset) Nothing
+mempoolPages pool l = first (fromIntegral l.offset) Nothing
   where
-    skip :: Int -> Maybe TxHash -> IO (Pages TxHash)
-    skip 0 from =
-      step (from, if l.limit == 0 then maxBound else fromIntegral l.limit) >>= \case
-        Nothing -> return (onePage [])
-        Just (first, next) -> do
-          hs <- first
-          maybe (return (onePage hs)) (\s -> Pages hs <$> orderedPages s step) next
-    skip left from = do
-      let n = min mempoolPage left
+    most = if l.limit == 0 then maxBound else fromIntegral l.limit
+    first :: Int -> Maybe TxHash -> IO (Pages TxHash)
+    first skipped from = do
+      let n = if most < mempoolPage - skipped then skipped + most else mempoolPage
       hs <- pool.page from n
-      if length hs < n
-        then return (onePage [])
-        else skip (left - n) (Just (last hs))
-    step :: (Maybe TxHash, Int) -> IO (Maybe (IO [TxHash], Maybe (Maybe TxHash, Int)))
+      let shown = drop skipped hs
+          left = most - length shown
+      case shown of
+        _ | length hs < n || left == 0 -> return (onePage shown)
+        [] -> first (skipped - n) (Just (last hs))
+        _ -> Pages shown <$> orderedPages (last hs, left) step
+    step :: (TxHash, Int) -> IO (Maybe (IO [TxHash], Maybe (TxHash, Int)))
     step (from, left) = do
       let n = min mempoolPage left
-      hs <- pool.page from n
+      hs <- pool.page (Just from) n
       return $ case hs of
         [] -> Nothing
-        _ -> Just (return hs, if length hs < n || left == n then Nothing else Just (Just (last hs), left - n))
+        _ -> Just (return hs, if length hs < n || left == n then Nothing else Just (last hs, left - n))
 
 -- | How many ids of the pool one call reads: some four milliseconds of
 -- Redis, measured with 88,000 in the pool. Pieces four times as long or a
@@ -1271,11 +1271,13 @@ refsInHand r bound start skip most parts mores
   | ofOneAddress parts mores = return (Left (streamed HashMap.empty))
   | otherwise = do
       counts <- chainCounts r parts
-      if null mores && fewRows bound want (map (rowsOf counts) parts)
+      if null mores && fewRows bound joined want (map (rowsOf counts) parts)
         then Right . shown <$> Q.numbersTogether r (map atHand parts) (mapMaybe (unread counts) parts)
         else return (Left (streamed counts))
   where
     want = wanted skip most
+    -- the join reads 32 entries of each history that it opens
+    joined open _ = 32 * open
     streamed counts = joinedWith r counts start skip parts mores .| (if most <= 0 then mapC id else takeC most)
     pooled =
       [ TxRef {block = MemRef t, txid = h}
@@ -1340,21 +1342,26 @@ rowsInHand = 16384
 -- does not end) is read in hand from its members, each given how many rows
 -- it has to read, at most those that the page can need, and whether the
 -- join could leave it closed: if that is no more rows than the bound, nor
--- much more than the join reads. The join of a page that ends reads 32 rows
--- of each member that it opens, and opens about as many of those that it
--- can leave closed as the page has items.
-fewRows :: Int -> Maybe Int -> [(Int, Bool)] -> Bool
-fewRows bound want members = sum (map fst open) <= most && maybe True (closed <=) want
+-- more than the join reads, by the function given, of so many open members
+-- for a page of so many items; one of those members alone can need the
+-- whole page. The join opens about as many of the members that it can leave
+-- closed as the page has items.
+fewRows :: Int -> (Int -> Int -> Int) -> Maybe Int -> [(Int, Bool)] -> Bool
+fewRows bound joined want members = sum (map fst open) <= most && maybe True (closed <=) want
   where
     open = filter ((> 0) . fst) members
     closed = length (filter snd open)
-    most = maybe bound (min bound . max (32 * length open)) want
+    most = maybe bound (\w -> min bound (max w (joined (length open) w))) want
 
 -- | Whether the outputs of these members, so many from the start of the
 -- page, are read in hand (@fewRows@): not if the count of one is not known.
+-- The join reads the outputs of a member in batches that double
+-- ('Haskoin.Store.Database.Query.chainUnspentsPastC'), so it reads at most
+-- 'coinBatch' rows of each member and twice the outputs of the page.
 inHand :: Int -> Maybe Int -> [CoinPart n] -> Bool
-inHand bound want parts = maybe False (fewRows bound want) (mapM member parts)
+inHand bound want parts = maybe False (fewRows bound joined want) (mapM member parts)
   where
+    joined open items = coinBatch * open + 2 * items
     member p = (\n -> (maybe id (min . rowsPast p) want (fromIntegral n), null p.made && isJust p.newest)) <$> p.chain
 
 -- | How many rows of the chain at a member hold its first outputs, so many.

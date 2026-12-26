@@ -177,11 +177,11 @@ join comes down to it. So a page of coins opens about as many addresses as it sh
 
 ### Short lists
 
-The join opens a read for each address, takes a few rows of each at a time, and compares the addresses again at
-every item. That holds little memory for a list of any length, but costs more than the rows themselves when the
-list is short. So a short list of several addresses is read **in hand**, by two functions of
-`Haskoin.Store.Database.Query.Pooled` that give the same items in the same order: `coinsPast` for the coins and
-`refsPast` for the transactions (`coinPagesOf` and `refPagesOf` in pages).
+The join opens a read for each address, takes a few rows of each at a time (coins four at first, then twice as many
+each time, up to 32), and compares the addresses again at every item. That holds little memory for a list of any
+length, but costs more than the rows themselves when the list is short. So a short list of several addresses is read
+**in hand**, by two functions of `Haskoin.Store.Database.Query.Pooled` that give the same items in the same order:
+`coinsPast` for the coins and `refsPast` for the transactions (`coinPagesOf` and `refPagesOf` in pages).
 
 - Each address is read at once, as one range, by the threads that share lists
   ([concurrency.md](concurrency.md#lists-read-on-several-cores)).
@@ -192,7 +192,7 @@ list is short. So a short list of several addresses is read **in hand**, by two 
 
 A list is short when the rows that it may need, by the counts in the balances, are at most `rowsInHand` for the
 whole request: 16,384 rows, which take about 8 MB. A request with a limit needs at most that many rows of each
-address. It still goes through the join if that is many more rows than the join would read: a page of a few items
+address. It still goes through the join if that is more rows than the join would read: a page of a few items
 of a key with many addresses opens only a few of them. So does a list with an address whose balance was not read,
 and a list of transactions of a key whose older pages were left out.
 
