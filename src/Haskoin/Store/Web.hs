@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
@@ -960,12 +961,22 @@ supervised logger name loop =
       threadDelay 1000000
       supervised logger name loop
 
+-- | Keep Warp's timeout of a silent connection away from the WebSocket of a
+-- request. From 3.5.0 on, Warp sets no limit while an application runs, as
+-- it does for as long as a WebSocket is open, so nothing is left to do.
+outliveTimeout :: Request -> IO ()
+#if MIN_VERSION_warp(3,5,0)
+outliveTimeout _ = return ()
+#else
+outliveTimeout = Warp.pauseTimeout
+#endif
+
 -- | Serve the events over a WebSocket that a client asks to open, from
 -- where in the log and with the choice that opening it gives
 -- ('eventsOpenWith'): refused before it opens if that fails.
 --
 -- Once it is open, Warp's timeout of a silent connection is paused for
--- it ('Warp.pauseTimeout' of the request), and the pings of the server
+-- it ('outliveTimeout'), and the pings of the server
 -- alone find a client that is gone (@pongTimeout@). Warp closes a
 -- connection that sends and receives nothing for its timeout
 -- (@idleTimeout@, 30 seconds in the program), which would cut off a client
@@ -985,7 +996,7 @@ serveEventsSocket config feeds s req open pending =
     Left e -> turnAway pending e
     Right (start, watch) -> do
       conn <- acceptRequest pending
-      Warp.pauseTimeout req
+      outliveTimeout req
       -- websockets only sees pongs while reading, which the
       -- thread that hears the commands does
       withPingPong pingPong conn $ \c ->
