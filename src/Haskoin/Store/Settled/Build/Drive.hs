@@ -29,6 +29,7 @@ module Haskoin.Store.Settled.Build.Drive
     readAt,
     writeAt,
     withFd,
+    readSoon,
 
     -- * Files written from start to end
     Appender,
@@ -155,6 +156,15 @@ writeAt path descriptor at bytes size = do
 -- one thread that reads or writes at places of it.
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
+
+-- | Tells the system that this count of bytes at a place of a file is read
+-- soon: it starts to read them into its cache and does not wait. A thread
+-- that reads many small parts far apart waits for the drive at each, and
+-- the drive has little to do; told of them ahead, it reads many at
+-- once. It is advice: an error is ignored.
+readSoon :: Fd -> Int -> Int -> IO ()
+readSoon descriptor at size =
+  void (try (fileAdvise descriptor (fromIntegral at) (fromIntegral size) AdviceWillNeed) :: IO (Either IOException ()))
 
 -- | A new file that one thread writes from its start to its end.
 --

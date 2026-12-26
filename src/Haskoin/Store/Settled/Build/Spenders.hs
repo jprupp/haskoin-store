@@ -21,9 +21,11 @@
 --
 -- * takes the start of the id and the place of each transaction of the
 --   range from the rows that step 2 wrote, and makes an index of them;
--- * reads the spend records of the range, some pieces at a time, and writes
---   each spender, with its input, at the place of its output, in a part
---   of the file of spenders that it holds in memory;
+-- * reads the spend records of the range, some pieces at a time. A piece is
+--   a few KiB, and a task that waited for each in turn would leave the drive
+--   idle, so it tells the system of the next pieces before it joins these;
+-- * writes each spender, with its input, at the place of its output, in a
+--   part of the file of spenders that it holds in memory;
 -- * sets the bits of the outputs of the range that have no spender;
 -- * writes its part of the file of spenders, in one piece, with the most
 --   significant byte of each number first, as the table of the database
@@ -101,6 +103,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
 import Data.Bytewise (decode)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.Monoid (Sum (..))
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -119,6 +124,7 @@ import Haskoin.Store.Settled.Build.CountedChain (CountedChain (..), countedChain
 import Haskoin.Store.Settled.Build.Drive
   ( createFlat,
     readAt,
+    readSoon,
     timed,
     withFd,
     withMemory,
@@ -168,6 +174,7 @@ import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), 
 import Haskoin.Util (encodeHex)
 import System.Directory (createDirectoryIfMissing)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.Types (Fd)
 import Text.Printf (printf)
 
 -- | A step 3 that is complete.
@@ -491,13 +498,15 @@ runTasks run threads works = do
 -- refused.
 rangeTask :: (KnownChain n) => Run n -> RangeWork -> IO (Int, SpendersCost)
 rangeTask run work =
-  withMemory (slotSize * slots) $ \table -> do
+  withSpends run.folders pieces $ \spends -> withMemory (slotSize * slots) $ \table -> do
     cost <- newIORef mempty
+    -- The drive reads the first spend records while the index is made
+    forM_ (take 1 batches) (batchSoon spends)
     indexRange run work blocks table slots cost
     withMemory size $ \part -> do
       -- Every byte of an output with no spender is ff
       ((), filling) <- timed (fillBytes part 0xff size)
-      joinRange run work blocks table slots (castPtr part) cost
+      joinRange run work blocks table slots (castPtr part) spends batches cost
       (unspent, packing) <- timed $ do
         whole <- packUnspent (castPtr part) work.firstOutput work.outputs run.bits
         border <- withMVar run.borders (const (markUnspent (castPtr part) work.firstOutput work.outputs run.bits))
@@ -510,6 +519,8 @@ rangeTask run work =
   where
     path = spendersFile run.folders
     size = spenderSize * work.outputs
+    pieces = run.pieces V.! work.range
+    batches = pieceBatches pieces
     blocks = blocksOfRange run.firstTxs run.firstOutputs work
     slots = slotCount work.txs
 
@@ -551,8 +562,37 @@ takeRows rows count ids places = go 0
       peekBE32 row 40 >>= pokeLE32 place 4
       go (i + 1)
 
+-- | The files of spend records that hold some pieces, open for the task that
+-- reads them, by the rank of the scan that wrote each.
+type SpendFiles = IntMap Fd
+
+-- | Runs an action with the files of spend records that hold these
+-- pieces. The descriptors are for one task: 'readAt' moves the place of
+-- them, and other tasks read the same files at once.
+withSpends :: ScanFolders -> [Piece] -> (SpendFiles -> IO a) -> IO a
+withSpends folders pieces action = go (IntSet.toList (IntSet.fromList (map (.file) pieces))) IntMap.empty
+  where
+    go [] files = action files
+    go (rank : ranks) files =
+      withFd (spendsFile folders rank) ReadOnly $ \descriptor -> go ranks (IntMap.insert rank descriptor files)
+
+-- | The pieces in their order, as many together as the memory for them
+-- holds, 'packedBytes'. No piece is larger than that.
+pieceBatches :: [Piece] -> [[Piece]]
+pieceBatches [] = []
+pieceBatches (first : rest) = go first.size [first] rest
+  where
+    go held batch (piece : later)
+      | held + piece.size <= packedBytes = go (held + piece.size) (piece : batch) later
+    go _ batch later = reverse batch : pieceBatches later
+
+-- | Tells the system that these pieces are read soon.
+batchSoon :: SpendFiles -> [Piece] -> IO ()
+batchSoon spends pieces = forM_ pieces $ \piece -> readSoon (spends IntMap.! piece.file) piece.offset piece.size
+
 -- | Reads the spend records of a range, as many pieces at a time as the
--- memory for them holds, and joins them with the index of the range.
+-- memory for them holds, and joins them with the index of the range. The
+-- system was told of the first pieces before.
 joinRange ::
   (KnownChain n) =>
   Run n ->
@@ -561,37 +601,35 @@ joinRange ::
   Ptr Word8 ->
   Int ->
   Ptr Spender ->
+  SpendFiles ->
+  [[Piece]] ->
   IORef SpendersCost ->
   IO ()
-joinRange run work blocks table slots part cost =
-  withMemory (min packedBytes (sum (map (.size) pieces))) $ \packed -> do
+joinRange run work blocks table slots part spends batches cost =
+  withMemory (maximum (0 : map (sum . map (.size)) batches)) $ \packed -> do
     let -- Reads and joins these pieces, and gives the count of all the
         -- records
         readFrom [] joined = pure joined
-        readFrom left joined = do
-          ((count, later), reading) <- timed (load packed 0 left)
+        readFrom (batch : later) joined = do
+          (count, reading) <- timed (forM_ (take 1 later) (batchSoon spends) >> load packed 0 batch)
           modifyIORef' cost (<> mempty {bytesRead = count, reading})
           ((joined', twinSpends), joining) <- timed (joinFrom packed count joined 0)
           modifyIORef' cost (<> mempty {joining, twinSpends})
           readFrom later joined'
-    found <- readFrom pieces 0
+    found <- readFrom batches 0
     unless (found == work.spends) . differ $
       printf "the pieces of the range of heights %d have %d spend records, not %d" work.range found work.spends
   where
     differ :: String -> IO a
     differ = throwIO . ScanFilesDiffer
-    pieces = run.pieces V.! work.range
-    -- Reads pieces one after the other into the memory for them until the
-    -- next one does not fit: the bytes read, and the pieces left
-    load :: Ptr Word8 -> Int -> [Piece] -> IO (Int, [Piece])
-    load packed held (piece : later)
-      | held + piece.size <= packedBytes = do
-          let path = spendsFile run.folders piece.file
-          -- A descriptor of its own: 'readAt' moves the place of it, and other
-          -- ranges read the same file at once
-          withFd path ReadOnly $ \descriptor -> readAt path descriptor piece.offset (packed `plusPtr` held) piece.size
-          load packed (held + piece.size) later
-    load _ held left = pure (held, left)
+    -- Reads pieces one after the other into the memory for them, and gives
+    -- the bytes of them all
+    load :: Ptr Word8 -> Int -> [Piece] -> IO Int
+    load _ held [] = pure held
+    load packed held (piece : later) = do
+      let path = spendsFile run.folders piece.file
+      readAt path (spends IntMap.! piece.file) piece.offset (packed `plusPtr` held) piece.size
+      load packed (held + piece.size) later
     -- Joins the blocks in these bytes, and gives the count of all the
     -- records and of those that the whole ids settled, from those before
     joinFrom :: Ptr Word8 -> Int -> Int -> Int -> IO (Int, Int)
