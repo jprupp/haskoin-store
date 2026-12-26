@@ -27,6 +27,9 @@ spec = describe "the memory of a build of a sediment folder" $ do
       gigabyte = 1000000000
   it "is what it is allowed, up to 1 GiB and 320 MiB for each processor" $
     [folderMemory (machine 24 (n * gigabyte)) | n <- [4, 8, 16]] `shouldBe` [4000000000, 8000000000, 9126805504]
+  it "is up to 4 GiB with few processors" $
+    [folderMemory (machine processors (n * gigabyte)) | (processors, n) <- [(4, 3), (4, 16), (1, 16), (10, 16)]]
+      `shouldBe` [3000000000, 4294967296, 4294967296, 4429185024]
   it "still gives each processor a file to scan at the most that it plans" $
     forM_ [1, 4, 8, 24, 64] $ \processors -> do
       let capped = machine processors (folderMemory (machine processors maxBound))

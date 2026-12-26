@@ -68,8 +68,8 @@
 -- = The memory of the build
 --
 -- Every phase plans within a budget @M@: the memory that the machine
--- gives, and at most 1 GiB and 320 MiB for each processor
--- ('folderMemory'). With @P@ processors, @B@ bytes of bits of the unspent
+-- gives, and at most 1 GiB and 320 MiB for each processor, or 4 GiB with
+-- fewer than 10 processors ('folderMemory'). With @P@ processors, @B@ bytes of bits of the unspent
 -- outputs (an eighth of a byte for each output of the chain), and 1 MiB
 -- = 2^20 bytes, the phases hold:
 --
@@ -93,7 +93,7 @@
 --   then their buckets, 80 MiB for a bucket of 32 MiB.
 --
 -- So the peak is that of the scan and the join: at most
--- @min M (1 GiB + P × 320 MiB)@. For Bitcoin, estimated at 1.4 billion
+-- @min M (max 4 GiB (1 GiB + P × 320 MiB))@. For Bitcoin, estimated at 1.4 billion
 -- transactions, 3.5 billion outputs (@B@ = 440 MB; the disk estimate of
 -- docs\/bootstrap.md is a higher one) and 2.5 billion history rows, on 24 processors:
 --
@@ -447,8 +447,12 @@ bootstrapFolder keep s tell = do
 -- processor. With that each processor still scans a file, and some files
 -- are read ahead; more would only hold more files that wait and larger
 -- buffers ("Haskoin.Store.Settled.Build.ScanPlan"). On 24 processors it is 8.5 GiB.
+-- With few processors it is 4 GiB: what the chain itself takes, such as a bit
+-- for each output, does not shrink with them, and less would leave Bitcoin with
+-- one scan for each processor, which then waits for the drive.
 folderMemory :: Machine -> Int
-folderMemory machine = min machine.memory (1024 * mebibyte + 320 * mebibyte * machine.processors)
+folderMemory machine =
+  min machine.memory (max (4096 * mebibyte) (1024 * mebibyte + 320 * mebibyte * machine.processors))
 
 -- | The records of an index that a task sorts in memory at once, in bytes:
 -- small, so that all the tasks have room for one.
