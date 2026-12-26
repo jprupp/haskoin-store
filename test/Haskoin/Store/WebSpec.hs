@@ -573,7 +573,7 @@ spec = do
           map PubKeyAddress keyHashes
             <> map ScriptAddress keyHashes
             <> map WitnessPubKeyAddress keyHashes
-        looseOf as = [b.address | b@BinfoAddrBalance {} <- binfoAddrs (HashMap.fromList as) HashMap.empty]
+        looseOf as = [address | BinfoAddrBalance {address} <- binfoAddrs (HashMap.fromList as) HashMap.empty]
     it "come in the order of their bytes, not in that of the hash map" $
       looseOf [(a, zeroBalance a) | a <- reverse ordered] `shouldBe` ordered
 

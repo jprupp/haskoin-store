@@ -245,7 +245,7 @@ library
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   cc-options: -Wall -Wextra -O2
   include-dirs:
       cbits
@@ -332,7 +332,7 @@ library integration
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
       base >=4.21.2.0 && <4.23
     , bytestring >=0.12.2.0 && <0.13
@@ -366,7 +366,7 @@ executable haskoin-node-files
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -rtsopts "-with-rtsopts=-T"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -rtsopts "-with-rtsopts=-T"
   build-depends:
       base >=4.21.2.0 && <4.23
     , bytestring >=0.12.2.0 && <0.13
@@ -391,7 +391,7 @@ executable haskoin-store
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A64m -kc4k -I0 -Fd1 --disable-delayed-os-memory-return"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A64m -kc4k -I0 -Fd1 --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.23
@@ -565,7 +565,7 @@ test-suite spec
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
   build-depends:
       QuickCheck >=2.16 && <2.20
     , async >=2.2.6 && <2.3
@@ -637,7 +637,7 @@ benchmark haskoin-store-bench
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-selectors -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.23
