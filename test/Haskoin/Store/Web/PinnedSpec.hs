@@ -20,6 +20,7 @@ handlers =
     "Binfo",
     "BinfoParts",
     "Blocks",
+    "DocsHead",
     "Events",
     "Exposure",
     "Finish",

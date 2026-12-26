@@ -1,0 +1,473 @@
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E
+%3Crect x='2' y='2' width='28' height='28' rx='7' fill='%231748bc'/%3E
+%3Cpath d='M11 9v14M21 9v14M11 16h10'
+ fill='none' stroke='%23fff9e9' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+/* The look of the API reference: the colours of the Haskoin web site, over
+   Swagger UI's own stylesheet, which is left as it is. Every rule starts
+   with the id of the page's one element, which outranks all of Swagger UI's
+   selectors. It follows the light or dark setting of the reader's system. */
+:root {
+  color-scheme: light dark;
+  --bg: #fff9e9;
+  --bg-band: #f7efd9;
+  --surface: #fffdf7;
+  --text: #102548;
+  --muted: #45546c;
+  --line: #acb5be;
+  --edge: #67768c;
+  --accent: #1748bc;
+  --accent-strong: #102548;
+  --accent-soft: #e1ebff;
+  --on-accent: #fff9e9;
+  --code: #e1ebff;
+  --ok: #17664b;
+  --warn: #804a00;
+  --bad: #b43419;
+  --get: #1748bc;
+  --post: #17664b;
+  --put: #804a00;
+  --delete: #b43419;
+  --patch: #63459c;
+  --other: #45546c;
+  --string: #1748bc;
+  --number: #b43419;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E\
+%3Cpath d='M5 8l5 5 5-5' fill='none' stroke='%2345546c' stroke-width='1.8'/%3E%3C/svg%3E");
+  --radius: 3px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: Fraunces, ui-serif, Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sui-color-json-schema-text: var(--text);
+  --sui-color-json-schema-title: var(--text);
+  --sui-color-json-schema-secondary: var(--muted);
+  --sui-color-json-schema-extension: var(--muted);
+  --sui-color-json-schema-muted: var(--muted);
+  --sui-color-json-schema-prop-type: var(--accent);
+  --sui-color-json-schema-warning: var(--bad);
+  --sui-color-json-schema-expand-deep: var(--muted);
+  --sui-color-json-schema-border: var(--line);
+  --sui-color-json-schema-background: transparent;
+  --sui-color-json-schema-constraint: var(--code);
+  --sui-color-json-schema-constraint-string: var(--code);
+  --sui-color-json-schema-constraint-text: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c1a32;
+    --bg-band: #142442;
+    --surface: #112140;
+    --text: #fff5da;
+    --muted: #c3cee4;
+    --line: #51627c;
+    --edge: #8191ac;
+    --accent: #99c7ff;
+    --accent-strong: #fff5da;
+    --accent-soft: #1a335b;
+    --on-accent: #0c1a32;
+    --code: #1a335b;
+    --ok: #7fd6ad;
+    --warn: #ffd08a;
+    --bad: #ff916b;
+    --get: #99c7ff;
+    --post: #7fd6ad;
+    --put: #ffd08a;
+    --delete: #ff916b;
+    --patch: #ccb6ff;
+    --other: #c3cee4;
+    --string: #99c7ff;
+    --number: #ff916b;
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E\
+%3Cpath d='M5 8l5 5 5-5' fill='none' stroke='%23c3cee4' stroke-width='1.8'/%3E%3C/svg%3E");
+  }
+}
+
+html { background: var(--bg); -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); }
+
+/* Type. Everything inherits the page's font and colour, and what differs is
+   named below. */
+#swagger-ui { color: var(--text); font: 16px/26px var(--font); }
+#swagger-ui .swagger-ui,
+#swagger-ui .swagger-ui * { color: inherit; font-family: inherit; text-shadow: none; }
+#swagger-ui :is(code, pre, textarea, .microlight, .prop-type, .prop-format, .parameter__type, .parameter__in,
+  .opblock-summary-path, .opblock-summary-path__deprecated, .response-col_status,
+  .json-schema-2020-12-property .json-schema-2020-12__title, .json-schema-2020-12__attribute,
+  .json-schema-2020-12__constraint, .json-schema-2020-12-keyword__value,
+  .json-schema-2020-12-json-viewer__value),
+#swagger-ui .microlight * { font-family: var(--font-mono); }
+#swagger-ui a:not(.nostyle) {
+  color: var(--accent);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#swagger-ui a:not(.nostyle):hover { color: var(--accent-strong); }
+#swagger-ui :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#swagger-ui svg { fill: currentColor; }
+
+#swagger-ui .wrapper { max-width: 1136px; padding: 0 28px; }
+
+/* The introduction */
+#swagger-ui .info { margin: 84px 0 56px; }
+#swagger-ui .info hgroup.main { margin: 0 0 28px; }
+#swagger-ui .info .title { font: 600 51px/56px var(--font-display); letter-spacing: -0.01em; }
+#swagger-ui .info .title small {
+  top: 0;
+  margin: 0 0 0 8px;
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  background: var(--bg-band);
+  vertical-align: middle;
+}
+#swagger-ui .info .title small.version-stamp { background: var(--accent-soft); }
+#swagger-ui .info .title small pre { color: var(--muted); font: 600 13px/18px var(--font); letter-spacing: 0; }
+#swagger-ui .info .title small.version-stamp pre { color: var(--accent); }
+#swagger-ui .info .link { font-size: 14px; }
+#swagger-ui .info .link .url { font-size: 14px; }
+
+/* Prose: the introduction and the descriptions */
+#swagger-ui :is(.markdown, .renderedMarkdown) { max-width: 70ch; overflow-wrap: break-word; }
+#swagger-ui :is(.markdown, .renderedMarkdown) :is(p, li, td, th) { font-size: inherit; line-height: inherit; }
+#swagger-ui .info .renderedMarkdown { font-size: 17px; line-height: 28px; }
+#swagger-ui .info .renderedMarkdown :is(p, ul, ol, pre, table) { margin: 0 0 28px; }
+#swagger-ui .info .renderedMarkdown :is(ul, ol) { padding-left: 24px; }
+#swagger-ui .info .renderedMarkdown li { margin: 0 0 7px; padding: 0; }
+#swagger-ui .info .renderedMarkdown li :is(p, ul, ol) { margin: 7px 0; }
+#swagger-ui .info .renderedMarkdown :is(h1, h2) {
+  margin: 56px 0 14px;
+  font: 600 34px/42px var(--font-display);
+  letter-spacing: -0.01em;
+}
+#swagger-ui .info .renderedMarkdown h3 {
+  margin: 28px 0 7px;
+  font-size: 17px;
+  line-height: 28px;
+  font-weight: 700;
+}
+#swagger-ui :is(.markdown, .renderedMarkdown) :is(strong, b) { font-weight: 600; }
+#swagger-ui :is(.markdown, .renderedMarkdown) code {
+  padding: 1px 5px;
+  border-radius: var(--radius);
+  background: var(--code);
+  color: var(--text);
+  font-size: 0.88em;
+  font-weight: 400;
+}
+#swagger-ui :is(.markdown, .renderedMarkdown) pre {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--code);
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 14px;
+  line-height: 21px;
+}
+#swagger-ui :is(.markdown, .renderedMarkdown) pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  white-space: inherit;
+}
+/* a table wider than its column scrolls in its own box */
+#swagger-ui :is(.markdown, .renderedMarkdown) table {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  padding: 0;
+  overflow-x: auto;
+  font-size: 15px;
+  line-height: 24px;
+}
+#swagger-ui :is(.markdown, .renderedMarkdown) :is(th, td) {
+  min-width: 0;
+  padding: 8px 20px 8px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+#swagger-ui :is(.markdown, .renderedMarkdown) th { font-size: 14px; font-weight: 600; }
+
+/* The choice of server */
+#swagger-ui .scheme-container { margin: 0 0 28px; padding: 0; background: none; box-shadow: none; }
+#swagger-ui .servers-title { color: var(--muted); font-size: 13px; line-height: 20px; font-weight: 600; }
+
+/* The groups of endpoints */
+#swagger-ui .opblock-tag {
+  margin: 0 0 14px;
+  padding: 42px 0 10px;
+  border-bottom: 1px solid var(--line);
+  font: 600 28px/35px var(--font-display);
+  letter-spacing: -0.01em;
+}
+#swagger-ui .opblock-tag:hover { background: none; }
+#swagger-ui .opblock-tag small {
+  padding: 0 14px;
+  color: var(--muted);
+  font: 400 15px/24px var(--font);
+  letter-spacing: 0;
+}
+#swagger-ui .opblock-tag small .markdown p { margin: 0; }
+#swagger-ui :is(.expand-operation, .opblock-control-arrow, .models-control,
+  .json-schema-2020-12-accordion__icon) svg {
+  color: var(--muted);
+}
+
+/* An endpoint */
+#swagger-ui .opblock {
+  margin: 0 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: none;
+  --method: var(--other);
+}
+#swagger-ui .opblock.opblock-get { --method: var(--get); }
+#swagger-ui .opblock.opblock-post { --method: var(--post); }
+#swagger-ui .opblock.opblock-put { --method: var(--put); }
+#swagger-ui .opblock.opblock-delete { --method: var(--delete); }
+#swagger-ui .opblock.opblock-patch { --method: var(--patch); }
+#swagger-ui .opblock:hover, #swagger-ui .opblock.is-open { border-color: var(--edge); }
+#swagger-ui .opblock .opblock-summary { padding: 8px; border-color: var(--line); }
+#swagger-ui .opblock .opblock-summary-method {
+  min-width: 64px;
+  padding: 4px 0;
+  border-radius: var(--radius);
+  background: var(--method);
+  color: var(--on-accent);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+#swagger-ui .opblock :is(.opblock-summary-path, .opblock-summary-path__deprecated) {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+}
+#swagger-ui .opblock .opblock-summary-description { color: var(--muted); font-size: 14px; line-height: 22px; }
+#swagger-ui .opblock.opblock-deprecated { opacity: 1; background: var(--bg-band); }
+#swagger-ui :is(.opblock-description-wrapper, .opblock-external-docs-wrapper, .opblock-title_normal) {
+  margin: 0;
+  padding: 20px;
+  font-size: 16px;
+  line-height: 26px;
+}
+#swagger-ui :is(.opblock-description-wrapper, .opblock-external-docs-wrapper, .opblock-title_normal) p {
+  font-size: inherit;
+}
+#swagger-ui .opblock .opblock-section-header {
+  padding: 6px 20px;
+  border: solid var(--line);
+  border-width: 1px 0;
+  background: var(--bg-band);
+  box-shadow: none;
+}
+#swagger-ui .opblock .opblock-section-header h4 { font-size: 15px; font-weight: 700; }
+#swagger-ui .opblock .opblock-section-header > label { font-size: 13px; }
+#swagger-ui .opblock .tab-header .tab-item.active h4 span::after { background: none; }
+
+/* Parameters and answers */
+#swagger-ui .table-container { padding: 14px 20px; }
+#swagger-ui table thead tr :is(.col_header, td, th) {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+#swagger-ui :is(.parameters-col_description, .response-col_description) { font-size: 15px; line-height: 24px; }
+#swagger-ui .parameter__name { font: 600 15px/24px var(--font-mono); }
+#swagger-ui .parameter__name.required span, #swagger-ui .parameter__name.required::after { color: var(--bad); }
+#swagger-ui .parameter__name.required::after { top: 0; font: 600 12px/18px var(--font); }
+#swagger-ui :is(.parameter__type, .parameter__in, .parameter__extension) {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  font-style: normal;
+}
+#swagger-ui .parameter__deprecated { color: var(--bad); }
+#swagger-ui .responses-inner { padding: 20px; }
+#swagger-ui .responses-inner :is(h4, h5) {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+#swagger-ui :is(.col_header.response-col_status, .response-col_links) { font-size: 13px; }
+#swagger-ui td.response-col_status { padding-top: 10px; font-size: 15px; line-height: 24px; font-weight: 700; }
+#swagger-ui .response[data-code^="2"] > .response-col_status { color: var(--ok); }
+#swagger-ui .response[data-code^="3"] > .response-col_status { color: var(--post); }
+#swagger-ui .response[data-code^="4"] > .response-col_status { color: var(--warn); }
+#swagger-ui .response[data-code^="5"] > .response-col_status { color: var(--bad); }
+#swagger-ui .response-col_status .response-undocumented {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+#swagger-ui .response-control-media-type__title { color: var(--muted); font-size: 13px; }
+#swagger-ui .response-control-media-type--accept-controller select { border-color: var(--ok); }
+#swagger-ui .response-control-media-type__accept-message { color: var(--ok); font-size: 13px; }
+#swagger-ui table.headers td { font-size: 13px; font-weight: 400; }
+#swagger-ui table.headers .header-example { color: var(--muted); }
+#swagger-ui .tab li { font-size: 13px; color: var(--muted); }
+#swagger-ui .tab li.active { color: var(--text); }
+#swagger-ui .tab li:first-of-type::after { background: var(--line); }
+#swagger-ui .model-example { margin-top: 14px; }
+#swagger-ui .model-box { background: none; }
+
+/* Fields and buttons */
+#swagger-ui :is(input[type=text], input[type=search], input[type=password],
+  input[type=email], input[type=file], textarea, select) {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background-color: var(--bg);
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+#swagger-ui input::placeholder, #swagger-ui textarea::placeholder { color: var(--muted); opacity: 1; }
+#swagger-ui select { background-image: var(--chevron); }
+#swagger-ui select[multiple] { background-image: none; }
+#swagger-ui :is(input, select, textarea)[disabled] {
+  border-color: var(--line);
+  background-color: var(--bg-band);
+  color: var(--muted);
+}
+#swagger-ui :is(input, select, textarea, button).invalid {
+  border-color: var(--bad);
+  background-color: var(--bg);
+}
+#swagger-ui .btn {
+  padding: 7px 20px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+#swagger-ui .btn:hover { background: var(--accent-soft); }
+#swagger-ui .btn.execute { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+#swagger-ui .btn.execute:hover { border-color: var(--accent-strong); background: var(--accent-strong); }
+#swagger-ui .btn.cancel { border-color: var(--bad); color: var(--bad); }
+#swagger-ui .btn.cancel:hover { background: transparent; }
+#swagger-ui .btn-group { gap: 10px; padding: 14px 20px 20px; }
+#swagger-ui .execute-wrapper { padding: 14px 20px 20px; }
+
+/* Requests and answers in code. Swagger UI writes the colours of its
+   highlighter in each element, so these need !important; a colour that is
+   not named here is that of the text. */
+#swagger-ui .opblock-body pre.microlight, #swagger-ui .microlight {
+  padding: 12px 14px !important;
+  border-radius: var(--radius) !important;
+  background: var(--code) !important;
+  color: var(--text) !important;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+}
+#swagger-ui .microlight * { color: inherit !important; font-weight: 400; }
+#swagger-ui .microlight [style*="rgb(162, 252, 162)"] { color: var(--string) !important; }
+#swagger-ui .microlight :is([style*="rgb(211, 99, 99)"], [style*="rgb(252, 194, 140)"]) {
+  color: var(--number) !important;
+}
+#swagger-ui :is(.copy-to-clipboard, .download-contents) {
+  border-radius: var(--radius);
+  background-color: #143f9f;
+  color: #fff9e9;
+}
+
+/* The schemas */
+#swagger-ui section.models {
+  margin: 56px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+#swagger-ui section.models h4 {
+  padding: 14px 20px;
+  border-color: var(--line);
+  font: 600 24px/28px var(--font-display);
+}
+#swagger-ui section.models h4:hover { background: none; }
+
+#swagger-ui section.models .json-schema-2020-12:not(.json-schema-2020-12--embedded) {
+  margin: 0;
+  padding: 14px 20px;
+  width: 100%;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+#swagger-ui section.models .json-schema-2020-12:not(.json-schema-2020-12--embedded):last-child {
+  border-bottom: 0;
+}
+#swagger-ui section.models .models-scroll { padding: 0; }
+#swagger-ui :is(.json-schema-2020-12-accordion, .json-schema-2020-12-expand-deep-button) { background: none; }
+#swagger-ui .json-schema-2020-12-expand-deep-button { color: var(--muted); }
+#swagger-ui .json-schema-2020-12__title { font-size: 15px; line-height: 24px; }
+#swagger-ui :is(.json-schema-2020-12-body, .json-schema-2020-12-keyword__children,
+  .json-schema-2020-12-json-viewer__children) {
+  border-left: 1px solid var(--line);
+}
+#swagger-ui .json-schema-2020-12-property .json-schema-2020-12__title { font-size: 13px; line-height: 20px; }
+#swagger-ui .json-schema-2020-12-property--required > .json-schema-2020-12:first-of-type >
+  .json-schema-2020-12-head .json-schema-2020-12__title::after {
+  color: var(--bad);
+}
+#swagger-ui .json-schema-2020-12__attribute { color: var(--muted); font-size: 13px; font-weight: 400; }
+#swagger-ui .json-schema-2020-12__attribute--primary { color: var(--accent); }
+#swagger-ui .json-schema-2020-12__attribute--warning { color: var(--bad); }
+#swagger-ui .json-schema-2020-12__constraint {
+  padding: 1px 5px;
+  border-radius: var(--radius);
+  background: var(--code);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+#swagger-ui .json-schema-2020-12-keyword--description {
+  color: var(--muted);
+  padding-left: 8px; font-size: 14px;
+  line-height: 21px;
+}
+
+/* Messages */
+#swagger-ui .errors-wrapper {
+  border: 1px solid var(--bad);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+#swagger-ui .errors-wrapper .errors small { color: var(--muted); }
+#swagger-ui .validation-errors { color: var(--bad); }
+#swagger-ui .loading-container .loading::after { font-size: 12px; }
+#swagger-ui .loading-container .loading::before { border-color: var(--line); border-top-color: var(--accent); }
+
+@media (max-width: 640px) {
+  #swagger-ui .wrapper { padding: 0 16px; }
+  #swagger-ui .info { margin: 42px 0 28px; }
+  #swagger-ui .info .title { font-size: 40px; line-height: 49px; }
+  #swagger-ui .info .renderedMarkdown :is(h1, h2) { font-size: 28px; line-height: 35px; }
+  #swagger-ui :is(.table-container, .responses-inner, .opblock-description-wrapper) { padding: 14px; }
+  #swagger-ui section.models .json-schema-2020-12:not(.json-schema-2020-12--embedded) { padding: 14px; }
+  /* a group's description goes under its name */
+  #swagger-ui .opblock-tag { flex-wrap: wrap; }
+  #swagger-ui .opblock-tag > :is(a, span) { flex: 1; }
+  #swagger-ui .opblock-tag small { order: 1; flex: 0 0 100%; padding: 7px 0 0; }
+  /* the column of links between answers, of which there are none */
+  #swagger-ui .response-col_links { display: none; }
+  #swagger-ui table tbody tr td:first-of-type { min-width: 4.5em; }
+}
+</style>

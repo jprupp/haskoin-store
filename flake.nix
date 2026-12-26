@@ -27,7 +27,7 @@
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/7f20a4dfb88d6914e86ab0db2337173319f23e10";
+      url = "github:jprupp/haskoin-client/62c1c664fd84b9512ffbc453bbf3bb6c32258b52";
       flake = false;
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
@@ -46,7 +46,7 @@
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/911c2ec46b78ab476edb63faae199c40c51a1e7e";
+      url = "github:jprupp/warpy-server/aa664bf7245f86f7330151e3a92fbf671233e303";
       flake = false;
     };
     nqe = {

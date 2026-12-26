@@ -268,6 +268,7 @@ import Haskoin.Store.Web.BinfoParts qualified as BinfoParts
 import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
 import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
+import Haskoin.Store.Web.DocsHead (docsHead)
 import Haskoin.Store.Web.Events
 import Haskoin.Store.Web.Finish (finishing, fmtReq, newFinishing)
 import Haskoin.Store.Web.Health
@@ -715,7 +716,8 @@ withWebApplication config serve = do
                       { W.page = [],
                         W.json = ["openapi.json"],
                         W.assets = []
-                      }
+                      },
+                W.docsHead = docsHead
               }
             warpyRoutes
   saidWell <- newIORef Nothing

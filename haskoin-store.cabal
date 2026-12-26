@@ -63,6 +63,9 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
     src/Haskoin/Store/XPub/lua/tree.lua
+    src/Haskoin/Store/Web/docs-font.html
+    src/Haskoin/Store/Web/docs-head.html
+    src/Haskoin/Store/Web/fraunces-OFL.txt
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -213,6 +216,7 @@ library
       Haskoin.Store.Web.Certificates
       Haskoin.Store.Web.Config
       Haskoin.Store.Web.Congestion
+      Haskoin.Store.Web.DocsHead
       Haskoin.Store.Web.Events
       Haskoin.Store.Web.Exposure
       Haskoin.Store.Web.Finish

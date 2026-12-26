@@ -346,7 +346,7 @@ asked server path query headers = do
       body <- if endless then return "" else B.concat <$> HTTP.brConsume (HTTP.responseBody r)
       return Answer {status, kind = lookup hContentType (HTTP.responseHeaders r), body}
 
--- | The documentation of the API, as recorded in a file.
+-- | The documentation of the API, as recorded in a file, and its page.
 documentation :: (KnownNetwork n) => FilePath -> Bed n -> IO ()
 documentation path bed = withBedWeb bed $ \server _ -> do
   answer <- asked server "/openapi.json" "" []
@@ -354,6 +354,11 @@ documentation path bed = withBedWeb bed $ \server _ -> do
   -- a line break is never a byte of JSON written without white space
   C8.elem '\n' answer.body `shouldBe` False
   recorded path (lined answer.body)
+  -- the page that shows it has the look of the store
+  page <- asked server "/" "" []
+  (page.status, page.kind) `shouldBe` (200, Just "text/html; charset=utf-8")
+  look <- foldMap (B.readFile . ("src/Haskoin/Store/Web/" <>)) ["docs-head.html", "docs-font.html"]
+  page.body `shouldSatisfy` B.isInfixOf look
   where
     lined b = case B.breakSubstring "}," b of
       (line, rest)
