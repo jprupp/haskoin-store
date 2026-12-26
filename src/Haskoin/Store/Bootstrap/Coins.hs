@@ -69,7 +69,7 @@ module Haskoin.Store.Bootstrap.Coins
     TokenScripts,
 
     -- * The coins with an address
-    Outputs (..),
+    ChainOutputs (..),
     Stage,
     withStage,
     stageMemory,
@@ -85,7 +85,7 @@ module Haskoin.Store.Bootstrap.Coins
 where
 
 import Control.Exception (throwIO)
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Bits (complement, shiftR, testBit, (.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -109,6 +109,8 @@ import Haskoin.Store.Database.Schema (coinsKeySize)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Build.Drive (SharedAppenders, appendTo, readAt, withAppenders, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32, pokeLE32)
+import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm)
+import Haskoin.Store.Settled.Kernel.Addresses (ChainOutputs (..), CoinsError (..), findCoins)
 import Haskoin.Store.Settled.Kernel.Route (drain, routeEvenly, withBuckets)
 import Haskoin.Store.Settled.Scan.BuildRecord (KeptOutput (..))
 import Sediment.Vlq (pokeVlq, vlqSize)
@@ -130,20 +132,9 @@ instance Semigroup Coins where
 instance Monoid Coins where
   mempty = Coins {count = 0, amount = 0}
 
--- | What the coins need of the outputs of the chain.
-data Outputs = Outputs
-  { -- | A bit for each output, 1 when nothing spends it: output N is bit
-    -- N mod 8 of byte N div 8 ('Haskoin.Store.Settled.Build.SpendersFiles.unspentFile')
-    unspent :: !ByteString,
-    -- | the number of the first output and of the first transaction of each
-    -- height, then the counts of the chain
-    firstOutputs :: !(VS.Vector Word64),
-    firstTxs :: !(VS.Vector Word64)
-  }
-
 -- | Whether nothing spends an output, by the height of its block and its
 -- position among the outputs of the block. Throws a t'FileError'.
-isUnspent :: Outputs -> Int -> Word32 -> IO Bool
+isUnspent :: ChainOutputs -> Int -> Word32 -> IO Bool
 isUnspent outputs height position = do
   when (byte >= B.length outputs.unspent) $ refuse "the unspent outputs" "an output is past those of the chain"
   pure (testBit (unsafeIndex outputs.unspent byte) (fromIntegral (output .&. 7)))
@@ -205,7 +196,8 @@ stagedRanges stage = stage.ranges
 stageBuffer :: Int
 stageBuffer = 4096
 
--- | The coins that a task finds before they go to the buffers.
+-- | The address records that a task looks at before the coins among them go to
+-- the buffers.
 foundAtOnce :: Int
 foundAtOnce = 1024
 
@@ -213,74 +205,28 @@ foundAtOnce = 1024
 stageMemory :: Stage -> Int
 stageMemory stage = stageBuffer * length stage.ranges + stagedSize * foundAtOnce
 
--- | Writes the coins among so many address records to the files of their
--- ranges. The records of blocks that follow each other are together in a
--- bucket, so what is read of the bits and of the heights is mostly near what
--- was read before.
-stageCoins :: Outputs -> Stage -> Ptr Word8 -> Int -> IO ()
-stageCoins outputs stage records count =
+-- | Gives an action the function that writes the coins among so many address
+-- records to the files of their ranges. Every coin is in the files when the
+-- action has ended. The records of a call are best in the order of the chain:
+-- what is read of the bits and of the heights is then near what was read
+-- before.
+stageCoins :: ChainOutputs -> Stage -> ((Ptr Word8 -> Int -> IO ()) -> IO a) -> IO a
+stageCoins outputs stage action =
   withBuckets (length stage.ranges) stageBuffer $ \buffers -> withMemory (stagedSize * foundAtOnce) $ \found -> do
-    let write n =
-          routeEvenly parts buffers stagedSize found n (appendTo stage.files)
-            >>= either (refuse "the coins" . show) pure
-        go :: Int -> Int -> Int -> IO ()
-        go !i !height !n
-          | i >= count = write n
-          | n >= foundAtOnce = write n >> go i height 0
-          | otherwise = do
-              let record = records `plusPtr` (stagedSize * i)
-              position <- peekBE32 record 24
-              if position == maxBound
-                then go (i + 1) height n
-                else do
-                  tx <- complement <$> peekBE32 record addressKeySize
-                  when (fromIntegral tx >= VS.last firsts) $
-                    refuse "the coins" "an output is of a transaction past those of the chain"
-                  let here = blockFrom firsts height (fromIntegral tx)
-                  coin <- isUnspent outputs here position
-                  when coin $ do
-                    let to = found `plusPtr` (stagedSize * n)
-                    pokeBE32 to 0 tx
-                    pokeBE32 to 4 position
-                    copyBytes (to `plusPtr` 8) (record `plusPtr` 16) 8
-                    copyBytes (to `plusPtr` 16) record addressKeySize
-                  go (i + 1) here (if coin then n + 1 else n)
-    go 0 0 0
-    drain buffers (appendTo stage.files)
+    let staged records count = forM_ [0, foundAtOnce .. count - 1] $ \from ->
+          findCoins outputs (records `plusPtr` (addressForm.recordBytes * from)) (min foundAtOnce (count - from)) found
+            >>= either (refuse "the coins" . reason) pure
+            >>= \n ->
+              routeEvenly parts buffers stagedSize found n (appendTo stage.files)
+                >>= either (refuse "the coins" . show) pure
+    action staged <* drain buffers (appendTo stage.files)
   where
     parts = case stage.ranges of
       -- the ranges are of a power of two, and so are the parts of the numbers
       one : _ : _ -> fromIntegral ((2 ^ (32 :: Int)) `div` (one.after - one.first))
       _ -> 1
-    firsts = outputs.firstTxs
-
--- | The height of the block of a transaction, which the chain has, by the
--- first transaction of each height and, after them, the count of all. It is
--- the last height whose first transaction is not above this one. The search
--- starts at a height that is likely near, in steps that double.
-blockFrom :: VS.Vector Word64 -> Int -> Word64 -> Int
-blockFrom firsts near tx
-  | firstOf near > tx = down near 1
-  | otherwise = up near 1
-  where
-    firstOf = VS.unsafeIndex firsts
-    -- not above at the low height, above at the high one
-    up !low !step
-      | firstOf high <= tx = up high (2 * step)
-      | otherwise = search low high
-      where
-        high = min (VS.length firsts - 1) (low + step)
-    down !high !step
-      | firstOf low > tx = down low (2 * step)
-      | otherwise = search low high
-      where
-        low = max 0 (high - step)
-    search !low !high
-      | high - low <= 1 = low
-      | firstOf middle <= tx = search middle high
-      | otherwise = search low middle
-      where
-        middle = (low + high) `div` 2
+    reason NoTransaction = "an output is of a transaction past those of the chain"
+    reason NoOutput = "an output is past those of the chain"
 
 -- | The memory, in bytes, of a range whose file has this size, beside that of
 -- the writer.
@@ -357,7 +303,7 @@ data KeptFiles = KeptFiles
 keptCoins ::
   forall n.
   (KnownNetwork n) =>
-  Network n -> Outputs -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (Coins, TokenScripts, [TokenOutput n])
+  Network n -> ChainOutputs -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (Coins, TokenScripts, [TokenOutput n])
 keptCoins net outputs hashOf files = do
   size <- fromIntegral <$> getFileSize files.kept
   unless (size `mod` recordSize == 0) $ refuse files.kept "a file of kept outputs does not hold whole records"

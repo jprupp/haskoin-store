@@ -11,22 +11,18 @@
 --
 -- == The problem
 --
--- Steps 4 and 5 of the first build sort buckets of records in memory:
--- records of 12 bytes by the first 8 bytes of a transaction id and a
--- transaction number, and address records of 68 bytes by their first 56
--- (the route and the compact address, then the height and the position
--- of the transaction). A sort of Haskell values would allocate a
--- value for each record, and @qsort@ of the C library is slower than the
--- kernel on these keys.
+-- The first build sorts buckets of records in memory
+-- ("Haskoin.Store.Bootstrap.KeyBuckets"), such as the coins by their keys. A
+-- sort of Haskell values would allocate a value for each record, and
+-- @qsort@ of the C library is slower than the kernel on these keys.
 --
 -- == The contract
 --
 -- A t'Layout' says how large a record is and where its key is. Keys are
 -- compared as unsigned bytes, from the first to the last, as 'compare' on
 -- two 'ByteString' does. So a writer that puts a number in a key stores it
--- with its most significant byte first: the key of step 5 is the 8 bytes
--- of the id, then the transaction number in 4 bytes, big-endian. One
--- contract then fits every record and every key.
+-- with its most significant byte first. One contract then fits every record
+-- and every key.
 --
 -- The sort is not stable: records with equal keys come out in an order
 -- that is not specified. A caller that needs an order among them makes the

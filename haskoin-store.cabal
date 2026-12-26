@@ -28,6 +28,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_store_addresses.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_read.h
     cbits/haskoin_store_refs.h
@@ -192,6 +193,7 @@ library
       Haskoin.Store.Settled.Build.Twins
       Haskoin.Store.Settled.Build.UnspentBits
       Haskoin.Store.Settled.Files.Spenders
+      Haskoin.Store.Settled.Kernel.Addresses
       Haskoin.Store.Settled.Kernel.Route
       Haskoin.Store.Settled.Kernel.Scan
       Haskoin.Store.Settled.Kernel.ScanRecords
@@ -244,6 +246,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_store_addresses.c
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_read.c
       cbits/haskoin_store_memory.c
@@ -511,6 +514,7 @@ test-suite spec
       Haskoin.Store.Settled.Build.UnspentBitsSpec
       Haskoin.Store.Settled.Files.SpendersSpec
       Haskoin.Store.Settled.Hex
+      Haskoin.Store.Settled.Kernel.AddressesSpec
       Haskoin.Store.Settled.Kernel.RouteSpec
       Haskoin.Store.Settled.Kernel.ScanRecordsSpec
       Haskoin.Store.Settled.Kernel.ScanSpec
