@@ -19,20 +19,19 @@ documentation, long lines or scripts.
 
 ## Database migrations
 
-"In future versions of Store 3 I want migrations to be implemented. It's
-just that no migration should happen from version 2 databases." (the
-owner, 2026-12-08). In practice:
+"We may need those years from now. Since it takes only 22 minutes to
+initialise, or perhaps a little more on groot, we don't need migrations
+anymore." (the owner, 2026-12-26; it replaces his rule of 2026-12-08, which
+asked for them after 3.0.0.) In practice:
 
-- A release after 3.0.0 that changes the layout of the database
-  (`storeVersion` of `Haskoin.Store.Database.Schema`) comes with a
-  migration from the databases of the earlier releases of Store 3, with its
-  tests and its documentation, so that a store that is updated keeps its
-  database.
-- No migration from a database of Store 2, nor from any layout older than
-  that of 3.0.0, ever: such a database is built again from the node's
-  files.
-- Exception, the owner's decision: 4.0.0 has a new database format and
-  ships no migration; a database of 3.0.0 is refused and built again.
+- A change of the layout of the database (`storeVersion` of
+  `Haskoin.Store.Database.Schema`) raises the version and says so in the
+  CHANGELOG. It comes with no migration.
+- A database of another version is refused, or with `--replace-old-database`
+  built again from the node's files
+  ([block-files.md](../block-files.md#a-database-of-another-version)).
+- If first builds become slow again, ask the owner whether migrations are
+  needed.
 
 ## Keep the documentation up to date with every change
 
