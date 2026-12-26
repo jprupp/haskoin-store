@@ -57,9 +57,9 @@
 --
 -- The bits of the unspent outputs, an eighth of a byte for each output, and
 -- the scripts of the unspent outputs with a token prefix are held once, and
--- the outputs that hold tokens until the tokens are written. A
--- task holds a file of kept outputs with its scripts, or a range with its
--- part of @txs@, 92 MB.
+-- what is counted of the tokens until they are written. A
+-- task holds a file of kept outputs with its scripts, its outputs that hold
+-- tokens until they are counted, or a range with its part of @txs@, 92 MB.
 module Haskoin.Store.Bootstrap.Coins
   ( Coins (..),
 
