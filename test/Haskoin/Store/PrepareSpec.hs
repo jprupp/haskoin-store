@@ -79,7 +79,7 @@ import System.Directory
     getModificationTime,
     listDirectory,
     removeDirectory,
-    removeFile,
+    removePathForcibly,
     renameDirectory,
   )
 import System.FilePath ((</>))
@@ -202,7 +202,8 @@ spec = describe "Haskoin.Store.Prepare" $ do
           -- of the old database under the other name, and none under db
           versioned folder (storeVersion - 1)
           renameDirectory (folder </> "db") (replacedFolder folder)
-          listDirectory (replacedFolder folder) >>= mapM_ (removeFile . (replacedFolder folder </>)) . take 2
+          names <- sort <$> listDirectory (replacedFolder folder)
+          mapM_ (removePathForcibly . (replacedFolder folder </>)) (take 2 names)
           settleVersion quiet on folder `shouldReturn` []
           listDirectory folder `shouldReturn` []
           -- killed before the rename: the old database whole, decided again
