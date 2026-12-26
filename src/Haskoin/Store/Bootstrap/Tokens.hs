@@ -13,7 +13,9 @@
 -- by category.
 --
 -- The tokens are a few million outputs, where the addresses are billions,
--- so they are in memory whole and need no buckets.
+-- so what is counted of them is in memory and needs no buckets. The outputs
+-- themselves are not: those of a block file are counted at once ('fileTokens'),
+-- and the tokens of the files are put together with '<>'.
 --
 -- == What is read
 --
@@ -65,11 +67,11 @@ module Haskoin.Store.Bootstrap.Tokens
     tokenOutput,
 
     -- * The tokens of a chain
-    Tokens,
+    Tokens (..),
     Category (..),
     Holder (..),
     Tables (..),
-    chainTokens,
+    fileTokens,
 
     -- * The run of the tokens
     tokenRecords,
@@ -81,7 +83,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (partition, sortOn)
+import Data.List (partition, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -99,7 +101,6 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
-import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (scriptTokens)
 import Haskoin.Store.Database.Records
   ( TokensKey (..),
@@ -176,8 +177,15 @@ firstTokenHeight net = case net.name of
   "bchreg" -> 1
   _ -> 0
 
--- | The tokens of a chain, by category.
-type Tokens n = Map TxHash (Category n)
+-- | The tokens of some outputs of a chain, by category. Those of two sets of
+-- outputs with none in common are together with '<>'.
+newtype Tokens (n :: Net) = Tokens {categories :: Map TxHash (Category n)}
+
+instance Semigroup (Tokens n) where
+  a <> b = Tokens (Map.unionWith (<>) a.categories b.categories)
+
+instance Monoid (Tokens n) where
+  mempty = Tokens Map.empty
 
 -- | The tokens of a category.
 data Category (n :: Net) = Category
@@ -190,6 +198,14 @@ data Category (n :: Net) = Category
     holders :: !(Map (Address n) Holder)
   }
 
+instance Semigroup (Category n) where
+  a <> b =
+    Category
+      { txs = IntSet.union a.txs b.txs,
+        outputs = Map.union a.outputs b.outputs,
+        holders = Map.unionWith (<>) a.holders b.holders
+      }
+
 -- | The tokens of a category at an address: the numbers of the transactions
 -- that spend or make some of them, and their balance, whose @count@ is 0
 -- here: it is the size of that set.
@@ -198,30 +214,32 @@ data Holder = Holder
     balance :: !TokBalVal
   }
 
+instance Semigroup Holder where
+  a <> b = Holder {txs = IntSet.union a.txs b.txs, balance = addTokBalVal a.balance b.balance}
+
 -- | The files of the two tables that the tokens need.
 data Tables = Tables
   { txs :: !FilePath,
     spenders :: !FilePath
   }
 
--- | The tokens of a chain, from all the outputs that hold some, in any
--- order, with so many threads that read the tables: see the head of the
--- module. Throws an 'IOError' or a t'FileError' for a table that does not
--- have what the outputs say.
-chainTokens :: Int -> Tables -> [TokenOutput n] -> IO (Tokens n)
-chainTokens threads tables made = do
+-- | The tokens of the outputs that hold some in a block file, in any order:
+-- see the head of the module. Throws an 'IOError' or a t'FileError' for a
+-- table that does not have what the outputs say.
+fileTokens :: Tables -> [TokenOutput n] -> IO (Tokens n)
+fileTokens tables made = do
   let (spent, unspent) = partition (\o -> isNothing o.unspent) made
-  spentBy <- readRecords threads tables.spenders spenderSize (.output) spent $ \record _ -> do
+  spentBy <- readRecords tables.spenders spenderSize (.output) spent $ \record _ -> do
     spender <- peekBE32 record 0
     if spender == noSpender
       then throwIO (FileError tables.spenders "a spent output has no spender")
       else pure spender
-  indexes <- readRecords threads tables.txs txRecordSize (fromIntegral . (.tx)) unspent $ \record o -> do
+  indexes <- readRecords tables.txs txRecordSize (fromIntegral . (.tx)) unspent $ \record o -> do
     first <- peekBE32 record (txRecordSize - 4)
     if first > o.position
       then throwIO (FileError tables.txs "a transaction starts after its output")
       else pure (o.position - first)
-  pure $! foldl' keep (foldl' spend Map.empty spentBy) indexes
+  pure $! Tokens (foldl' keep (foldl' spend Map.empty spentBy) indexes)
   where
     spend tokens (o, spender) =
       touch o (IntSet.fromList [fromIntegral o.tx, fromIntegral spender]) received Map.empty tokens
@@ -233,25 +251,19 @@ chainTokens threads tables made = do
         coin = maybe Map.empty (Map.singleton (o.tx, index)) o.unspent
     -- one more output of a category: the transactions that make and spend it,
     -- what it adds to the balance of its address, and itself when unspent
-    touch o txs balance coin = Map.insertWith (const add) o.category (add (Category IntSet.empty Map.empty Map.empty))
+    touch o txs balance outputs = Map.insertWith (<>) o.category Category {txs, outputs, holders}
       where
-        add c =
-          Category
-            { txs = IntSet.union txs c.txs,
-              outputs = Map.union coin c.outputs,
-              holders = maybe c.holders (\a -> Map.insertWith join a Holder {txs, balance} c.holders) o.address
-            }
-        join a b = Holder {txs = IntSet.union a.txs b.txs, balance = addTokBalVal a.balance b.balance}
+        holders = maybe Map.empty (`Map.singleton` Holder {txs, balance}) o.address
 
 -- | Reads a record of a table for each item, by its number, and gives each
 -- item with what the action makes of the bytes of its record.
 --
 -- The items are taken in the order of their numbers and read in pieces of the
 -- file of up to a mebibyte, each from the record of one item to that of a
--- later one, by so many threads.
-readRecords :: Int -> FilePath -> Int -> (item -> Word64) -> [item] -> (Ptr Word8 -> item -> IO a) -> IO [(item, a)]
-readRecords threads path size number items action =
-  concat <$> pooled threads (pieces (sortOn number items)) piece
+-- later one.
+readRecords :: FilePath -> Int -> (item -> Word64) -> [item] -> (Ptr Word8 -> item -> IO a) -> IO [(item, a)]
+readRecords path size number items action =
+  concat <$> mapM piece (pieces (sortOn number items))
   where
     place = (* size) . fromIntegral . number
     pieces = \case
@@ -270,16 +282,28 @@ readRecords threads path size number items action =
 -- their keys, as the steps of the blocks leave them: each category at
 -- each address, by its key and by its bytes ('TokBalOf', 'HolderOf'),
 -- the transactions of each category ('CatTxOf') and its unspent outputs
--- ('CatOutOf'), the transactions by tx number. Takes the keyed hash of the
--- folder's seed.
+-- ('CatOutOf'), the last ones first. Takes the keyed hash of the folder's
+-- seed.
+--
+-- The list is made as it is read. Only the balances by address key are
+-- sorted whole: the rest is in the order of the categories already, and at
+-- most the records of one category are sorted at once.
 tokenRecords :: (KnownNetwork n) => (ByteString -> ByteString) -> Tokens n -> [(ByteString, ByteString)]
-tokenRecords keyed tokens = Map.toList (Map.fromList (concatMap records (Map.toList tokens)))
+tokenRecords keyed tokens =
+  sort
+    [ (tokensKey (TokBalOf (addressKey keyed a) c), held h)
+    | (c, one) <- categories,
+      (a, h) <- Map.toList one.holders
+    ]
+    <> [ record
+       | (c, one) <- categories,
+         record <- sort [(tokensKey (HolderOf c (addressBytes a)), held h) | (a, h) <- Map.toList one.holders]
+       ]
+    <> [(tokensKey (CatTxOf c (fromIntegral n)), catTxMarker) | (c, one) <- categories, n <- IntSet.toDescList one.txs]
+    <> [ record
+       | (c, one) <- categories,
+         record <- sort [(tokensKey (CatOutOf c n index), encodeOutVal v) | ((n, index), v) <- Map.toList one.outputs]
+       ]
   where
-    records (c, category) =
-      [(tokensKey (CatTxOf c (fromIntegral n)), catTxMarker) | n <- IntSet.toList category.txs]
-        <> [(tokensKey (CatOutOf c n index), encodeOutVal v) | ((n, index), v) <- Map.toList category.outputs]
-        <> concat
-          [ [(tokensKey (TokBalOf (addressKey keyed a) c), value), (tokensKey (HolderOf c (addressBytes a)), value)]
-          | (a, holder) <- Map.toList category.holders,
-            let value = encodeTokBal holder.balance {count = fromIntegral (IntSet.size holder.txs)}
-          ]
+    categories = Map.toList tokens.categories
+    held holder = encodeTokBal holder.balance {count = fromIntegral (IntSet.size holder.txs)}

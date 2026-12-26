@@ -107,7 +107,8 @@
 -- | 16 GB           | 9.1 GB      | 5.1 GB    | 2.3 GB |
 -- +-----------------+-------------+-----------+--------+
 --
--- The tokens of Bitcoin Cash are the exception: they are in memory whole
+-- The tokens of Bitcoin Cash are the exception: what is counted of them is
+-- in memory whole, the outputs of a block file only while they are counted
 -- ("Haskoin.Store.Bootstrap.Tokens").
 --
 -- = What it assumes
@@ -173,6 +174,7 @@ import Haskoin.Store.Bootstrap.Blocks (blockRows)
 import Haskoin.Store.Bootstrap.Coins
   ( ChainOutputs (..),
     Coins (..),
+    KeptCoins (..),
     KeptFiles (..),
     Range (..),
     keptCoins,
@@ -195,7 +197,7 @@ import Haskoin.Store.Bootstrap.KeyBuckets
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows (addressParts)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, surveyFolder)
-import Haskoin.Store.Bootstrap.Tokens (Tables (..), chainTokens, tokenRecords)
+import Haskoin.Store.Bootstrap.Tokens (Tables (..), tokenRecords)
 import Haskoin.Store.Database.Reader (productionSpanBits)
 import Haskoin.Store.Database.Records (txNumber32)
 import Haskoin.Store.Database.Schema
@@ -517,11 +519,12 @@ folderWith f b node = do
         addressParts b.spanBits (stageMemory stage) (stageCoins outputs stage) addressBuckets
       pure (stagedRanges stage)
     b.tell "writing the coins"
-    (without, scripts, tokenOutputs) <-
+    kept <-
       inThreads cores (fileNumbers chain) (const (pure ())) ($ ()) $ \() file ->
         keptCoins
           b.net
           outputs
+          Tables {txs = pathOf builder txsName, spenders = pathOf builder spendersName}
           (\height -> (chain V.! fromIntegral height).block.hash)
           KeptFiles {kept = keptFile folders file, scripts = scriptsFile folders file}
     staged <- mapM (\range -> (range,) . fromIntegral <$> getFileSize range.path) ranges
@@ -531,21 +534,19 @@ folderWith f b node = do
         tables
         "coins"
         (coinsKeySize, plainCoinSize)
-        (keyBucketsFor coinBucketBytes (plainCoinSize * stagedCount + sum (B.length <$> scripts)))
+        (keyBucketsFor coinBucketBytes (plainCoinSize * stagedCount + sum (B.length <$> kept.scripts)))
     room <- newRoom left
     (with, Sum used) <-
       inThreads cores staged (const (pure ())) ($ ()) $ \() (range, size) ->
         withRoom room (min left (rangeMemory range size + keyWriterMemory)) . withKeyWriter coinBuckets $ \put ->
-          rangeCoins (pathOf builder txsName) scripts put range
-    when (used /= length scripts) $ failed "a script with a token prefix is of no coin with an address"
-    let found = without <> with
+          rangeCoins (pathOf builder txsName) kept.scripts put range
+    when (used /= length kept.scripts) $ failed "a script with a token prefix is of no coin with an address"
+    let found = kept.coins <> with
     keyBucketParts coinBuckets >>= addRunParts builder coinsName cores left
     when cashTokens $ do
       b.tell "writing the tokens"
-      tokens <-
-        chainTokens cores Tables {txs = pathOf builder txsName, spenders = pathOf builder spendersName} tokenOutputs
       (put, end) <- addRun builder tokensName
-      mapM_ (uncurry put) (tokenRecords keyed tokens) <* end
+      mapM_ (uncurry put) (tokenRecords keyed kept.tokens) <* end
     b.tell "checking the coins with the node"
     b.checkCoins top endHash (found.count, toInteger found.amount) >>= either failed pure
     b.tell "writing the manifest"
