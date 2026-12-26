@@ -84,6 +84,7 @@ module Haskoin.Store.Database.Chain
     chainTxsC,
     chainUnspentsC,
     chainUnspentsPastC,
+    coinBatch,
     unspentsPast,
     unspentPages,
     unspentsTogether,
@@ -217,7 +218,7 @@ import Haskoin.Store.Database.Records
     txidKeyOfIndex,
     valToBalance,
   )
-import Haskoin.Store.Database.RefPage (RefPage (..))
+import Haskoin.Store.Database.RefPage (RefPage (..), refPageList)
 import Haskoin.Store.Database.Schema
   ( Name,
     addressesName,
@@ -1267,14 +1268,20 @@ chainUnspentsC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> 
 chainUnspentsC c from a = chainUnspentsPastC c from a 0
 
 -- | The unspent outputs of 'chainUnspentsC' after so many, which are
--- passed over without being decoded.
+-- passed over without being decoded. They are read in batches: 'coinBatch'
+-- rows at first, for a join of many addresses takes few of each, and then
+-- twice as many as before, up to 32.
 chainUnspentsPastC :: (KnownNetwork n) => Chain n -> Maybe BlockRef -> Address n -> Int -> ConduitT i (Unspent n) IO ()
-chainUnspentsPastC c from a skip = liftIO (coinRows c from a skip) >>= go
+chainUnspentsPastC c from a skip = liftIO (coinRows c from a skip) >>= go coinBatch
   where
-    go rows = do
-      page <- liftIO (rows 32)
+    go n rows = do
+      page <- liftIO (rows n)
       liftIO (unspentsOf c a (const id) page) >>= yieldMany
-      unless (length page < 32) (go rows)
+      unless (length page < n) (go (min 32 (2 * n)) rows)
+
+-- | How many rows 'chainUnspentsPastC' reads first.
+coinBatch :: Int
+coinBatch = 4
 
 -- | The rows of the unspent outputs of an address after so many: each
 -- call gives the next ones, as many as it asks for, fewer at the end.
@@ -1452,16 +1459,12 @@ chainCatTxsC c from cat =
   categoryC c from (catTxPrefix cat) (tokensKey . CatTxOf cat)
     .| concatMapC number
     .| batchesC
-    .| mapMC refs
+    .| mapMC (fmap refPageList . refPage c . VU.fromList)
     .| concatC
   where
     number = \case
       (CatTxOf _ n, _) -> Just (fromIntegral n :: Word64)
       _ -> Nothing
-    refs ns = do
-      places <- withPlaces c $ \p -> mapM (placeOf p) ns
-      ids <- idsOfNumbers c ns
-      return (zipWith (\block txid -> TxRef {block, txid}) places ids)
 
 -- | Unspent outputs of a category in the chain, newest first, from where a
 -- page starts. Those that the pool uses up are among them.

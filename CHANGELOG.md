@@ -126,7 +126,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A long list of `/mempool` is sent as it is read**, in pages of 4,096
   ids. One call used to collect the whole list in Redis, and held up every
   other request to the mempool meanwhile: a third of a second for 88,000
-  transactions.
+  transactions. The first ids after an offset come with the same call.
+- **A page of the unspent outputs of many addresses reads fewer of them**:
+  four of each address at first, and more only of those that the page needs.
 - **Coins carry the id of their transaction in the database**, which is
   version 35: a folder of version 34, of the development of 4.0.0, is built
   again. Lists of unspent outputs no longer look each id up. On testnet4 the
