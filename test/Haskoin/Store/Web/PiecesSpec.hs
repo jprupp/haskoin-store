@@ -2,7 +2,7 @@ module Haskoin.Store.Web.PiecesSpec (spec) where
 
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Haskoin.Store.Web.Pieces (Sizes (..), evenly, named, pieced)
+import Haskoin.Store.Web.Pieces (Sizes (..), evenly, named, pieced, weighed)
 import Test.Hspec
 import Warpy.Stream (Stream (..))
 
@@ -22,6 +22,11 @@ spec = describe "the pages of keys" $ do
     let pages = pieced Sizes {first = 1, next = 3} return [1 .. 8 :: Int]
     map fst pages `shouldBe` [1, 3, 3, 1]
     concat <$> mapM snd pages `shouldReturn` [1 .. 8]
+  it "cuts items into pages by their size, after a first page of one" $ do
+    weighed 10 id [] `shouldBe` []
+    weighed 10 id [1] `shouldBe` [[1]]
+    weighed 10 id [1, 4, 5, 1, 30, 2, 3] `shouldBe` [[1], [4, 5, 1], [30], [2, 3]]
+    map length (weighed 1000 id (replicate 70 1)) `shouldBe` [1, 32, 32, 5]
   it "reads what a client names a page at a time, and leaves out what is not there" $ do
     asked <- newIORef []
     -- the odd keys are not there

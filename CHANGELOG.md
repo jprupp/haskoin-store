@@ -131,6 +131,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   read faster**: only as many of its unconfirmed transactions as the page
   needs are read from Redis, not all of them. This holds for wallets and
   `/blockchain/multiaddr` too.
+- **Lists of small blocks with the ids of their transactions cost less**
+  (`/block/latest`, `/blocks`, `/block/heights`): small blocks are read and
+  sent several at a time, not one by one.
 - **A page of the unspent outputs of many addresses reads fewer of them**:
   four of each address at first, and more only of those that the page needs.
 - **Coins carry the id of their transaction in the database**, which is

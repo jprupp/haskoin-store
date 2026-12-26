@@ -66,6 +66,8 @@ module Haskoin.Store.Common
     blockAtOrBefore,
     blockAtOrAfterMTP,
     coinbaseOnly,
+    blockHeads,
+    wholeBlocks,
     nextSubsidy,
     xPubSummary,
     xPubTooLarge,
@@ -858,6 +860,16 @@ coinbaseOnly True r = r {getBlock = one, getBlocks = manyReads one}
   where
     one h = r.getBlockHead h >>= mapM short
     short b = withTxIds b . concat <$> sequence (take 1 (r.getBlockTxIds 1 b))
+
+-- | The heads of blocks, in the order asked, whose reads wait for the drive
+-- together. Blocks that the store does not have are left out.
+blockHeads :: StoreRead n -> [BlockHash] -> IO [BlockHead]
+blockHeads r = fmap catMaybes . manyReads r.getBlockHead
+
+-- | The blocks of heads already read, in their order, each with the ids of all
+-- its transactions, whose reads wait for the drive together.
+wholeBlocks :: StoreRead n -> [BlockHead] -> IO [BlockData n]
+wholeBlocks r = manyReads (\b -> withTxIds b . concat <$> sequence (r.getBlockTxIds maxBound b))
 
 -- | The subsidy of the block after the one at a height of the main chain of
 -- a reader, in satoshi: that of the block that its miner may make next, a

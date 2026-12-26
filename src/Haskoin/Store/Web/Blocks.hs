@@ -35,6 +35,7 @@ import Data.Maybe (catMaybes)
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -47,10 +48,10 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Web.Pieces (Sizes, evenly, named)
+import Haskoin.Store.Web.Pieces (evenly, named, weighed)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
-import Warpy (Stream, stream, streamEncoded)
+import Warpy (Stream, stream, streamEncoded, streamOf)
 import Warpy.Response (Outgoing)
 
 -- | Handler for @GET \/block\/:block@: a block by hash.
@@ -62,15 +63,24 @@ handleBlock ::
 handleBlock st p (GetBlock h (NoTx noTx)) = withMetrics st (.block) $ do
   (coinbaseOnly noTx p.query).getBlock h >>= maybe (throwIO ThingNotFound) return
 
--- | Blocks by hash, in their order, leaving out unknown ones.
-knownBlocks :: Pinned n -> Bool -> [H.BlockHash] -> IO [BlockData n]
-knownBlocks p notx = fmap catMaybes . (coinbaseOnly notx p.query).getBlocks
+-- | Blocks by hash, in their order, leaving out unknown ones, read as they are
+-- sent: without the ids of their transactions, many at a time, whose reads
+-- wait for the drive together ('Haskoin.Store.Common.getBlocks'); with them,
+-- in the pages of 'weighed', once the head of every block is read.
+listed :: Pinned n -> Bool -> [H.BlockHash] -> IO (Stream (BlockData n))
+listed p notx hashes
+  | notx = named (evenly 64) (fmap catMaybes . (coinbaseOnly True p.query).getBlocks) hashes
+  | otherwise = do
+      heads <- blockHeads p.query hashes
+      case map (wholeBlocks p.query) (weighed enoughIds (.count) heads) of
+        [] -> return (streamOf [])
+        [page] -> streamOf <$> page
+        pages -> return (stream pages)
 
--- | How many blocks of a list are read at once: one with the ids of its
--- transactions, which can be thousands, and many without them, whose reads
--- wait for the drive together ('Haskoin.Store.Common.getBlocks').
-blocksAtOnce :: Bool -> Sizes
-blocksAtOnce notx = evenly (if notx then 64 else 1)
+-- | The ids of transactions that are enough for a page of blocks: 64 KB of
+-- them in JSON.
+enoughIds :: Int
+enoughIds = 1000
 
 -- | Handler for @GET \/blocks?blocks=…@: several blocks by hash, each once,
 -- read as they are sent.
@@ -81,7 +91,7 @@ handleBlocks ::
   IO (Stream (BlockData n))
 handleBlocks st p (GetBlocks hs (NoTx notx)) = do
   checkNamed st "blocks" (length hs)
-  named (blocksAtOnce notx) (knownBlocks p notx) (nubOrd hs)
+  listed p notx (nubOrd hs)
 
 -- | Handler for @GET \/block\/:block\/raw@: a block by hash, serialized in the node's wire format.
 handleBlockRaw :: WebState n -> Pinned n -> GetBlockRaw -> IO (Stream ByteString)
@@ -126,7 +136,7 @@ handleBlockLatest _ p (GetBlockLatest (NoTx notx)) =
     Just best -> do
       top <- maybe (throwIO ThingNotFound) return =<< p.query.getBlockHeight best
       let heights = takeWhile (> 0) (take 100 (iterate pred' top))
-      named (blocksAtOnce notx) (knownBlocks p notx <=< mainHashes p.query) heights
+      mainHashes p.query heights >>= listed p notx
   where
     -- the heights end at 0, below which there is no number
     pred' h = if h == 0 then 0 else h - 1
@@ -138,7 +148,7 @@ handleBlockHeight ::
   GetBlockHeight ->
   IO (Stream (BlockData n))
 handleBlockHeight _ p (GetBlockHeight h (NoTx notx)) =
-  blocksAtHeight p.query h.get >>= named (blocksAtOnce notx) (knownBlocks p notx) . nubOrd
+  blocksAtHeight p.query h.get >>= listed p notx . nubOrd
 
 -- | Handler for @GET \/block\/heights?heights=…@: the blocks at several
 -- heights, read as they are sent.
@@ -149,9 +159,7 @@ handleBlockHeights ::
   IO (Stream (BlockData n))
 handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) = do
   checkNamed st "heights" (length heights)
-  named (blocksAtOnce notx) atHeights (nubOrd heights)
-  where
-    atHeights hs = mapM (blocksAtHeight p.query) hs >>= knownBlocks p notx . concat
+  mapM (blocksAtHeight p.query) (nubOrd heights) >>= listed p notx . concat
 
 -- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized,
 -- one at a time: a page is a block, read whole ('rawBlock'), and sent in
