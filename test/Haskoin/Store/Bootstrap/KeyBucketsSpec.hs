@@ -10,7 +10,6 @@ import Data.Bytewise (putBE, runPut)
 import Data.Either (isLeft)
 import Data.Map.Strict qualified as M
 import Data.Vector qualified as V
-import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)

@@ -152,7 +152,7 @@ spec = do
         `shouldReturn` (Coins {count = 1, amount = 11}, 0, 0, [])
     it "have the script that the scan kept, and a script of an output that the addresses do not have is not used" $ do
       let script = "\xef" <> B.replicate 32 7 <> "\x10\x01" <> paying 3
-          long = "\xef" <> B.replicate 32 7 <> "\x60\xfd\x2c\x01" <> B.replicate 300 5 <> "\x01" <> paying 4
+          long = "\xef" <> B.replicate 32 7 <> "\x60\xfd\x2c\x01" <> B.replicate 300 5 <> paying 4
           paid = [(1, 0, to 3, 1), (2, 1, to 3, 2), (2, 2, to 4, 3), (3, 0, to 4, 4)]
           keptOutputs = [(1, 0, 0, 1, script), (1, 1, 1, 2, script), (1, 1, 2, 3, long)]
       coinsOf (const noHash) (spentBy 1 2) paid keptOutputs

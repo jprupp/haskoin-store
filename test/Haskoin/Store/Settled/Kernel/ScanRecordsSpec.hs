@@ -343,14 +343,14 @@ spec = do
           `shouldBe` Right [1]
       it "keeps every output with a token prefix on Bitcoin Cash, whatever script follows it" $ do
         let tokens = BS.singleton 0xef <> BS.replicate 32 0x22 <> BS.pack [0x10, 1]
-            after = [BS.empty, BS.singleton 0x51, BS.pack [0x6a, 1, 1], BS.replicate 10001 0x51]
-            scripts = nearScripts <> tokenScripts <> after <> map (tokens <>) after
+            rest = [BS.empty, BS.singleton 0x51, BS.pack [0x6a, 1, 1], BS.replicate 10001 0x51]
+            scripts = nearScripts <> tokenScripts <> rest <> map (tokens <>) rest
             asked = fairly [txOf 0 [inputOf 0] [TxOut {value = Satoshi 1000, script} | script <- scripts] []]
             scanned = eitherToMaybe (kernelRecords bch asked)
-            from = length scripts - length after
+            from = length scripts - length rest
         scanned `shouldBe` eitherToMaybe (referenceRecords bch asked)
         fmap (\records -> [k.scriptSize | k <- VS.toList records.kept, k.output >= fromIntegral from]) scanned
-          `shouldBe` Just [fromIntegral (BS.length tokens + BS.length script) | script <- after]
+          `shouldBe` Just [fromIntegral (BS.length tokens + BS.length script) | script <- rest]
       forM_ shapes $ \(what, txs) ->
         it ("gives the records of the reference to " <> what) $
           let asked = fairly txs
@@ -1138,7 +1138,7 @@ alone txCount given =
 -- with undo data in which each input of each transaction but the first
 -- spends an output of height 1 to the key hash aa...aa, the first input
 -- with what the transaction pays.
-fairly :: [Tx n] -> Asked
+fairly :: [Tx 'Btc] -> Asked
 fairly txs = (alone (length txs) made) {undoRecord = Just (withChecksum parent (undoData spent))}
   where
     made = BS.replicate 80 0 <> encode (VarInt (fromIntegral (length txs))) <> foldMap encode txs
@@ -1290,7 +1290,7 @@ blockRefusals =
 
 -- | A transaction of haskoin-core from its inputs, its outputs and its
 -- witness. The lock time tells two transactions of a block apart.
-txOf :: Int -> [TxIn] -> [TxOut] -> [[ByteString]] -> Tx n
+txOf :: Int -> [TxIn] -> [TxOut] -> [[ByteString]] -> Tx 'Btc
 txOf lockTime inputs outputs witness =
   Tx {version = 2, inputs, outputs, witness, locktime = LockTime (fromIntegral lockTime)}
 

@@ -6,7 +6,7 @@ module Haskoin.Store.Bootstrap.TokensSpec (spec) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytewise (putBE, putByteString, putLE, runPut)
+import Data.Bytewise (putBE, putByteString, runPut)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -75,7 +75,7 @@ tokensWith net height txs spenders =
           | (at, (tx, (script, spender))) <- zip [0 ..] [(n, o) | (n, os) <- zip [0 ..] txs, o <- os]
           ]
     B.writeFile tables.txs (B.concat [runPut (putByteString (B.replicate 40 7) >> putBE first) | first <- zipWith const firsts txs])
-    B.writeFile tables.spenders (runPut (mapM_ (\s -> putLE (fromMaybe maxBound s) >> putLE @Word32 0) spenders))
+    B.writeFile tables.spenders (runPut (mapM_ (\s -> putBE (fromMaybe maxBound s) >> putBE @Word32 0) spenders))
     -- in any order
     chainTokens 2 tables (reverse (catMaybes outputs))
 

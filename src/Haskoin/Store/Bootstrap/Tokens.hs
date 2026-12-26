@@ -86,8 +86,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (peek)
+import Foreign.Ptr (Ptr, plusPtr)
 import Haskoin
   ( Address,
     BlockHeight,
@@ -115,7 +114,7 @@ import Haskoin.Store.Database.Records
 import Haskoin.Store.Database.Types (OutVal (..), TokBalVal (..), addTokBalVal, defaultTokBalVal)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32)
-import Haskoin.Store.Settled.Files.Spenders (Spender (..), noSpender, spenderSize)
+import Haskoin.Store.Settled.Files.Spenders (noSpender, spenderSize)
 import System.Posix.IO (OpenMode (ReadOnly))
 
 -- | An output that holds tokens.
@@ -210,10 +209,10 @@ chainTokens :: Int -> Tables -> [TokenOutput n] -> IO (Tokens n)
 chainTokens threads tables made = do
   let (spent, unspent) = partition (\o -> isNothing o.unspent) made
   spentBy <- readRecords threads tables.spenders spenderSize (.output) spent $ \record _ -> do
-    spender <- peek (castPtr record)
-    if spender.tx == noSpender
+    spender <- peekBE32 record 0
+    if spender == noSpender
       then throwIO (FileError tables.spenders "a spent output has no spender")
-      else pure spender.tx
+      else pure spender
   indexes <- readRecords threads tables.txs txRecordSize (fromIntegral . (.tx)) unspent $ \record o -> do
     first <- peekBE32 record (txRecordSize - 4)
     if first > o.position
