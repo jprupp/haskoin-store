@@ -37,11 +37,8 @@
 -- This binding gives them at least that.
 --
 -- A block that the kernel refuses leaves no record, and has a
--- t'ScanError' in the place of its totals. The kernel also compares the
--- merkle root of the ids with the one of the header, which the scan of
--- the ids leaves to its caller, because the records of a block must not
--- reach the caller before its ids are proven. The C header says all that
--- the kernel checks.
+-- t'ScanError' in the place of its totals. The C header says all that the
+-- kernel checks.
 --
 -- == Which scripts have an address
 --
@@ -104,7 +101,6 @@ import Foreign.Marshal.Array (advancePtr, allocaArray, mallocArray, newArray, pe
 import Foreign.Ptr (Ptr, WordPtr, castPtr, plusPtr, ptrToWordPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Database.Records (addressKeySize)
 import Haskoin.Store.Settled.Kernel.Scan
@@ -165,10 +161,7 @@ data BlockJob = BlockJob
     firstTx :: !Int,
     -- | the hash of the block before, which the checksum of the undo
     -- record covers
-    previous :: !BlockHash,
-    -- | the merkle root of the header of the block, which the ids of the
-    -- block must have
-    merkleRoot :: !Hash256
+    previous :: !BlockHash
   }
   deriving (Eq, Show)
 
@@ -454,7 +447,7 @@ blockResult block
           }
   | otherwise = Left (scanError block)
 
--- | @struct haskoin_store_scan_job@, 104 bytes.
+-- | @struct haskoin_store_scan_job@, 72 bytes.
 data KernelJob = KernelJob
   { place :: !KernelPlace,
     undoOffset :: !Word64,
@@ -462,15 +455,14 @@ data KernelJob = KernelJob
     hasUndo :: !Word32,
     height :: !Word32,
     firstTx :: !Word32,
-    previous :: !BlockHash,
-    merkleRoot :: !Hash256
+    previous :: !BlockHash
   }
 
 -- | The layout of the C structure, which the C compiler checks against
 -- the same numbers. Only this binding makes one, so nothing is read
 -- here.
 instance Storable KernelJob where
-  sizeOf _ = 104
+  sizeOf _ = 72
   alignment _ = 8
   peek _ = ioError (userError "a job of the kernel is never read")
   poke p job = do
@@ -481,7 +473,6 @@ instance Storable KernelJob where
     pokeByteOff p 32 job.height
     pokeByteOff p 36 job.firstTx
     pokeHash (p `plusPtr` 40) job.previous
-    pokeHash (p `plusPtr` 72) job.merkleRoot
 
 -- | A job as the kernel takes it.
 --
@@ -499,8 +490,7 @@ kernelJob job =
       hasUndo = if isJust job.undo then 1 else 0,
       height = job.height,
       firstTx = if job.firstTx < 0 || job.firstTx > largest then maxBound else fromIntegral job.firstTx,
-      previous = job.previous,
-      merkleRoot = job.merkleRoot
+      previous = job.previous
     }
   where
     largest = fromIntegral (maxBound :: Word32)

@@ -388,10 +388,6 @@ pokeBytes p at size bytes =
 -- | The totals of the scan of one block with its undo record: what the
 -- table of blocks of the database keeps of it, and the counts of its
 -- records.
---
--- It has no merkle root: the scan compared the root of the ids with the
--- one of the header of the map of the chain, and refused the block when
--- they differ.
 data BlockResult = BlockResult
   { -- | the sum of the amounts of the outputs, in satoshis
     amount :: !Word64,

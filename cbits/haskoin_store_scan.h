@@ -16,19 +16,15 @@
  * shortest form or is above 33,554,432, a witness flag with no witness on
  * any input, and flags that are not known. It also refuses what the node
  * never writes to a block file because the block is not valid: a block
- * with no transaction, a transaction with no input or no output
- * (CheckTransaction), and a block with equal ids side by side in its
- * merkle tree (CheckBlock, "bad-txns-duplicate"). It refuses bytes after
- * the last transaction, and amounts that do not sum in 64 bits, which no
- * valid block has. Nothing else of the rules of Bitcoin is checked here.
+ * with no transaction, and a transaction with no input or no output
+ * (CheckTransaction). It refuses bytes after the last transaction, and
+ * amounts that do not sum in 64 bits, which no valid block has. Nothing
+ * else of the rules of Bitcoin is checked here.
  *
- * The merkle root is computed from the ids and returned, and not compared
- * here. It is the proof of a scan: when it is the root of the header,
- * every id of the block is right, since the header commits to them. The
- * header that deserves this trust is the one of the map of the chain,
- * whose hash linked it to the chain, and the caller has it. The 80 bytes
- * at the start of the block are only stepped over. The root covers the
- * ids, so it does not cover the bytes of a witness.
+ * The node checked a block before it wrote it to its files, so the merkle
+ * root of the ids is not computed, and the 80 bytes at the start of the
+ * block are only stepped over. A scan was a fifth faster on a processor
+ * with no instructions for SHA-256 without the hashes of the tree.
  *
  * The bytes are not trusted: the node can be writing a block while it is
  * read. Every read is checked against the end of the block, a scan takes a
@@ -62,7 +58,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Bytes of the id of a transaction and of a merkle root. */
+/* Bytes of the id of a transaction and of the hash of a block. */
 #define HASKOIN_STORE_SCAN_HASH 32
 
 /* Bytes of the key of xor.dat. */
@@ -87,15 +83,13 @@ enum haskoin_store_scan_status {
     HASKOIN_STORE_SCAN_BAD_FLAGS = 7,
     /* bytes are left after the last transaction */
     HASKOIN_STORE_SCAN_TRAILING = 8,
-    /* two equal ids, or two equal nodes, side by side in the merkle tree */
-    HASKOIN_STORE_SCAN_MUTATED = 9,
     /* the amounts of the outputs of the block, or its fees, do not sum in
      * 64 bits */
-    HASKOIN_STORE_SCAN_AMOUNT = 10,
+    HASKOIN_STORE_SCAN_AMOUNT = 9,
     /* the place of the block is not inside the buffer */
-    HASKOIN_STORE_SCAN_OUTSIDE = 11,
+    HASKOIN_STORE_SCAN_OUTSIDE = 10,
     /* the records of the block do not fit in the array of the caller */
-    HASKOIN_STORE_SCAN_NO_ROOM = 12,
+    HASKOIN_STORE_SCAN_NO_ROOM = 11,
 
     /* From here to HASKOIN_STORE_SCAN_UNDO_AMOUNT, the undo record is
      * what is wrong, and stopped_at is an offset in the undo data. Only
@@ -104,42 +98,39 @@ enum haskoin_store_scan_status {
 
     /* the place of the undo record, with its checksum, is not inside the
      * buffer of the undo file */
-    HASKOIN_STORE_SCAN_UNDO_OUTSIDE = 13,
+    HASKOIN_STORE_SCAN_UNDO_OUTSIDE = 12,
     /* the checksum of the undo record is not the one of its undo data
      * after the hash of the block before: a record that is damaged, or
      * that the node is writing, or the record of another block */
-    HASKOIN_STORE_SCAN_UNDO_CHECKSUM = 14,
+    HASKOIN_STORE_SCAN_UNDO_CHECKSUM = 13,
     /* the undo data ends inside a field */
-    HASKOIN_STORE_SCAN_UNDO_TRUNCATED = 15,
+    HASKOIN_STORE_SCAN_UNDO_TRUNCATED = 14,
     /* a number of the undo data does not fit in its field, or a compact
      * size is not in its shortest form or is above 33,554,432 */
-    HASKOIN_STORE_SCAN_UNDO_BAD_NUMBER = 16,
+    HASKOIN_STORE_SCAN_UNDO_BAD_NUMBER = 15,
     /* the undo data has not one entry for each transaction but the
      * coinbase, or a block with such transactions has no undo record */
-    HASKOIN_STORE_SCAN_UNDO_TX_COUNT = 17,
+    HASKOIN_STORE_SCAN_UNDO_TX_COUNT = 16,
     /* an entry of the undo data has not one output for each input of its
      * transaction */
-    HASKOIN_STORE_SCAN_UNDO_INPUT_COUNT = 18,
+    HASKOIN_STORE_SCAN_UNDO_INPUT_COUNT = 17,
     /* bytes are left after the last entry of the undo data */
-    HASKOIN_STORE_SCAN_UNDO_TRAILING = 19,
+    HASKOIN_STORE_SCAN_UNDO_TRAILING = 18,
     /* a spent output has a height of 0: undo data that Bitcoin Core wrote
      * before version 0.15, which gives no height for most outputs */
-    HASKOIN_STORE_SCAN_UNDO_NO_HEIGHT = 20,
+    HASKOIN_STORE_SCAN_UNDO_NO_HEIGHT = 19,
     /* a spent output has a height above the one of the block */
-    HASKOIN_STORE_SCAN_UNDO_HEIGHT = 21,
+    HASKOIN_STORE_SCAN_UNDO_HEIGHT = 20,
     /* the amounts of the outputs that a transaction spends do not sum in
      * 64 bits */
-    HASKOIN_STORE_SCAN_UNDO_AMOUNT = 22,
+    HASKOIN_STORE_SCAN_UNDO_AMOUNT = 21,
 
     /* a transaction pays more than the outputs that it spends */
-    HASKOIN_STORE_SCAN_NEGATIVE_FEE = 23,
+    HASKOIN_STORE_SCAN_NEGATIVE_FEE = 22,
     /* A transaction of the block would have a number above 4,294,967,294.
      * The largest number of 32 bits is kept free, for a caller that needs
      * a value that is no transaction. */
-    HASKOIN_STORE_SCAN_TX_NUMBER = 24,
-    /* The merkle root of the ids is not the one that the caller gave: a
-     * byte of a transaction is not the one that the header commits to. */
-    HASKOIN_STORE_SCAN_ROOT = 25,
+    HASKOIN_STORE_SCAN_TX_NUMBER = 23,
 };
 
 /*
@@ -157,14 +148,12 @@ struct haskoin_store_scan_place {
 };
 
 /*
- * The result for one block. 96 bytes, with no gap between the fields.
+ * The result for one block. 64 bytes, with no gap between the fields.
  * When status is not HASKOIN_STORE_SCAN_OK, every other field but
  * stopped_at is 0, and the block has no record in any array of
  * haskoin_store_scan_records.
  */
 struct haskoin_store_scan_block {
-    /* the merkle root of the ids, in the byte order of the header */
-    uint8_t merkle_root[HASKOIN_STORE_SCAN_HASH];
     /* the sum of the amounts of the outputs, in satoshis */
     uint64_t amount;
     /* The sum of the amounts of the outputs of the coinbase, in satoshis:
@@ -198,11 +187,10 @@ struct haskoin_store_scan_block {
      * block, or in the undo data for a status that names the undo data.
      * The field that is cut or wrong, in most cases. The transaction that
      * has no input or no output, or that pays more than it spends. The
-     * size of the block for HASKOIN_STORE_SCAN_MUTATED and
-     * HASKOIN_STORE_SCAN_ROOT. The count of an
-     * entry of the undo data for HASKOIN_STORE_SCAN_UNDO_INPUT_COUNT,
-     * and the spent output for the statuses of a height and of
-     * HASKOIN_STORE_SCAN_UNDO_AMOUNT. 0 when the block was not read: a
+     * count of an entry of the undo data for
+     * HASKOIN_STORE_SCAN_UNDO_INPUT_COUNT, and the spent output for the
+     * statuses of a height and of HASKOIN_STORE_SCAN_UNDO_AMOUNT. 0 when
+     * the block was not read: a
      * place outside the buffer, no room for its records, a tx_count that
      * no block of this size has, numbers of transactions above 32 bits,
      * and a wrong checksum. */
@@ -230,11 +218,6 @@ struct haskoin_store_scan_block {
  * inputs: for each, the height of the block that made it, its amount and
  * its script. So a block is complete by itself, and nothing is looked up
  * in another block.
- *
- * The ids of a block must have the merkle root that the caller gives,
- * from the header of the map of the chain: the records of a block are in
- * the arrays before its root is known, and a block with a wrong byte
- * must leave none.
  *
  * The undo record is trusted as the ordinary import of a block trusts
  * it: its checksum must be the one of its data after the hash of the
@@ -355,11 +338,6 @@ struct haskoin_store_scan_job {
     /* the hash of the block before, in the byte order of a header: the
      * checksum of the undo record covers it */
     uint8_t previous[HASKOIN_STORE_SCAN_HASH];
-    /* The merkle root of the header of the block, in the byte order of
-     * the header. The ids of the block must have this root, or the block
-     * is refused: its records are written before the root is known, so
-     * the scan compares it, and takes the records back. */
-    uint8_t merkle_root[HASKOIN_STORE_SCAN_HASH];
 };
 
 /*

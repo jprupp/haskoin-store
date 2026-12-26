@@ -101,7 +101,7 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    the hash of the block before, and each paired with its undo record.
 3. **The scan** (`Haskoin.Store.Settled.Build.Scan`), one task for each block file, on every core. The scanner kernel
    (`cbits/haskoin_store_scan.c`) steps over the fields of each transaction without building a value, computes its id,
-   checks the merkle root of each block and the checksum of each undo record, and fills arrays of small records: the
+   checks the checksum of each undo record, and fills arrays of small records: the
    spends, by the height of the output they spend, each with the transaction that spends; the row of each transaction,
    by its id; the address records, one for each output that pays an address and one for each input that spends such an
    output, which the undo record gives; and the counts of each block
@@ -176,11 +176,10 @@ give a database that differs from the import's.
 
 | Claim | Checked by |
 | --- | --- |
-| The transactions of a block are those of its header | the merkle root of the ids, in the scanner, for every block |
 | An undo record is the one of its block | its checksum covers the hash of the block before, for every block; two undo records that the checksum does not tell apart are settled by the content of the block (`Haskoin.Store.Settled.Build.Doubt`) |
 | Every input spends an output that exists, once, made no later than its block | the join, for every input |
 | The coins are the node's at the end, by count and amount | `gettxoutsetinfo none HASH` of the node's index |
-| The headers have their proof of work; the scripts and amounts obey the rules | **not checked, by decision**: the node judged every block |
+| The headers have their proof of work, and the merkle root of their transactions; the scripts and amounts obey the rules | **not checked, by decision**: the node judged every block |
 
 The check compares a count and an amount, not a hash of every coin: a hash would need each node's own hash
 (MuHash3072 on Bitcoin, the EC multiset hash on Bitcoin Cash) in the store. The coins come from the node's own

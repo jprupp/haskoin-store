@@ -36,7 +36,6 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Address (textToAddr)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Constants (KnownNetwork, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Database.Places (blockTxPlaces)
@@ -61,8 +60,6 @@ data Asked = Asked
     firstNumber :: Int,
     -- | the hash of the block before
     parentHash :: BlockHash,
-    -- | the merkle root of the header of the block
-    headerRoot :: Hash256,
     -- | the bytes of the block
     blockBytes :: ByteString,
     -- | the undo data and its checksum, for a block that has an undo
@@ -85,7 +82,6 @@ referenceRecords network asked =
     asked.blockHeight
     asked.firstNumber
     asked.parentHash
-    asked.headerRoot
     asked.blockBytes
     asked.undoRecord
 
@@ -102,8 +98,7 @@ kernelRecords network asked =
           undo = (\record -> UndoPlace 0 (BS.length record - 32)) <$> asked.undoRecord,
           height = asked.blockHeight,
           firstTx = asked.firstNumber,
-          previous = asked.parentHash,
-          merkleRoot = asked.headerRoot
+          previous = asked.parentHash
         }
 
 -- | The cases of the regtest data, for one scanner.
@@ -436,7 +431,6 @@ loadAsked = do
             firstNumber = firstTxs !! node.height,
             parentHash = blockHash (fromMaybe (T.replicate 64 "0") node.previous),
             -- The root is bytes 36 to 67 of the 80 bytes of the header
-            headerRoot = fromString (T.unpack (T.take 64 (T.drop 72 node.header))),
             blockBytes = blocks Map.! node.hash,
             undoRecord = Map.lookup node.hash undo
           }

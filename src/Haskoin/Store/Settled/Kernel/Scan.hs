@@ -61,7 +61,6 @@ import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
-import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Store.NodeFiles (XorKey)
 import Haskoin.Store.NodeFiles qualified as BlockFiles
 import Haskoin.Store.Settled.Scan.Record (peekHash)
@@ -89,10 +88,9 @@ data BlockPlace = BlockPlace
 data ScanError = ScanError
   { refusal :: !Refusal,
     -- | The offset of the field that is wrong or cut: in the block, or in
-    -- the undo data for a refusal that names the undo data. The size of
-    -- the block for 'Mutated' and 'WrongRoot', and 0 for a block that
-    -- was not read: 'OutsideBuffer', 'UndoOutsideBuffer', 'UndoChecksum',
-    -- 'TxNumberOverflow', and 'WrongTxCount' for a count that no block of
+    -- the undo data for a refusal that names the undo data. 0 for a
+    -- block that was not read: 'OutsideBuffer', 'UndoOutsideBuffer',
+    -- 'UndoChecksum', 'TxNumberOverflow', and 'WrongTxCount' for a count that no block of
     -- this size can have.
     offset :: !Int
   }
@@ -121,10 +119,6 @@ data Refusal
     UnknownFlags
   | -- | bytes are left after the last transaction
     TrailingBytes
-  | -- | Two equal ids, or two equal nodes, are side by side in the merkle
-    -- tree: a block with transactions twice, which has the merkle root of
-    -- the block without the copies (CVE-2012-2459).
-    Mutated
   | -- | the amounts of the outputs of the block, or its fees, do not sum
     -- in 64 bits
     AmountOverflow
@@ -171,10 +165,6 @@ data Refusal
   | -- | A transaction of the block would have a number above
     -- 4,294,967,294: the largest number of 32 bits is kept free.
     TxNumberOverflow
-  | -- | The merkle root of the ids is not the one that was given with the
-    -- block: a byte of a transaction is not the one that the header
-    -- commits to.
-    WrongRoot
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The smallest size of a transaction in a block, in bytes: a version, one
@@ -232,11 +222,10 @@ instance Storable KernelPlace where
     pokeByteOff p 8 place.size
     pokeByteOff p 12 place.txCount
 
--- | @struct haskoin_store_scan_block@, 96 bytes: the totals of a block,
+-- | @struct haskoin_store_scan_block@, 64 bytes: the totals of a block,
 -- or the status that refuses it and the place where the scan stopped.
 data KernelBlock = KernelBlock
-  { merkleRoot :: !Hash256,
-    amount :: !Word64,
+  { amount :: !Word64,
     coinbaseAmount :: !Word64,
     fees :: !Word64,
     baseSize :: !Word32,
@@ -255,24 +244,23 @@ data KernelBlock = KernelBlock
 -- the same numbers. Only the kernel writes one, so nothing is written
 -- here.
 instance Storable KernelBlock where
-  sizeOf _ = 96
+  sizeOf _ = 64
   alignment _ = 8
   peek p =
     KernelBlock
-      <$> peekHash (castPtr p)
+      <$> peekByteOff p 0
+      <*> peekByteOff p 8
+      <*> peekByteOff p 16
+      <*> peekByteOff p 24
+      <*> peekByteOff p 28
       <*> peekByteOff p 32
+      <*> peekByteOff p 36
       <*> peekByteOff p 40
+      <*> peekByteOff p 44
       <*> peekByteOff p 48
+      <*> peekByteOff p 52
       <*> peekByteOff p 56
       <*> peekByteOff p 60
-      <*> peekByteOff p 64
-      <*> peekByteOff p 68
-      <*> peekByteOff p 72
-      <*> peekByteOff p 76
-      <*> peekByteOff p 80
-      <*> peekByteOff p 84
-      <*> peekByteOff p 88
-      <*> peekByteOff p 92
   poke _ _ = pure ()
 
 -- | The true bytes, from bytes as they are in a block or undo file: byte

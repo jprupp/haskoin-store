@@ -845,7 +845,7 @@ settleByChain run loaded job places = case decode (slice job.block.offset job.bl
 
 -- | A job with another undo record.
 withUndo :: BlockJob -> UndoPlace -> BlockJob
-withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.previous job.merkleRoot
+withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.previous
 
 -- | The end of a run whose every file is scanned: checks that the scan
 -- counted this many transactions, those of its blocks, and that as many

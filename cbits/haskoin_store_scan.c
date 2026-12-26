@@ -49,30 +49,29 @@ _Static_assert(sizeof(struct haskoin_store_scan_place) == 16 &&
                    offsetof(struct haskoin_store_scan_place, size) == 8 &&
                    offsetof(struct haskoin_store_scan_place, tx_count) == 12,
                "the place of a block is 16 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_store_scan_block) == 96 &&
-                   offsetof(struct haskoin_store_scan_block, amount) == 32 &&
-                   offsetof(struct haskoin_store_scan_block, coinbase_amount) == 40 &&
-                   offsetof(struct haskoin_store_scan_block, fees) == 48 &&
-                   offsetof(struct haskoin_store_scan_block, base_size) == 56 &&
-                   offsetof(struct haskoin_store_scan_block, tx_count) == 60 &&
-                   offsetof(struct haskoin_store_scan_block, witness_tx_count) == 64 &&
-                   offsetof(struct haskoin_store_scan_block, input_count) == 68 &&
-                   offsetof(struct haskoin_store_scan_block, output_count) == 72 &&
-                   offsetof(struct haskoin_store_scan_block, spend_count) == 76 &&
-                   offsetof(struct haskoin_store_scan_block, address_count) == 80 &&
-                   offsetof(struct haskoin_store_scan_block, kept_count) == 84 &&
-                   offsetof(struct haskoin_store_scan_block, status) == 88 &&
-                   offsetof(struct haskoin_store_scan_block, stopped_at) == 92,
-               "the result of a block is 96 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_store_scan_job) == 104 &&
+_Static_assert(sizeof(struct haskoin_store_scan_block) == 64 &&
+                   offsetof(struct haskoin_store_scan_block, amount) == 0 &&
+                   offsetof(struct haskoin_store_scan_block, coinbase_amount) == 8 &&
+                   offsetof(struct haskoin_store_scan_block, fees) == 16 &&
+                   offsetof(struct haskoin_store_scan_block, base_size) == 24 &&
+                   offsetof(struct haskoin_store_scan_block, tx_count) == 28 &&
+                   offsetof(struct haskoin_store_scan_block, witness_tx_count) == 32 &&
+                   offsetof(struct haskoin_store_scan_block, input_count) == 36 &&
+                   offsetof(struct haskoin_store_scan_block, output_count) == 40 &&
+                   offsetof(struct haskoin_store_scan_block, spend_count) == 44 &&
+                   offsetof(struct haskoin_store_scan_block, address_count) == 48 &&
+                   offsetof(struct haskoin_store_scan_block, kept_count) == 52 &&
+                   offsetof(struct haskoin_store_scan_block, status) == 56 &&
+                   offsetof(struct haskoin_store_scan_block, stopped_at) == 60,
+               "the result of a block is 64 bytes with no gap");
+_Static_assert(sizeof(struct haskoin_store_scan_job) == 72 &&
                    offsetof(struct haskoin_store_scan_job, undo_offset) == 16 &&
                    offsetof(struct haskoin_store_scan_job, undo_size) == 24 &&
                    offsetof(struct haskoin_store_scan_job, has_undo) == 28 &&
                    offsetof(struct haskoin_store_scan_job, height) == 32 &&
                    offsetof(struct haskoin_store_scan_job, first_tx) == 36 &&
-                   offsetof(struct haskoin_store_scan_job, previous) == 40 &&
-                   offsetof(struct haskoin_store_scan_job, merkle_root) == 72,
-               "a job is 104 bytes with no gap");
+                   offsetof(struct haskoin_store_scan_job, previous) == 40,
+               "a job is 72 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_store_scan_tx_place) == 8 &&
                    offsetof(struct haskoin_store_scan_tx_place, first_output) == 4,
                "the place of a transaction is 8 bytes with no gap");
@@ -534,12 +533,8 @@ int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
  * far faster than one (haskoin_sha256.h, "Many messages at once"),
  * so the scan does not hash where it reads: it notes what is to be
  * hashed and where the result goes, and hashes when so many wait.
- *
- * A power of two: a whole window of ids is a whole subtree of the merkle
- * tree, of WINDOW_LEVELS levels.
  */
 #define WINDOW 64
-#define WINDOW_LEVELS 6
 
 /* ---- The undo data ---- */
 
@@ -1051,118 +1046,6 @@ uint32_t haskoin_store_scan_tx_size(const uint8_t *bytes, size_t size,
     return status;
 }
 
-/* ---- The merkle root ---- */
-
-/*
- * The merkle tree of a block, built one id at a time in the memory of a
- * few hashes, as the count of ids can pass a million.
- *
- * A node of the tree is the double hash of its two children, and the
- * leaves are the ids. After "count" ids, pending[L] holds the root of a
- * whole subtree of 2^L ids for each bit L of "count" that is set, and the
- * other entries hold nothing. Adding an id is adding 1 to that binary
- * number, where a carry hashes two subtrees into one. A count of 32 bits
- * needs 32 entries.
- */
-struct merkle {
-    uint8_t pending[32][HASH];
-    uint32_t count;
-    /* two equal nodes were side by side */
-    int mutated;
-};
-
-/* Writes to "parent" the parent of two nodes, which may be the memory of
- * one of them. */
-static void merkle_parent(const uint8_t left[HASH], const uint8_t right[HASH],
-                          uint8_t parent[HASH])
-{
-    uint8_t children[2 * HASH];
-    memcpy(children, left, HASH);
-    memcpy(children + HASH, right, HASH);
-    haskoin_sha256d(parent, children, sizeof children);
-}
-
-/* Replaces "node" with its parent, where "left" is the node on its left.
- * Two equal nodes side by side make the tree mutated. */
-static void merkle_join(struct merkle *m, const uint8_t left[HASH],
-                        uint8_t node[HASH])
-{
-    m->mutated |= memcmp(left, node, HASH) == 0;
-    merkle_parent(left, node, node);
-}
-
-/* Adds the next id of the block to the tree. A block of fewer than 2^32
- * bytes has fewer than 2^32 transactions, so "level" stays below 32. */
-static void merkle_add(struct merkle *m, const uint8_t id[HASH])
-{
-    uint8_t node[HASH];
-    unsigned level = 0;
-    memcpy(node, id, HASH);
-    for (; m->count >> level & 1; level++)
-        merkle_join(m, m->pending[level], node);
-    memcpy(m->pending[level], node, HASH);
-    m->count++;
-}
-
-/*
- * Adds the next WINDOW ids of the block to the tree, when the count of
- * the ids before them is a multiple of WINDOW: they are then a whole
- * subtree, whose levels are hashed one after the other, each level
- * together, and whose root joins the tree as the carry of merkle_add
- * does. The pairs of nodes that are compared are those that merkle_add
- * compares. The ids are overwritten.
- */
-static void merkle_add_window(struct merkle *m, uint8_t ids[WINDOW][HASH])
-{
-    uint8_t other[WINDOW / 2][HASH];
-    uint8_t (*nodes)[HASH] = ids, (*parents)[HASH] = other;
-    for (unsigned count = WINDOW; count > 1; count /= 2) {
-        for (unsigned i = 0; i < count; i += 2)
-            m->mutated |= memcmp(nodes[i], nodes[i + 1], HASH) == 0;
-        haskoin_sha256d_pairs(parents, (const uint8_t *)nodes, count / 2);
-        uint8_t (*swap)[HASH] = nodes;
-        nodes = parents;
-        parents = swap;
-    }
-    uint8_t node[HASH];
-    unsigned level = WINDOW_LEVELS;
-    memcpy(node, nodes[0], HASH);
-    for (; m->count >> level & 1; level++)
-        merkle_join(m, m->pending[level], node);
-    memcpy(m->pending[level], node, HASH);
-    m->count += WINDOW;
-}
-
-/*
- * Writes the root of the tree to "root". The tree must have an id.
- *
- * The walk goes up the right edge of the tree, from the lowest pending
- * subtree, which is the last node of its level. At each level, the last
- * node has a neighbour on its left when the level has an even count of
- * nodes: the pending subtree of that level. Else it is alone at the end
- * of its level, and Bitcoin hashes it with itself.
- *
- * Two equal nodes side by side make the tree mutated, which the node
- * refuses (CVE-2012-2459): a block with its last transactions twice has
- * the root of the block without the copies. A node hashed with itself is
- * not such a pair: the tree has one node there, and not two.
- */
-static void merkle_root(struct merkle *m, uint8_t root[HASH])
-{
-    unsigned level = 0;
-    while (!(m->count >> level & 1))
-        level++;
-    memcpy(root, m->pending[level], HASH);
-    /* nodes: how many the tree has at this level. "root" is the last. */
-    for (uint32_t nodes = m->count >> level; nodes > 1;
-         nodes = nodes / 2 + nodes % 2, level++) {
-        if (nodes % 2 == 0)
-            merkle_join(m, m->pending[level], root);
-        else
-            merkle_parent(root, root, root);
-    }
-}
-
 /* ---- A block ---- */
 
 /* The transactions of a block that wait for their ids. */
@@ -1174,11 +1057,10 @@ struct window {
 };
 
 /*
- * Hashes the ids of the transactions that wait, all together, and does
- * what needs an id, in the order of the block: the id in the records,
- * the merkle tree.
+ * Hashes the ids of the transactions that wait, all together, and writes
+ * them where the records have them.
  */
-static void hash_window(struct merkle *tree, struct window *w)
+static void hash_window(struct window *w)
 {
     struct haskoin_sha256_message messages[WINDOW];
     uint8_t ids[WINDOW][HASH];
@@ -1191,12 +1073,6 @@ static void hash_window(struct merkle *tree, struct window *w)
             memcpy(tx->places.prefix, ids[i], ID_PREFIX);
         if (tx->places.row != NULL)
             memcpy(tx->places.row, ids[i], HASH);
-    }
-    if (w->count == WINDOW && tree->count % WINDOW == 0) {
-        merkle_add_window(tree, ids);
-    } else {
-        for (unsigned i = 0; i < w->count; i++)
-            merkle_add(tree, ids[i]);
     }
     w->count = 0;
 }
@@ -1235,7 +1111,6 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
                        HASKOIN_STORE_SCAN_TRUNCATED,
                        HASKOIN_STORE_SCAN_BAD_SIZE,
                        &refusal};
-    struct merkle tree = {.count = 0, .mutated = 0};
     struct window window;
     window.count = 0;
     uint64_t amount = 0, coinbase_amount = 0, fees = 0;
@@ -1279,10 +1154,10 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         output_count += tx->output_count;
         /* A block that is refused by now has ids that nobody reads */
         if (++window.count == WINDOW && ok(&c))
-            hash_window(&tree, &window);
+            hash_window(&window);
     }
     if (ok(&c) && window.count > 0)
-        hash_window(&tree, &window);
+        hash_window(&window);
     if (c.at != c.end)
         refuse(&c, HASKOIN_STORE_SCAN_TRAILING, c.at);
     if (e->undo.at != e->undo.end)
@@ -1295,11 +1170,6 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         return;
     }
 
-    merkle_root(&tree, result->merkle_root);
-    if (tree.mutated) {
-        refuse_block(result, HASKOIN_STORE_SCAN_MUTATED, size);
-        return;
-    }
     result->amount = amount;
     result->coinbase_amount = coinbase_amount;
     result->fees = fees;
@@ -1482,9 +1352,6 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                         .height = job->height};
     scan_block(block, job->block.size, job->block.tx_count, &e, job->first_tx,
                result);
-    if (result->status == HASKOIN_STORE_SCAN_OK &&
-        memcmp(result->merkle_root, job->merkle_root, HASH) != 0)
-        refuse_block(result, HASKOIN_STORE_SCAN_ROOT, job->block.size);
     if (result->status != HASKOIN_STORE_SCAN_OK) {
         records->count = before;
         return;

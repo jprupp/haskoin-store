@@ -26,8 +26,6 @@
 -- * the count is the one that the caller expects, and is not 0;
 -- * every transaction has an input and an output, which
 --   @CheckTransaction@ of Bitcoin Core demands;
--- * the merkle tree has no two equal nodes side by side, which
---   @CheckBlock@ of Bitcoin Core demands (CVE-2012-2459);
 -- * the amounts of the outputs sum in 64 bits.
 --
 -- The node writes no block to its files that fails one of these, so they
@@ -53,8 +51,7 @@
 -- * no transaction but the first pays more than it spends, and the
 --   amounts that a transaction spends, and the fees of the block, each
 --   sum in 64 bits;
--- * the ids have the merkle root that is given, and each transaction has
---   a number below the largest of 32 bits.
+-- * each transaction has a number below the largest of 32 bits.
 --
 -- A public key of the undo data is not checked to be a point of the
 -- curve, as the kernel does not check it: such a script has no address.
@@ -81,8 +78,6 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
-import Haskoin.Block.Merkle (buildMerkleRoot)
-import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (ChainFamily (..), KnownChain, Net (..), Network)
@@ -114,7 +109,6 @@ data DecodedBlock (n :: Net) = DecodedBlock
     txs :: [Tx n],
     -- | the record of each transaction
     records :: [TxRecord],
-    merkleRoot :: Hash256,
     -- | the sum of the amounts of the outputs
     amount :: Word64,
     -- | the size of the block without the witness data
@@ -137,13 +131,11 @@ decodeBlock expected bytes = do
   when (any (null . (.inputs)) txs) $ Left "a transaction has no input"
   when (any (null . (.outputs)) txs) $ Left "a transaction has no output"
   amount <- in64Bits "the amounts of the outputs" total
-  merkleRoot <- buildMerkleRoot (map txHash txs)
   let records = map (uncurry record) placed
   pure
     DecodedBlock
       { txs,
         records,
-        merkleRoot,
         amount,
         baseSize = BS.length bytes - BS.length afterCount + sum (map (.baseSize) records)
       }
@@ -201,9 +193,6 @@ scanRecords ::
   Int ->
   -- | the hash of the block before
   BlockHash ->
-  -- | the merkle root that the ids must have: the one of the header of
-  -- the block in the map of the chain
-  Hash256 ->
   -- | the bytes of the block
   ByteString ->
   -- | The undo record of the block: its undo data, then its checksum.
@@ -211,9 +200,8 @@ scanRecords ::
   -- chain is.
   Maybe ByteString ->
   Either String BlockRecords
-scanRecords network seed expected height firstTx previous root bytes undoRecord = do
+scanRecords network seed expected height firstTx previous bytes undoRecord = do
   block <- decodeBlock @n expected bytes
-  unless (block.merkleRoot == root) $ Left "the merkle root of the ids is not the one that was given"
   -- The largest number of 32 bits is kept free
   unless (firstTx >= 0 && firstTx + expected <= fromIntegral (maxBound :: Word32)) $
     Left "the numbers of the transactions do not fit in 32 bits"
