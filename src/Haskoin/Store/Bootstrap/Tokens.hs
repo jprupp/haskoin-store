@@ -65,6 +65,7 @@ where
 import Control.Exception (throwIO)
 import Control.Monad (forM)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.Bytewise (decode)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -146,7 +147,7 @@ txTokens net unspent block tx spent acc
   | otherwise =
       Tokens
         { txs = foldl' (flip Set.insert) acc.txs [(c, ref) | c <- categories],
-          outputs = [entry i o t | (i, o, _, t) <- madeTokens, unspent i] <> acc.outputs,
+          outputs = foldl' keep acc.outputs [(i, o, t) | (i, o, _, t) <- madeTokens, unspent i],
           balances = foldl' add acc.balances (counted <> received <> held)
         }
   where
@@ -164,7 +165,13 @@ txTokens net unspent block tx spent acc
       ]
     received = [((a, t.category), defaultTokBalVal {received = t.amount.get}) | (_, _, Just a, t) <- madeTokens]
     held = [((a, t.category), tokensIn t) | (i, _, Just a, t) <- madeTokens, unspent i]
-    entry i o t = (t.category, block, OutPoint h (fromIntegral i), OutVal o.value.get o.script)
+    -- Made at once, with its own copy of the script: it would hold the
+    -- decoded transaction and the bytes of the whole block otherwise.
+    keep kept (i, o, t) =
+      let !category = t.category
+          !point = OutPoint h (fromIntegral i)
+          !value = OutVal o.value.get $! B.copy o.script
+       in (category, block, point, value) : kept
     add m (k, v) = Map.insertWith addTokBalVal k v m
 
 -- | What an output that holds tokens adds to the balance of its address
