@@ -64,9 +64,7 @@ The number of the first transaction of the block is the `first` of its parent pl
 (0 for the genesis block), and the number of its first output follows in the same way. The import gives each
 transaction its number from `first`, in the order of the block.
 
-The size and weight of the block are sums of those lengths. This stage also works out the order of the
-transactions from the hashes: each is applied after those it spends. Bitcoin blocks already come in such an
-order. Bitcoin Cash orders them by hash, so they must be sorted.
+The size and weight of the block are sums of those lengths.
 
 The store then reads the block's undo record in the node's files. It holds the amount, script and address of
 every output that the block spends, so no unspent output is read from the database.
@@ -164,7 +162,6 @@ Everything that keeps the store's own data right:
 
 - **The coins that the block spends** are read, in the undo record. Their values, scripts and positions make the
   balances and the address indexes.
-- **The order of the transactions**, as in stage 1.
 - **Taking back** drops a block's step whole. The block's transactions leave the database, and so do the changes
   to balances and histories. It reads no file, not the node's, so it works also when the node has forgotten the
   block. The block is kept in memory, with the ids of its transactions, for the views of the fleet until the

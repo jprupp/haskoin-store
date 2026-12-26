@@ -41,7 +41,7 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), StoreRead (..), allPages, defaultLimits, sortTxs)
+import Haskoin.Store.Common (Limits (..), StoreRead (..), allPages, defaultLimits)
 import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
 import Haskoin.Store.Database.Folder (FolderOptions (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -344,14 +344,14 @@ spec = describe "the rules of the chain" $ do
   describe "prepareBlock" $ do
     -- every block of up to three payments of the four kinds: a child before
     -- its parent, with and without a witness
-    it "gives the hash of each transaction, the order of sortTxs, and the size and weight of every small block" $
+    it "gives the hash of each transaction, and the size and weight of every small block" $
       forM_ (concatMap (\n -> mapM (const [0 .. 3]) [1 .. n]) [0 .. 3 :: Int]) (prepared . paymentsOf)
-    it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
+    it "gives the hash of each transaction, and the size and weight of the block" $
       property . forAll payments $
         \txs -> ioProperty (prepared txs)
 
 -- | What 'prepareBlock' gives of a block of these payments after a
--- coinbase: the hash of each transaction, the order of 'sortTxs', and the
+-- coinbase: the hash of each transaction, and the
 -- size and weight of the block.
 prepared :: [Tx 'BtcRegTest] -> IO ()
 prepared txs = do
@@ -361,7 +361,6 @@ prepared txs = do
   pb <- prepareBlock btcRegTest block
   map (.txid) pb.txs `shouldBe` map txHash block.txs
   map (.tx) pb.txs `shouldBe` block.txs
-  [(i, p.tx) | (i, p) <- pb.ordered] `shouldBe` sortTxs block.txs
   pb.size `shouldBe` B.length (encode block)
   pb.weight `shouldBe` 3 * B.length (encode stripped) + B.length (encode block)
 
