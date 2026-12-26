@@ -46,7 +46,7 @@
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/911c2ec46b78ab476edb63faae199c40c51a1e7e";
+      url = "github:jprupp/warpy-server/28f6398a0c3889922bbeb40e401c8a294b22cc7f";
       flake = false;
     };
     nqe = {

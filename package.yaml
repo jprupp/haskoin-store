@@ -40,6 +40,7 @@ extra-source-files:
   - test/data/json/*.json
   - src/Haskoin/Store/Fleet/lua/*.lua
   - src/Haskoin/Store/XPub/lua/*.lua
+  - src/Haskoin/Store/Web/docs-head.html
 extra-doc-files:
   - README.md
   - CHANGELOG.md

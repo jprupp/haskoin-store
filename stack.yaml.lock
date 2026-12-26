@@ -38,15 +38,15 @@ packages:
     commit: fe45fa16a74f89222ec010f3986bed4ff486966f
     git: https://github.com/jprupp/bytewise
 - completed:
-    commit: a3008c1e8d8323100f2bcdf1285b0b67b796c186
+    commit: 1441c037252107371a16f37535c4067c38062afe
     git: https://github.com/jprupp/sediment
     name: sediment
     pantry-tree:
-      sha256: 3436bc0c9c042388b05fc8d4b6aaef7714a7475c7b7f475ee7ae41d09cdae673
-      size: 5855
+      sha256: 369a4034552152df0fcf38ec6b4da5fdacd8d645ecff9db3cd9703118516b886
+      size: 5923
     version: 0.1.0
   original:
-    commit: a3008c1e8d8323100f2bcdf1285b0b67b796c186
+    commit: 1441c037252107371a16f37535c4067c38062afe
     git: https://github.com/jprupp/sediment
 - completed:
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
@@ -60,15 +60,15 @@ packages:
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
     git: https://github.com/jprupp/warpy
 - completed:
-    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
+    commit: 28f6398a0c3889922bbeb40e401c8a294b22cc7f
     git: https://github.com/jprupp/warpy-server
     name: warpy-server
     pantry-tree:
-      sha256: 7a06afcaa336163ac0ab1d8a9dd278e05bd530bdaeaacf4d624175cc0a360e0c
+      sha256: 91431a43eb0198c39d84371b730d78e8f58fc9beb0f770dc369a7216a8953637
       size: 2670
     version: 0.2.0
   original:
-    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
+    commit: 28f6398a0c3889922bbeb40e401c8a294b22cc7f
     git: https://github.com/jprupp/warpy-server
 - completed:
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce

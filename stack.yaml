@@ -46,7 +46,7 @@ extra-deps:
   - git: https://github.com/jprupp/warpy
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
   - git: https://github.com/jprupp/warpy-server
-    commit: 911c2ec46b78ab476edb63faae199c40c51a1e7e
+    commit: 28f6398a0c3889922bbeb40e401c8a294b22cc7f
   - git: https://github.com/jprupp/nqe
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
   - git: https://github.com/jprupp/statsd-rupp
