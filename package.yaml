@@ -333,6 +333,8 @@ tests:
       # server that makes routes of them (Haskoin.Store.Web); taken by commit
       # until their release (stack.yaml)
       - warpy ^>= 0.2.0
+      # what tells a WebSocket request (Haskoin.Store.Wire)
+      - warpy-server ^>= 0.2.0
       - websockets ^>= 0.13.0.0
       # the recorder of the refusals of the web server reads answers
       # compressed with gzip, and their headers (Haskoin.Store.Wire); the
