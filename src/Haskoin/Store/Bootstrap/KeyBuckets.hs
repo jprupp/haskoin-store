@@ -71,14 +71,13 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
-import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Drive (readWhole, withMemory, withReadMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import Sediment.Build (RunPart (..))
 import Sediment.RunRecord (runRecordSize)
 import System.Directory (getFileSize, removeFile)
 import System.FilePath ((</>))
-import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
 -- | Files of the records of a run, in the order of the keys. A record is
@@ -237,8 +236,8 @@ sortedBuffer = 4 * 1024 * 1024
 -- The memory of a string is used again when the action returns.
 sortedRecords :: KeyBuckets -> FilePath -> Int -> (ByteString -> IO ()) -> IO ()
 sortedRecords kb path size give = do
-  withMemory size $ \from -> do
-    when (size > 0) $ withFd path ReadOnly $ \fd -> readAt path fd 0 from size
+  withReadMemory size $ \from -> do
+    readWhole path from size
     counted <- newIORef 0
     eachRecord kb path from size $ \_ _ -> readIORef counted >>= \n -> writeIORef counted $! n + 1
     count <- readIORef counted

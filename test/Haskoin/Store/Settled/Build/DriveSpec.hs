@@ -87,6 +87,16 @@ spec = do
     it "does not open a file that nothing is wanted from" $
       withFolderOf [] $ \out ->
         startOf (out </> "none") 0 `shouldReturn` ""
+
+  describe "readWhole" $
+    it "reads a file of the size given, and refuses one that is shorter" $
+      withFolderOf [] $ \out -> do
+        let file = BS.pack (take 5000 (cycle [0 .. 250]))
+            whole size = withReadMemory size $ \memory ->
+              readWhole (out </> "file") memory size >> BS.packCStringLen (castPtr memory, size)
+        BS.writeFile (out </> "file") file
+        whole 5000 `shouldReturn` file
+        whole 5001 `shouldThrow` anyIOException
   where
     startOf path wanted = withReadMemory wanted $ \memory -> do
       got <- readStart memory path wanted
