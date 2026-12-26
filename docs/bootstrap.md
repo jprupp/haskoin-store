@@ -215,8 +215,8 @@ checks the files as they are now, and says nothing of what the store read before
 ## What it needs
 
 **Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary files
-are largest when the join ends: some 310 GB on Bitcoin, a rough estimate, with higher counts than the memory
-plan in `Bootstrap.hs` uses (about 14 bytes for each of 3.7 billion spends, about 20 for each of 7.9 billion
+are largest when the join ends. Measured on Bitcoin at block 981,298 (December 2026): 296 GB at the most, read once
+a minute, and a database of 193 GB at the end. The temporary files hold (about 14 bytes for each of 3.7 billion spends, about 20 for each of 7.9 billion
 address records, 55 for each of 1.3 billion transactions in its table and the records of the index, 8 for each
 output in the flat file of the join). The spends and the address records are packed on the drive
 (`Haskoin.Store.Settled.Build.Packed`): a number is written as its step from the one of the record before, in as
