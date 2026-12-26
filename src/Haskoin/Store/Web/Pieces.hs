@@ -72,6 +72,7 @@ module Haskoin.Store.Web.Pieces
   ( Sizes (..),
     evenly,
     pieced,
+    weighed,
     named,
     namedEncoded,
     pagesStream,
@@ -115,6 +116,25 @@ pieced sizes fetch = map (\ks -> (length ks, fetch ks)) . cut sizes.first
   where
     cut _ [] = []
     cut size ks = let (part, more) = splitAt (max 1 size) ks in part : cut sizes.next more
+
+-- | Cut a list of items of very different sizes into pages, given the size
+-- that is enough for a page and the size of each item. The first page is one
+-- item, which the client waits for before anything is sent. A page after it
+-- ends with the item that brings it to that size, or at 32 items. A page
+-- costs a hand-over between threads, which is more than a small item costs.
+weighed :: forall a. Int -> (a -> Int) -> [a] -> [[a]]
+weighed enough size items = case splitAt 1 items of
+  ([], _) -> []
+  (first, rest) -> first : pages rest
+  where
+    pages [] = []
+    pages xs = let (page, more) = splitAt (count 0 (take 32 xs)) xs in page : pages more
+    -- how many items come to the size, all of them if they do not
+    count :: Int -> [a] -> Int
+    count _ [] = 0
+    count n (x : xs)
+      | n + size x >= enough = 1
+      | otherwise = 1 + count (n + size x) xs
 
 -- | The answer with what a client names by a list of keys, read so many at
 -- a time as it is sent. The action leaves out what is not there. A list of
