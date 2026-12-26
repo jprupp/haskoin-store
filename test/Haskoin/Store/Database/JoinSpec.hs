@@ -259,7 +259,7 @@ refParts q known a = case headAt of
   where
     headAt = listToMaybe [n | (b, Just n) <- zip addresses q.heads, b == a]
     entries = Map.findWithDefault [] a known.entries
-    part posted history = Part {address = a, origin = Loose, posted, history}
+    part posted history = Part {address = a, origin = Loose, posted, older = Nothing, history}
 
 -- | What the pool does at an address, newest first.
 postedAt :: Question -> Known -> Address 'BtcRegTest -> [Posted]
@@ -331,12 +331,29 @@ sameRefs r known q page = do
     refPagesOf r bound from page.skip page.most page.size parts [] >>= \case
       RefLists pages -> inPages pages
       RefArrays (Pages first more) -> inPages (Pages (refPageList first) (map (fmap (fmap refPageList)) more))
+  -- the newest postings of the pool in hand, the others read as the join
+  -- comes to them
+  split <- forM [(n, b) | n <- [0, 1, 2], b <- bounds] $ \(n, bound) ->
+    refsPast r bound from page.skip page.most (map (inHandOnly n return) parts) []
+  -- a page from the newest comes to none past two more than it passes over
+  -- and shows
+  short <- case from of
+    FromTop | page.most > 0 -> forM bounds $ \bound ->
+      refsPast r bound from page.skip page.most (map (inHandOnly (page.skip + page.most + 2) unread) parts) []
+    _ -> return []
   return $
     conjoin
       [ same "transactions" (map (const expected) bounds) lists,
+        same "transactions with postings left out" (map (const expected) split) split,
+        same "transactions of a page with its postings" (map (const expected) short) short,
         samePages "pages of transactions" page expected paged
       ]
   where
+    -- a member with so many of its postings, and what gives the others
+    inHandOnly n rest p = case splitAt n p.posted of
+      (_, []) -> p
+      (ps, others) -> p {posted = ps, older = Just (rest others)}
+    unread _ = fail "A page read postings that it does not need"
     asked = map (addresses !!) page.members
     parts = concatMap (refParts q known) asked
     numbers = concat [map (.number) (Map.findWithDefault [] a known.entries) | a <- asked]

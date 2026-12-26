@@ -57,9 +57,10 @@ import Data.Char (toUpper)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
-import Data.List (nub, sortOn)
+import Data.List (maximumBy, nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Ord (comparing)
 import Data.Text qualified as T
 import Data.Time (utctDay)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
@@ -114,6 +115,7 @@ import Haskoin.Store.Common
     RefPages (..),
     Start (..),
     StoreRead (..),
+    WalletJoin (..),
     allPages,
     defaultLimits,
     sortTxs,
@@ -258,6 +260,8 @@ spec = do
       (`withBed` joinStartTest)
     it "passes over as many transactions as an offset says, for a wallet and for one address" $
       (`withBed` joinSkipTest)
+    it "reads the postings of a page of a busy address and not the others" $
+      (`withBed` joinBusyTest)
     it "reads the history of one address and not its balance" $
       (`withBed` joinAloneTest)
     it "answers the native queries of addresses and keys as the scan does" $
@@ -450,7 +454,7 @@ viewPassedTest bed = do
     link listener
     v <- viewNow bed
     done <- answeringFrom bed.a (Just v) v.tip $ \_ pin r pool _ -> do
-      let count (m, as) = map (.txs) . (.totals) <$> walletRead m pin r pool (Newest 5 Nothing) [x] as
+      let count (m, as) = map (.txs) . (.totals) <$> walletRead m pin r pool (Newest 5 Nothing) Nothing [x] as
           reads' = [(m, as) | m <- [bed.a, off], as <- [[quiet], []]]
           found = forM_ reads' $ \c -> count c `shouldReturn` [2]
       found
@@ -1849,7 +1853,7 @@ wrapReadsWith note mv given =
     { pool =
         PoolReads
           { summaries = \x -> at AtPool (p.summaries x),
-            postings = \x -> at AtPool (p.postings x),
+            postings = \x y -> at AtPool (p.postings x y),
             addressTxs = \x y z -> at AtPool (p.addressTxs x y z),
             addressOuts = \x y z -> at AtPool (p.addressOuts x y z),
             spentOutputs = \x y -> at AtPool (p.spentOutputs x y),
@@ -2142,9 +2146,23 @@ withWallet ::
   IO () ->
   (DatabaseReader n -> Wallet n -> IO a) ->
   IO a
-withWallet bed p xs loose between k = do
+withWallet bed p = withPostings bed p Nothing
+
+-- | 'withWallet' with at most so many postings of the pool of each address
+-- read at first.
+withPostings ::
+  (KnownNetwork n) =>
+  Bed n ->
+  Want ->
+  Maybe Int ->
+  [XPubSpec] ->
+  [Address n] ->
+  IO () ->
+  (DatabaseReader n -> Wallet n -> IO a) ->
+  IO a
+withPostings bed p most xs loose between k = do
   tip <- fleetTipOf bed
-  answeringWith bed.a tip (\pin r pool _ -> walletRead bed.a pin r pool p xs loose >>= \w -> between >> k r w)
+  answeringWith bed.a tip (\pin r pool _ -> walletRead bed.a pin r pool p most xs loose >>= \w -> between >> k r w)
     >>= maybe (fail "No view of the fleet tip") return
 
 -- | The groups of a join from a start, after so many.
@@ -2193,7 +2211,8 @@ joinTest bed = do
 joinStartTest :: Bed 'BtcRegTest -> IO ()
 joinStartTest bed = do
   (xs, loose) <- joinWallet bed
-  forM_ [1, 100000] $ \p -> withWallet bed (Newest p Nothing) xs loose (return ()) $ \r w -> do
+  let reads' = [(p, most) | p <- [1, 100000], most <- [Nothing, Just 1]]
+  forM_ reads' $ \(p, most) -> withPostings bed (Newest p Nothing) most xs loose (return ()) $ \r w -> do
     gs <- groupsOf r FromTop 0 w
     length gs `shouldSatisfy` (> 3)
     whole <- groupRefs r gs
@@ -2220,11 +2239,48 @@ joinSkipTest bed = do
   busy <- atTip bed $ \q -> do
     bals <- concat <$> mapM q.xPubBals (take 1 xs)
     return [b.balance.address | b <- bals, b.balance.txs > 0]
-  forM_ [(xs, loose), ([], take 1 busy), ([], loose)] $ \(ks, as) ->
-    withWallet bed (Newest 100000 Nothing) ks as (return ()) $ \r w -> do
+  let wallets = [(xs, loose), ([], take 1 busy), ([], loose)]
+  forM_ [(ks, as, most) | (ks, as) <- wallets, most <- [Nothing, Just 1, Just 2]] $ \(ks, as, most) ->
+    withPostings bed (Newest 100000 Nothing) most ks as (return ()) $ \r w -> do
       whole <- groupsOf r FromTop 0 w >>= groupRefs r
       forM_ [0 .. length whole + 1] $ \k ->
         (groupsOf r FromTop k w >>= groupRefs r) `shouldReturn` drop k whole
+
+-- | A page of an address with many transactions in the pool, alone and
+-- beside others, is that of the scan, and its reads of the pool ask for no
+-- more postings than it needs; a page past the postings read has the others.
+joinBusyTest :: Bed 'BtcRegTest -> IO ()
+joinBusyTest bed = do
+  (_, samples) <- corpusBed bed
+  (_, loose) <- joinWallet bed
+  tip <- fleetTipOf bed
+  answeringWith
+    bed.a
+    tip
+    ( \pin r pool _ -> do
+        let scan = pooledRead r pool
+        sizes <- forM samples.addresses $ \a -> (a,) . length <$> scan.getAddressTxs a defaultLimits
+        let (busy, n) = maximumBy (comparing snd) sizes
+        n `shouldSatisfy` (> memoAbove)
+        asked <- newIORef []
+        q <- fleetQuery bed.a pin r pool {postings = \most as -> modifyIORef' asked (most :) >> pool.postings most as}
+        forM_ [(0, 1), (0, 10), (5, 10), (n - 2, 1), (n - 1, 5), (n, 5), (0, 0), (3, 0)] $ \(offset, limit) ->
+          forM_ [[busy], busy : loose] $ \as -> do
+            let limits = defaultLimits {limit, offset = fromIntegral offset}
+            writeIORef asked []
+            got <- q.getAddressesTxs as limits
+            want <- scan.getAddressesTxs as limits
+            got `shouldBe` want
+            readIORef asked `shouldReturn` [if limit == 0 then Nothing else Just (offset + fromIntegral limit + 2)]
+        -- a join that goes on past what it was read for
+        whole <- scan.getAddressTxs busy defaultLimits
+        writeIORef asked []
+        q.walletJoin [] [busy] Nothing Nothing 3 $ \w -> do
+          gs <- runConduit (w.groups .| sinkList)
+          w.refs gs `shouldReturn` whole
+        readIORef asked `shouldReturn` [Nothing, Just 5]
+    )
+    >>= maybe (fail "No view of the fleet tip") return
 
 -- | The transactions of one address are read from its history alone: with a
 -- view that has no single record of @addresses@ to give, the answer is that
@@ -2368,7 +2424,7 @@ joinCallsTest bed = do
           tip
           ( \pin r pool _ -> do
               ran <- commandsRun bed
-              _ <- walletRead bed.a pin r pool (Newest 100000 Nothing) ks as
+              _ <- walletRead bed.a pin r pool (Newest 100000 Nothing) Nothing ks as
               done <- commandsRun bed
               return (done - ran)
           )

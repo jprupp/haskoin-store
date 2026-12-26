@@ -127,6 +127,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   ids. One call used to collect the whole list in Redis, and held up every
   other request to the mempool meanwhile: a third of a second for 88,000
   transactions. The first ids after an offset come with the same call.
+- **A page of the transactions of an address with many unconfirmed ones is
+  read faster**: only as many of its unconfirmed transactions as the page
+  needs are read from Redis, not all of them. This holds for wallets and
+  `/blockchain/multiaddr` too.
 - **A page of the unspent outputs of many addresses reads fewer of them**:
   four of each address at first, and more only of those that the page needs.
 - **Coins carry the id of their transaction in the database**, which is
