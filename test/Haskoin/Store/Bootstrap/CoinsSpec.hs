@@ -173,17 +173,25 @@ spec = do
         `shouldThrow` refusal "an output is past those of the chain"
       coinsOf (const noHash) unspent [(4, 0, to 9, 70)] []
         `shouldThrow` refusal "an output is of a transaction past those of the chain"
-    it "are filed by the range of 2,097,152 transactions of theirs, and in fewer ranges when fewer files may be open" $ do
+    it "are filed by their range of 2,097,152 transactions, in fewer ranges when fewer files may be open" $ do
       -- a block of 2,097,151 transactions with one output, and one of two
       -- transactions with an output each: the last transaction of a range
       -- and the first of the next one
-      let outputs = ChainOutputs {unspent = "\x07", firstOutputs = VS.fromList [0, 1, 3], firstTxs = VS.fromList [0, 2097151, 2097153]}
-          staged n (tx, position) = runPut (mapM_ (putBE @Word32) [tx, position] >> putBE @Word64 5 >> putByteString (B.replicate 12 n))
-          filed most = withSystemTempDirectory "haskoin-store-coins" $ \dir -> withStage dir most 2097153 $ \stage -> do
-            unsafeUseAsCString (foldMap record [(1, 2097152, 1), (2, 2097151, 0), (3, 7, 0)]) $ \bytes ->
-              stageCoins outputs stage $ \put -> put (castPtr bytes) 3
-            mapM (\range -> (range.first,range.after,) <$> B.readFile range.path) (stagedRanges stage)
-          record (n, tx, position) = B.replicate 12 n <> runPut (putBE @Word32 (complement tx) >> putBE @Word64 5 >> putBE @Word32 position)
+      let outputs =
+            ChainOutputs
+              { unspent = "\x07",
+                firstOutputs = VS.fromList [0, 1, 3],
+                firstTxs = VS.fromList [0, 2097151, 2097153]
+              }
+          staged n (tx, position) =
+            runPut (mapM_ (putBE @Word32) [tx, position] >> putBE @Word64 5 >> putByteString (B.replicate 12 n))
+          filed most = withSystemTempDirectory "haskoin-store-coins" $ \dir ->
+            withStage dir most 2097153 $ \stage -> do
+              unsafeUseAsCString (foldMap record [(1, 2097152, 1), (2, 2097151, 0), (3, 7, 0)]) $ \bytes ->
+                stageCoins outputs stage $ \put -> put (castPtr bytes) 3
+              mapM (\range -> (range.first,range.after,) <$> B.readFile range.path) (stagedRanges stage)
+          record (n, tx, position) =
+            B.replicate 12 n <> runPut (putBE @Word32 (complement tx) >> putBE @Word64 5 >> putBE @Word32 position)
           first' = staged 2 (2097151, 0) <> staged 3 (7, 0)
       filed 2 `shouldReturn` [(0, 2097152, first'), (2097152, 2097153, staged 1 (2097152, 1))]
       filed 1 `shouldReturn` [(0, 2097153, staged 1 (2097152, 1) <> first')]

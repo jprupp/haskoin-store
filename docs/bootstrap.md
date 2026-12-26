@@ -133,8 +133,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    unpacked (`Haskoin.Store.Settled.Kernel.Addresses`): each goes to a small group by the first bits of its key, then a
    table finds the address of each record of a group, so that only the addresses are sorted, not the records. The
    records of one address mostly come in the order of the chain, as the scan wrote them; where they do not, their
-   runs are merged. For each address the step then sums what each number paid and spent, and makes one balance record and one history row for each span of 65,536
-   numbers, the newest span first, with the entries and their amounts
+   runs are merged. For each address the step then sums what each number paid and spent, and makes one balance record
+   and one history row for each span of 65,536 numbers, the newest span first, with the entries and their amounts
    ([architecture.md](architecture.md#the-number-of-a-transaction)).
    The buckets are in the order of the keys, and each is a part of the `addresses` table: the tasks write their parts
    at the same time, each at its place in the file. Every file is read from start to end; nothing is looked up for

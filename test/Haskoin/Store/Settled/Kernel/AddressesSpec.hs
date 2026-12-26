@@ -61,8 +61,9 @@ numbers = iterate (\n -> let x = n * 6364136223846793005 + 1442695040888963407 i
 
 -- | A key of the bucket of this index of 7 even parts, made from a number.
 keyOf :: Word32 -> Word64 -> ByteString
-keyOf bucket n = runPut (putBE (first + fromIntegral (n `div` 2 ^ (32 :: Int)) `mod` 600_000_000) >> putBE (n * 0x9e3779b97f4a7c15))
+keyOf bucket n = runPut (putBE (first + offset) >> putBE (n * 0x9e3779b97f4a7c15))
   where
+    offset = fromIntegral (n `div` 2 ^ (32 :: Int)) `mod` 600_000_000
     first = fromIntegral ((fromIntegral bucket * 2 ^ (32 :: Int) + 6) `div` 7 :: Word64) :: Word32
 
 -- | Amounts of every size in bits.
@@ -76,7 +77,8 @@ spec = do
       . prop "gives the records by their keys, the newest first, whatever the order of the blocks and in them"
       $ forAll ((,) <$> choose (1, 40) <*> listOf (listOf ((,,) <$> choose (0, 39) <*> choose (0, 300) <*> amounts)))
       $ \(addresses, given) -> ioProperty $ do
-        let blocks = [[record (keyOf 3 (some !! (n `mod` addresses))) tx amount (fromIntegral n) | (n, tx, amount) <- block] | block <- given]
+        let blocks = map (map made) given
+            made (n, tx, amount) = record (keyOf 3 (some !! (n `mod` addresses))) tx amount (fromIntegral n)
             some = numbers 1
         result <- sorted (7, 3) (length (concat blocks)) blocks
         pure $ case result of
@@ -90,7 +92,8 @@ spec = do
             | n <- map fromIntegral [0 .. count - 1]
             ]
           -- two files of the node, each with every other thousand of the numbers
-          tx n = fromIntegral (if n < 30_000 then n + 1000 * (n `div` 1000) else n - 30_000 + 1000 * ((n - 30_000) `div` 1000 + 1))
+          tx n = fromIntegral (if n < 30_000 then spread n 0 else spread (n - 30_000) 1)
+          spread n file = n + 1000 * (n `div` 1000 + file)
           chunks rs = case splitAt 1758 rs of
             (some, []) -> [some]
             (some, rest) -> some : chunks rest
@@ -122,8 +125,17 @@ spec = do
                 heightOf tx = length (takeWhile (<= tx) starts) - 1
                 position tx second = 2 * (tx - starts !! heightOf tx) + fromEnum second
                 key = B.pack [1 .. 12]
-                given = [(tx, position tx second, free !! (2 * tx + fromEnum second)) | (tx, second) <- picked]
-                records = B.concat (concat [[record key (fromIntegral tx) 7 (fromIntegral p), record key 0 7 maxBound] | (tx, p, _) <- given])
+                given =
+                  [ (tx, position tx second, free !! (2 * tx + fromEnum second))
+                  | (tx, second) <- picked
+                  ]
+                records =
+                  B.concat
+                    [ record key (fromIntegral tx) 7 (fromIntegral p) <> record key 0 7 maxBound
+                    | (tx, p, _) <- given
+                    ]
+                coin tx p =
+                  runPut (putBE @Word32 (fromIntegral tx) >> putBE @Word32 (fromIntegral p) >> putBE @Word64 7) <> key
                 outputs =
                   ChainOutputs
                     { unspent = B.pack (bytesOf free),
@@ -133,10 +145,11 @@ spec = do
                 room = max 1 (B.length records)
             found <- allocaBytes room $ \to ->
               unsafeUseAsCStringLen records $ \(from, size) ->
-                findCoins outputs (castPtr from) (size `div` 28) to >>= traverse (\n -> B.packCStringLen (castPtr to, 28 * n))
+                findCoins outputs (castPtr from) (size `div` 28) to
+                  >>= traverse (\n -> B.packCStringLen (castPtr to, 28 * n))
             pure $
               found
-                === Right (B.concat [runPut (putBE @Word32 (fromIntegral tx) >> putBE @Word32 (fromIntegral p) >> putBE @Word64 7) <> key | (tx, p, True) <- given])
+                === Right (B.concat [coin tx p | (tx, p, True) <- given])
 
 bytesOf :: [Bool] -> [Word8]
 bytesOf bits = case splitAt 8 bits of

@@ -40,7 +40,14 @@ import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, WordPtr, castPtr, ptrToWordPtr)
 import Foreign.Storable (peek, peekElemOff, pokeElemOff)
 import Haskoin.Store.Settled.Build.Drive (withMemory)
-import Haskoin.Store.Settled.Build.Packed (Form (..), PackedBlock (..), addressForm, blocksOf, firstTx, packBufferBytes)
+import Haskoin.Store.Settled.Build.Packed
+  ( Form (..),
+    PackedBlock (..),
+    addressForm,
+    blocksOf,
+    firstTx,
+    packBufferBytes,
+  )
 
 -- | The bytes after the packed records that 'sortedBucket' may read and
 -- write: @HASKOIN_STORE_ADDRESSES_PADDING@ of the C header, and enough that a
@@ -97,11 +104,15 @@ sortedBucket (buckets, bucket) (packed, size) (count, records) also =
     parts = fromIntegral buckets
     bits = fromIntegral groupBits
     groups = 2 ^ groupBits
-    groupBits = length (takeWhile (> groupBytes) (take 11 (iterate (`div` 2) (count * addressForm.recordBytes)))) :: Int
+    groupBits = length (takeWhile (> groupBytes) (take 11 (iterate (`div` 2) allBytes))) :: Int
+    allBytes = count * addressForm.recordBytes
 
     counted :: Ptr Word32 -> PackedBlock -> IO Bool
     counted places block =
-      (== 0) <$> c_count block.body (fromIntegral (block.bytes - 8)) (fromIntegral block.records) parts (fromIntegral bucket) bits places
+      (== 0) <$> c_count block.body bytes records parts (fromIntegral bucket) bits places
+      where
+        bytes = fromIntegral (block.bytes - 8)
+        records = fromIntegral block.records
 
     -- Makes the count of a group the place of its end
     toEnds :: Ptr Word32 -> Word32 -> Int -> IO Word32
