@@ -603,6 +603,7 @@ test-suite spec
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.6
     , warpy >=0.2.0 && <0.3
+    , warpy-server >=0.2.0 && <0.3
     , websockets >=0.13.0.0 && <0.14
     , zlib >=0.7.1 && <0.8
     , zstd >=0.1.4.0 && <0.2
