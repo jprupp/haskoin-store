@@ -87,6 +87,7 @@ library:
   # bootstrap. -O2 so that the C is always optimised, also when the Haskell
   # is built without optimisation, as haskell-dev does.
   c-sources:
+    - cbits/haskoin_store_addresses.c
     - cbits/haskoin_store_probe.c
     - cbits/haskoin_store_read.c
     - cbits/haskoin_store_memory.c

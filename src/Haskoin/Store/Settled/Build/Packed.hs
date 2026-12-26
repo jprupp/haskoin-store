@@ -45,6 +45,8 @@ module Haskoin.Store.Settled.Build.Packed
     -- * Reading
     PackedBlock (..),
     blockAt,
+    blocksOf,
+    firstTx,
     unpackBlock,
     countRecords,
     unpackAll,
@@ -125,16 +127,28 @@ blockAt from held
 unpackBlock :: Form -> PackedBlock -> Ptr Word8 -> IO ()
 unpackBlock form block = form.unpack block.body block.records
 
+-- | The blocks in these bytes of a file, or 'Nothing' if they do not end
+-- with a whole block.
+blocksOf :: Ptr Word8 -> Int -> IO (Maybe [PackedBlock])
+blocksOf = go []
+  where
+    go blocks _ 0 = pure (Just (reverse blocks))
+    go blocks from held =
+      blockAt from held >>= \case
+        Nothing -> pure Nothing
+        Just block -> go (block : blocks) (from `plusPtr` block.bytes) (held - block.bytes)
+
 -- | The records in these bytes of a file, or 'Nothing' if they do not end
 -- with a whole block.
 countRecords :: Ptr Word8 -> Int -> IO (Maybe Int)
-countRecords = go 0
-  where
-    go !total _ 0 = pure (Just total)
-    go total from held =
-      blockAt from held >>= \case
-        Nothing -> pure Nothing
-        Just block -> go (total + block.records) (from `plusPtr` block.bytes) (held - block.bytes)
+countRecords from held = fmap (sum . map (.records)) <$> blocksOf from held
+
+-- | The inverted number of the transaction of the first record of a block of
+-- address records, or 0 for a block of none.
+firstTx :: PackedBlock -> IO Word32
+firstTx block
+  | block.records == 0 = pure 0
+  | otherwise = peekStep (block.body `plusPtr` 12) 0 (\tx _ -> pure tx)
 
 -- | Writes the records of all the whole blocks in these bytes to memory,
 -- which has room for 'countRecords' of them.

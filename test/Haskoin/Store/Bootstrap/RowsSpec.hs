@@ -9,7 +9,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (putBE, runPut)
 import Data.Function (on)
-import Data.List (groupBy, partition, sort)
+import Data.List (groupBy, sort)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
@@ -64,7 +64,7 @@ rowsOfSpans bits buckets =
 
 -- | The records of the run from bucket files that must hold so many records.
 rowsOfFiles :: Int -> [(FilePath, Int)] -> IO [(ByteString, ByteString)]
-rowsOfFiles bits = partRecords (addressKeySize + 4) . addressParts bits 0 (\_ _ -> pure ())
+rowsOfFiles bits = partRecords (addressKeySize + 4) . addressParts bits 0 ($ \_ _ -> pure ())
 
 writeBucket :: FilePath -> [ByteString] -> IO ()
 writeBucket path records = B.writeFile path . B.concat =<< packed addressForm (B.concat records)
@@ -75,9 +75,9 @@ spec = describe "the records of the addresses" $ do
     . prop "are those of the plain version, in their order"
     $ forAll genRecords
     $ \records -> ioProperty $ do
-      -- an address is in one bucket, and the buckets are in the order of the keys
-      let (some, others) = partition ((< keyOf 3) . B.take addressKeySize) records
-      (=== sort (plainRows 3 records)) <$> rowsOf [some, [], others]
+      -- the buckets are even parts of the keys
+      let bucketOf r = 5 * fromIntegral (B.head r) `div` 256 :: Int
+      (=== sort (plainRows 3 records)) <$> rowsOf [filter ((== n) . bucketOf) records | n <- [0 .. 4]]
   it "have rows no larger than the room for the largest, also of transactions that pay and spend large amounts" $
     -- each transaction pays the address and spends what the one before paid,
     -- so 65 outputs fill the row of 64 numbers with both amounts

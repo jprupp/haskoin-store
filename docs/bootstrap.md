@@ -129,9 +129,12 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    made on every core from the records that the scan wrote, at the same time as the `blocks` table; and the `spenders`
    table, which is the file of the join, moved too.
 6. **The addresses** (`Haskoin.Store.Bootstrap.Rows`), one bucket of address records for each task: a bucket waits
-   until the memory that the tasks share has room for it. Each bucket is sorted in memory, and for each address the
-   step sums what each number paid and spent, and makes one balance record and one history row for each span of 65,536
-   numbers, the newest span first, with the entries and their amounts
+   until the memory that the tasks share has room for it. The records of a bucket are put in their order while they are
+   unpacked (`Haskoin.Store.Settled.Kernel.Addresses`): each goes to a small group by the first bits of its key, then a
+   table finds the address of each record of a group, so that only the addresses are sorted, not the records. The
+   records of one address mostly come in the order of the chain, as the scan wrote them; where they do not, their
+   runs are merged. For each address the step then sums what each number paid and spent, and makes one balance record
+   and one history row for each span of 65,536 numbers, the newest span first, with the entries and their amounts
    ([architecture.md](architecture.md#the-number-of-a-transaction)).
    The buckets are in the order of the keys, and each is a part of the `addresses` table: the tasks write their parts
    at the same time, each at its place in the file. Every file is read from start to end; nothing is looked up for

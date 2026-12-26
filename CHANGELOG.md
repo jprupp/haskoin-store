@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   outputs are packed, to about half their size, and the node's files are read
   past the cache of the system. The tables of the transactions
   are written by the scan of the blocks itself, and the index of the ids and
-  the table of the blocks on every core, at the same time
+  the table of the blocks on every core, at the same time. The history of an
+  address needs no full sort, since the scan finds most of it in order
   ([docs/bootstrap.md](docs/bootstrap.md)).
 - **A new block is imported faster**, and a store that was stopped catches up
   sooner: the records of a block are made on all cores

@@ -27,14 +27,16 @@
 --
 -- = Memory
 --
--- A task unpacks its bucket, sorts the records in place, and writes the
--- records of the run to a buffer of a few MiB, which goes to the run each
--- time that it is full. The run keeps them compressed until the part is
+-- A task holds its packed bucket and the records unpacked, which are sorted
+-- on their way ("Haskoin.Store.Settled.Kernel.Addresses"). Then it writes the
+-- records of the run to a buffer of a few MiB, which goes to the run each time
+-- that it is full. The run keeps them compressed until the part is
 -- written. The part names the memory of all of it, by the true count of
 -- the records of its bucket ('addressTaskBytes').
 module Haskoin.Store.Bootstrap.Rows
   ( addressTaskBytes,
     largestRow,
+    TakeRecords,
     addressParts,
   )
 where
@@ -52,9 +54,9 @@ import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Database.Records (BalVal (..), Entry (..), addressKeySize, pokeBalance, pokeEntry, spanOf)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Numbers (peekBE32, peekBE64, pokeBE32)
-import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm, countRecords, unpackAll)
+import Haskoin.Store.Settled.Build.Packed (Form (..), addressForm)
 import Haskoin.Store.Settled.Build.ScanPlan (addressRecordMemory)
-import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
+import Haskoin.Store.Settled.Kernel.Addresses (padding, sortMemory, sortedBucket)
 import Sediment.Build (RunPart (..))
 import Sediment.Vlq (pokeVlq, vlqSize)
 import System.Directory (getFileSize, removeFile)
@@ -63,13 +65,13 @@ import System.Posix.IO (OpenMode (ReadOnly))
 -- | The memory, in bytes, of a bucket of so many address records until the
 -- records of the run are written: what the records take
 -- ('addressRecordMemory'), the buffer that those of the run are made in, and
--- 1 MiB for the spare of the sort.
+-- what the sort takes beside the records.
 addressTaskBytes ::
   -- | the bits of a span
   Int ->
   Int ->
   Int
-addressTaskBytes bits count = addressRecordMemory * count + bufferBytes bits count + 1024 * 1024
+addressTaskBytes bits count = addressRecordMemory * count + bufferBytes bits count + padding + sortMemory
 
 -- | The bytes of the buffer that the records of a bucket with so many
 -- address records are made in: 4 MiB that are filled, and room after them for
@@ -97,20 +99,28 @@ largestRow bits count = 64 + min (19 * 2 ^ bits) (11 * count)
 -- leave them combined. An entry is a transaction of the address: what it
 -- paid to it, and what it spent of it. A part deletes its bucket.
 --
--- The action gets the records of each bucket before they are sorted, in
--- the order of the file, for the coins.
+-- The buckets are even parts of the keys
+-- ('Haskoin.Store.Settled.Kernel.Route.routeEvenly').
 addressParts ::
   -- | the bits of a span
   Int ->
-  -- | the memory, in bytes, that the action takes
+  -- | the memory, in bytes, that what takes the records too needs
   Int ->
-  (Ptr Word8 -> Int -> IO ()) ->
+  TakeRecords ->
   [(FilePath, Int)] ->
   [RunPart]
-addressParts bits taken also buckets =
-  [ RunPart {memory = taken + addressTaskBytes bits count, records = addressRows path bits count also}
-  | (path, count) <- buckets
+addressParts bits taken takeRecords buckets =
+  [ RunPart
+      { memory = taken + addressTaskBytes bits count,
+        records = addressRows bits (length buckets, bucket) path count takeRecords
+      }
+  | (bucket, (path, count)) <- zip [0 ..] buckets
   ]
+
+-- | What takes the records of a bucket too, for the coins: it gives an action
+-- the function that is called with the records of each block of the file,
+-- before they are sorted.
+type TakeRecords = ((Ptr Word8 -> Int -> IO ()) -> IO ()) -> IO ()
 
 -- | Bytes of a key of the run @addresses@.
 keySize :: Int
@@ -137,17 +147,16 @@ spend = maxBound
 -- address records, in strings of whole records ("Sediment.RunRecord"), then
 -- deletes the file. The memory of a string is used again when the action
 -- returns.
-addressRows :: FilePath -> Int -> Int -> (Ptr Word8 -> Int -> IO ()) -> (ByteString -> IO ()) -> IO ()
-addressRows path bits count also give = do
+addressRows ::
+  Int -> (Int, Int) -> FilePath -> Int -> TakeRecords -> (ByteString -> IO ()) -> IO ()
+addressRows bits part path count takeRecords give = do
   withMemory size $ \records -> do
     packedSize <- fromIntegral <$> getFileSize path
-    withMemory packedSize $ \packed -> do
+    withMemory (packedSize + padding) $ \packed -> do
       withFd path ReadOnly $ \fd -> readAt path fd 0 packed packedSize
-      found <- countRecords packed packedSize
-      unless (found == Just count) $ refuse "a bucket file does not hold the records that the scan counted"
-      unpackAll addressForm packed packedSize records
-    also records count
-    sortBuffer (Layout recordSize 0 keySize) records size >>= either (refuse . show) pure
+      takeRecords $ \also -> do
+        whole <- sortedBucket part (packed, packedSize) (count, records) also
+        unless whole $ refuse "a bucket file does not hold the records that the scan counted"
     withMemory (bufferBytes bits count) $ \buffer ->
       addresses buffer records (records `plusPtr` size) buffer >>= full buffer
   removeFile path

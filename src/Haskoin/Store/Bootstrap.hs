@@ -171,9 +171,9 @@ import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcConfig, call, getBlockHash, getB
 import Haskoin.Store.BlockFiles (BlockReader, closeBlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap.Blocks (blockRows)
 import Haskoin.Store.Bootstrap.Coins
-  ( Coins (..),
+  ( ChainOutputs (..),
+    Coins (..),
     KeptFiles (..),
-    Outputs (..),
     Range (..),
     keptCoins,
     plainCoinSize,
@@ -508,7 +508,7 @@ folderWith f b node = do
     b.tell "writing the history and the balance of each address"
     machine <- readMachine cores (Just memory)
     unspent <- B.readFile (unspentFile folders)
-    let outputs = Outputs {unspent, firstOutputs, firstTxs}
+    let outputs = ChainOutputs {unspent, firstOutputs, firstTxs}
         left = max 1 (memory - B.length unspent)
         files = max 1 (machine.openFiles - reservedFiles cores)
         addressBuckets = zip (map (addressesFile folders) [0 ..]) (VU.toList marker.addressCounts)
