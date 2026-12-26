@@ -32,6 +32,7 @@ import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (keyBucketParts, newKeyBuckets, withKeyWriter)
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
 import Haskoin.Store.Bootstrap.PartRecords (partRecords)
+import Haskoin.Store.Bootstrap.Tokens (Tables (..))
 import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
@@ -85,20 +86,22 @@ coinsOf hashAt spenders paid keptOutputs =
     let outputs = outputsOf spenders
         files = KeptFiles {kept = dir </> "kept", scripts = dir </> "scripts"}
         txs = dir </> "txs"
+        tables = Tables {txs, spenders = dir </> "spenders"}
         -- an input has the largest number in the place of its position
         records = runPut (mapM_ putRecord (concat [[p, (3, maxBound, to, amount)] | p@(_, _, to, amount) <- paid]))
     B.writeFile txs (B.concat [i <> runPut (putBE @Word64 7 >> putBE o) | (i, o) <- chainTxs])
+    B.writeFile tables.spenders (runPut (mapM_ (\s -> putBE (fromMaybe maxBound s) >> putBE @Word32 0) spenders))
     B.writeFile files.kept . runPut $ mapM_ putKept keptOutputs
     B.writeFile files.scripts (B.concat [s | (_, _, _, _, s) <- keptOutputs])
-    (without, scripts, _) <- keptCoins bchRegTest outputs hashAt files
+    kept <- keptCoins bchRegTest outputs tables hashAt files
     buckets <- newKeyBuckets dir "coins" (20, plainCoinSize) 3
     (with, Sum used) <- withStage dir 10 (length chainTxs) $ \stage -> do
       unsafeUseAsCString records $ \bytes -> stageCoins outputs stage $ \put -> put (castPtr bytes) (2 * length paid)
-      withKeyWriter buckets $ \put -> mconcat <$> mapM (rangeCoins txs scripts put) (stagedRanges stage)
+      withKeyWriter buckets $ \put -> mconcat <$> mapM (rangeCoins txs kept.scripts put) (stagedRanges stage)
     -- its files are not needed again
     listDirectory dir >>= (`shouldNotContain` ["kept"])
     listDirectory dir >>= (`shouldNotContain` ["staged-00000.dat"])
-    (without <> with,used,length scripts,) <$> (keyBucketParts buckets >>= partRecords 20)
+    (kept.coins <> with,used,length kept.scripts,) <$> (keyBucketParts buckets >>= partRecords 20)
   where
     putRecord (tx, position, address, amount) = do
       putByteString (B.take R.addressKeySize (hashed (B.cons 0 address)))

@@ -57,14 +57,15 @@
 --
 -- The bits of the unspent outputs, an eighth of a byte for each output, and
 -- the scripts of the unspent outputs with a token prefix are held once, and
--- the outputs that hold tokens until the tokens are written. A
--- task holds a file of kept outputs with its scripts, or a range with its
--- part of @txs@, 92 MB.
+-- what is counted of the tokens until they are written. A
+-- task holds a file of kept outputs with its scripts, its outputs that hold
+-- tokens until they are counted, or a range with its part of @txs@, 92 MB.
 module Haskoin.Store.Bootstrap.Coins
   ( Coins (..),
 
     -- * The kept outputs
     KeptFiles (..),
+    KeptCoins (..),
     keptCoins,
     TokenScripts,
 
@@ -103,7 +104,7 @@ import Foreign.Storable (peekElemOff, sizeOf)
 import Haskoin (Address, BlockHash, BlockHeight, KnownNetwork, Network, hexToBlockHash, scriptToAddressBS)
 import Haskoin.Store.Bootstrap.FileError (FileError (..))
 import Haskoin.Store.Bootstrap.KeyBuckets (PutRecord)
-import Haskoin.Store.Bootstrap.Tokens (TokenOutput, tokenOutput)
+import Haskoin.Store.Bootstrap.Tokens (Tables, Tokens, fileTokens, tokenOutput)
 import Haskoin.Store.Database.Records (addressKeySize, txRecordSize)
 import Haskoin.Store.Database.Schema (coinsKeySize)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
@@ -296,19 +297,35 @@ data KeptFiles = KeptFiles
     scripts :: !FilePath
   }
 
--- | The coins with no address among the kept outputs of a block file, the
--- scripts of the coins that have an address, and the outputs that hold
--- tokens; then deletes the two files. The hashes are those of the blocks of
--- each height.
+-- | What the kept outputs of some block files are. Its fields are strict, so
+-- that nothing holds the outputs of a file once they are counted.
+data KeptCoins n = KeptCoins
+  { -- | the coins with no address
+    coins :: !Coins,
+    -- | the scripts of the coins that have an address
+    scripts :: !TokenScripts,
+    -- | the tokens of the outputs that hold some
+    tokens :: !(Tokens n)
+  }
+
+instance Semigroup (KeptCoins n) where
+  a <> b = KeptCoins {coins = a.coins <> b.coins, scripts = a.scripts <> b.scripts, tokens = a.tokens <> b.tokens}
+
+instance Monoid (KeptCoins n) where
+  mempty = KeptCoins {coins = mempty, scripts = mempty, tokens = mempty}
+
+-- | What the kept outputs of a block file are; then deletes the two files.
+-- Takes the tables that the tokens need, and the hashes of the blocks of each
+-- height.
 keptCoins ::
   forall n.
   (KnownNetwork n) =>
-  Network n -> ChainOutputs -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (Coins, TokenScripts, [TokenOutput n])
-keptCoins net outputs hashOf files = do
+  Network n -> ChainOutputs -> Tables -> (BlockHeight -> BlockHash) -> KeptFiles -> IO (KeptCoins n)
+keptCoins net outputs tables hashOf files = do
   size <- fromIntegral <$> getFileSize files.kept
   unless (size `mod` recordSize == 0) $ refuse files.kept "a file of kept outputs does not hold whole records"
   scripts <- B.readFile files.scripts
-  found <- withMemory size $ \from -> do
+  (coins, paidScripts, held) <- withMemory size $ \from -> do
     withFd files.kept ReadOnly $ \fd -> readAt files.kept fd 0 from size
     let go !i !coins !found !tokens !rest
           | i >= size `div` recordSize = do
@@ -337,7 +354,8 @@ keptCoins net outputs hashOf files = do
     go (0 :: Int) mempty Map.empty [] scripts
   removeFile files.kept
   removeFile files.scripts
-  pure found
+  tokens <- fileTokens tables held
+  pure KeptCoins {coins, scripts = paidScripts, tokens}
   where
     recordSize = sizeOf (undefined :: KeptOutput)
 
