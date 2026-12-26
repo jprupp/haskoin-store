@@ -288,6 +288,8 @@ import Network.HTTP.Types
     hContentType,
   )
 import Network.Socket (Socket)
+-- Nothing of it is used: the import is what keeps its version bound (package.yaml)
+import Network.Socket.BufferPool ()
 import Network.Wai
   ( Application,
     Request (..),
@@ -301,7 +303,6 @@ import Network.Wai.Handler.Warp
   )
 import Network.Wai.Handler.Warp qualified as Warp
 import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
-import Network.Wai.Handler.WebSockets (isWebSocketsReq)
 import Network.Wai.Internal (Response (ResponseStream))
 import Network.WebSockets
   ( PendingConnection,
@@ -324,6 +325,7 @@ import Warpy.Error qualified as Warpy
 import Warpy.OpenApi qualified as OpenApi
 import Warpy.Request qualified as Warpy
 import Warpy.Server qualified as W
+import Warpy.Server.Upgrade (isWebSocketsReq)
 import Warpy.Socket qualified as Warpy
 import Warpy.Stream (Stream (..), readingAhead, stream, streamOf, streamUntil)
 

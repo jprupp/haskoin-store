@@ -4,20 +4,22 @@
 The store is built two ways: by Stack (stack.yaml, stack.yaml.lock), for
 development, the tests and the release build, and by Nix (flake.nix,
 flake.lock, nix/), for the image of the pod and the NixOS module.
-Each names the same dependencies in its own files, and nothing but this
-check keeps them in step. It compares:
+Each names its dependencies in its own files, and nothing but this check
+keeps them in step. The two may build different versions of the packages of
+others: Stack follows the newest nightly, and Nix the newest release of
+NixOS. It checks, or for others' packages reports:
 
-  1. the owner's libraries (haskoin-core, warpy, warpy-server, testbed,
-     secp256k1-haskell): the version of stack.yaml and the tag of the URL
-     in flake.nix must be the same;
+  1. the owner's libraries (every `github:jprupp/NAME/COMMIT` or
+     `.../vVERSION` of flake.nix that stack.yaml names too): the commit or
+     the version must be the same;
   2. each Hackage version that flake.nix builds (`hackage "NAME" "VER"`)
-     with the version of Stack's plan (stack ls dependencies); one that
-     Stack does not use at all is reported, not refused (the tests of a
-     library that Nix runs may need it);
-  3. each Hackage extra-dep of stack.yaml with the version that Nix
-     builds: flake.nix's, or nixpkgs' own when flake.nix names none;
+     and the version of Stack's plan (stack ls dependencies): a difference
+     is a note;
+  3. each Hackage extra-dep of stack.yaml and the version that Nix builds,
+     flake.nix's or nixpkgs' own: a difference is a note;
   4. each Hackage revision that flake.nix applies (`revised "N" "HASH"`)
-     with the hash of the .cabal that stack.yaml.lock records;
+     with the hash of the .cabal that stack.yaml.lock records, if both
+     build the same version;
   5. the version of each program of the tests that the flake builds (the
      nodes from haskoin-core's nix/ files, Valkey from nixpkgs) with the
      release that the tests expect of it (`release` of
@@ -29,8 +31,9 @@ check keeps them in step. It compares:
      signature you checked when a pin changes.
 
 It needs stack and nix on the PATH, the network the first time Nix
-reads nixpkgs, and the network for the lists of 6. It exits 0 when everything agrees, 1 with a line for each
-difference, and 2 when it cannot check. Run it after changing a pin on
+reads nixpkgs, and the network for the lists of 6. It exits 0 when all
+that must agree does, 1 with a line for each problem, and 2 when it cannot
+check. Run it after changing a pin on
 either side (docs/nix.md, "Pins in two places"); CI does not run it.
 
     scripts/check-nix-pins
@@ -45,8 +48,6 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-# the libraries that flake.nix takes from a tag of their repository (v + version) and Stack from Hackage
-TAG_INPUTS = ["haskoin-core", "warpy", "warpy-server", "testbed", "secp256k1-haskell"]
 
 
 def cannot(message):
@@ -68,12 +69,17 @@ def stack_extra_deps(stack_yaml):
     return deps
 
 
+def stack_commits(stack_yaml):
+    """The commit of each library of the owner that stack.yaml takes from GitHub."""
+    return dict(re.findall(r"- git: https://github\.com/jprupp/([\w-]+?)(?:\.git)?\n\s*commit: ([0-9a-f]{40})", stack_yaml))
+
+
 def lock_cabal_hashes(stack_lock):
-    """The SHA-256 of the .cabal of each Hackage package of stack.yaml.lock."""
+    """The SHA-256 of the .cabal of each Hackage package of stack.yaml.lock, by name and version."""
     return {
-        name: digest
-        for name, digest in re.findall(
-            r"hackage:\s*([A-Za-z][\w-]*?)-\d+(?:\.\d+)*@sha256:([0-9a-f]{64})", stack_lock
+        (name, version): digest
+        for name, version, digest in re.findall(
+            r"hackage:\s*([A-Za-z][\w-]*?)-(\d+(?:\.\d+)*)@sha256:([0-9a-f]{64})", stack_lock
         )
     }
 
@@ -116,44 +122,43 @@ def main():
     problems = []
     notes = []
 
-    # 1. the owner's libraries: the version of stack.yaml is the tag of flake.nix
+    # 1. the owner's libraries: the commit or the version is the same
     extra = stack_extra_deps(stack_yaml)
-    for name in TAG_INPUTS:
-        m = re.search(rf'url = "github:jprupp/{name}/v([\d.]+)"', flake)
-        in_flake = m.group(1) if m else None
-        if not (extra.get(name) and extra[name] == in_flake):
-            problems.append(f"{name}: stack.yaml pins {extra.get(name)}, flake.nix the tag v{in_flake}")
+    commits = stack_commits(stack_yaml)
+    pins = dict(re.findall(r'url = "github:jprupp/([\w-]+)/([\w.]+)"', flake))
+    for name in sorted((commits.keys() | extra.keys()) & pins.keys() | commits.keys()):
+        in_stack = commits.get(name) or f"v{extra[name]}"
+        if pins.get(name) != in_stack:
+            problems.append(f"{name}: stack.yaml pins {in_stack}, flake.nix {pins.get(name)}")
 
-    # 2. what flake.nix builds from Hackage, against Stack's plan
+    # 2. what flake.nix builds from Hackage, beside Stack's plan
     built = dict(re.findall(r'hackage\s+"([\w-]+)"\s+"([\d.]+)"', flake))
     plan = stack_plan()
     for name, version in sorted(built.items()):
         if name not in plan:
             notes.append(f"{name} {version}: built by Nix only (Stack's plan does not have it)")
         elif plan[name] != version:
-            problems.append(f"{name}: Stack builds {plan[name]}, flake.nix {version}")
+            notes.append(f"{name}: Stack builds {plan[name]}, flake.nix {version}")
 
-    # 3. the extra-deps of stack.yaml, against what Nix builds
-    unnamed = sorted(n for n in extra if n not in built and n not in TAG_INPUTS)
+    # 3. the extra-deps of stack.yaml, beside what Nix builds
+    unnamed = sorted(n for n in extra if n not in built and n not in pins)
     nixpkgs = lock["nixpkgs"]["locked"]
     theirs = nixpkgs_versions(nixpkgs["rev"], nixpkgs["narHash"], unnamed)
     for name in unnamed:
         if theirs.get(name) != extra[name]:
-            problems.append(
-                f"{name}: stack.yaml pins {extra[name]}, and Nix builds nixpkgs' {theirs.get(name)} "
-                f"(flake.nix names none)"
-            )
+            notes.append(f"{name}: Stack builds {extra[name]}, nixpkgs has {theirs.get(name)}")
 
     # 4. the revisions of Hackage, against stack.yaml.lock
     hashes = lock_cabal_hashes(stack_lock)
     for revision, digest, name in re.findall(
         r'revised\s+"(\d+)"\s+"([0-9a-f]{64})"\s*\(\s*hackage\s+"([\w-]+)"', flake
     ):
-        if name not in hashes:
-            notes.append(f"{name}: revision {revision} applied by Nix only (stack.yaml.lock does not have it)")
-        elif hashes[name] != digest:
+        locked = hashes.get((name, built[name]))
+        if locked is None:
+            notes.append(f"{name} {built[name]}: revision {revision} applied by Nix only")
+        elif locked != digest:
             problems.append(f"{name}: revision {revision} of flake.nix is .cabal {digest}, "
-                            f"stack.yaml.lock records {hashes[name]}")
+                            f"stack.yaml.lock records {locked}")
 
     # 5. the programs of the tests, against the releases that the tests expect
     services = read("test/Haskoin/Store/Services.hs")
@@ -169,9 +174,9 @@ def main():
         cannot("nix eval of the flake's test-programs failed:\n" + out.stderr)
     versions = json.loads(out.stdout)
     for attribute, constructor in programs.items():
-        built = versions.get(attribute)
-        if built != expected.get(constructor):
-            problems.append(f"{attribute}: the flake builds {built}, Services.hs expects {expected.get(constructor)}")
+        version = versions.get(attribute)
+        if version != expected.get(constructor):
+            problems.append(f"{attribute}: the flake builds {version}, Services.hs expects {expected.get(constructor)}")
 
     # 6. the archives of the nodes for scripts/install-native, against the releases' SHA256SUMS
     archives = {}
@@ -194,11 +199,11 @@ def main():
     for note in notes:
         print(f"note: {note}")
     if problems:
-        print("The pins of Stack and Nix differ:", file=sys.stderr)
+        print("Pins to correct:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         sys.exit(1)
-    print("The pins of Stack and Nix agree.")
+    print("The pins that must agree do.")
 
 
 if __name__ == "__main__":

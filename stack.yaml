@@ -1,9 +1,4 @@
-resolver: nightly-2026-12-18
-# The example program of wai-websockets, on by default, is what brings
-# wai-app-static, wai-extra and aeson into the build. Nothing here uses them.
-flags:
-  wai-websockets:
-    example: false
+resolver: nightly-2026-12-26
 ghc-options:
   "$everything": -O2
   # Specialise the polymorphic message loops to their concrete monads. The
@@ -25,43 +20,35 @@ nix:
 packages:
   - .
 extra-deps:
+  # hedis is not in the snapshot, for its dependency errors, which needs a
+  # transformers-compat before 0.8
+  - hedis-0.16.5
+  - errors-2.3.0
+  - transformers-compat-0.7.2
   # TEMPORARY: haskoin-core 5.0.0 and the libraries below carry work on their
   # master that no release on Hackage has yet (some under the version number
-  # of the release). Each is a commit of its master, except: haskoin-core is
-  # on its branch own-serial, haskoin-client on db-stats-sediment, bytewise
-  # on first-release (until it is on Hackage), and warpy and warpy-server
-  # on beat-warpy. At the release of each, replace its
-  # entry with the version on Hackage (as `nqe-0.7.2`), and its git input of
-  # flake.nix likewise.
+  # of the release). Each is a commit of its master. At the release of each,
+  # replace its entry with the version on Hackage (as `nqe-0.7.2`), and its
+  # git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
-    commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
+    commit: 0ae3a00588f26055862e8fa0a06208f794659b98
   - git: https://github.com/jprupp/haskoin-client
-    commit: 62c1c664fd84b9512ffbc453bbf3bb6c32258b52
+    commit: bdf288d26e70c0994c2139e332dfd17434b84570
   - git: https://github.com/jprupp/bytewise
-    commit: fe45fa16a74f89222ec010f3986bed4ff486966f
-  # TEMPORARY: sediment, the store's folder of flat files, from its master
-  # until it is on Hackage; flake.nix names the same commit.
+    commit: 3fcf66a455f68fe3ec12b117da6f051521039504
   - git: https://github.com/jprupp/sediment
-    commit: 1441c037252107371a16f37535c4067c38062afe
+    commit: 3c36421acece6f29bf99c29564f6cacbcb2e1219
   - git: https://github.com/jprupp/warpy
-    commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
+    commit: 40e9c7b329ac0dc53554bead99d2dfa6b09ffff8
   - git: https://github.com/jprupp/warpy-server
-    commit: aa664bf7245f86f7330151e3a92fbf671233e303
+    commit: 2441ee1d32fc3ab7dc6f4d5ca5b7a129d5eb97f8
   - git: https://github.com/jprupp/nqe
-    commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
+    commit: 13cc67165738b52290bc28c05d66869d1cc44aab
   - git: https://github.com/jprupp/statsd-rupp
-    commit: 91dad6c2a50d0ec780546388c97c4fcd9d2256e7
+    commit: 169870ea7435386b17f71a2d9063cb3bce1891be
   - git: https://github.com/jprupp/secp256k1-haskell
-    commit: d6d745585d3fd6656b06782eefde4122a318f812
+    commit: da72bd2700a07d8a3e2f3bf43ca09d993c97059f
   - git: https://github.com/jprupp/murmur3
-    commit: da9625037629036d5673f15426356dda23fb75a1
-  # Warp receives each connection into blocks of 16 KiB that recv takes with
-  # malloc, outside GHC's heap: a dead block waits for a major collection,
-  # which a load of small requests brings too seldom. This copy of recv
-  # 0.1.3, the version of the snapshot, takes the blocks in GHC's heap, where
-  # the collector counts them. vendor/README.md says what differs and when to
-  # delete the folder; flake.nix builds the same copy. The path has no "./":
-  # check-stack-paths of the CI rejects one that starts so.
-  - vendor/recv-0.1.3
+    commit: 3d74585a828e3591ceac3085e7be143c2b9950c7
   - git: https://github.com/jprupp/testbed
-    commit: 67adc8558df858ab9eab8407c3f114215247fe83
+    commit: 72d4463689d405a73a798aadb05620a32197803d
