@@ -10,7 +10,7 @@ A store with an empty database could import every block of its node in order, as
 the node's block and undo files, and never works block by block:
 
 - it reads the node's files in place and never copies them ([shared-files.md](shared-files.md));
-- it reads every block once (on Bitcoin Cash once more, for the tokens), on every core, in no order, and throws
+- it reads every block once, on every core, in no order, and throws
   what each block says into temporary files that are sorted afterwards;
 - it matches every spend with the output it spends, in no order;
 - what is left unspent is the set of coins, whose count and amount it compares with what the node says of its
@@ -117,8 +117,8 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    records in buckets of keys, one file for each bucket, which all of them share. There is a bucket for each
    share of the memory that one task of step 6 has, as far as the limit of open files allows.
    No later step reads the blocks for the addresses or the coins, so the scan also keeps what the address records
-   lack: the outputs that a node holds as coins and that pay no address, and the scripts with a token prefix of
-   Bitcoin Cash.
+   lack: the outputs with a token prefix of Bitcoin Cash, with their scripts, and the others that a node holds as
+   coins and that pay no address.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`), one range of heights for each task: each spend is
    placed at its output, which gives the spender of every output in one flat file, 8 bytes an output, and one
    bit for each output that nothing spends. It refuses a spend of an output that does not exist, an output spent
@@ -154,9 +154,9 @@ manifest until the last step, so a bootstrap that stops leaves no database.
    Each bucket is then sorted in memory (`Haskoin.Store.Bootstrap.KeyBuckets`) and is a part of the `coins` table,
    written like those of the addresses. There is no table of unspent outputs: an output is unspent if its slot in
    `spenders` is empty.
-8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the blocks where tokens may exist,
-   sorted in memory and written to the `tokens` table. A block that spends outputs and has no undo record, or a short
-   one, stops the bootstrap.
+8. **The tokens** (`Haskoin.Store.Bootstrap.Tokens`, Bitcoin Cash only): from the outputs with a token prefix that
+   the scan kept, and the transaction that spends each, which the `spenders` table has. Sorted in memory and written
+   to the `tokens` table. No block is read again.
 9. **The check**: the count of the coins and their amount in satoshis
    against what the node answers to `gettxoutsetinfo none HASH`, of the
    end, whose `bestblock` must be the end. A difference stops the bootstrap,

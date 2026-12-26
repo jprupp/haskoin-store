@@ -90,7 +90,6 @@ library
       Haskoin.Store.Bootstrap.FileError
       Haskoin.Store.Bootstrap.KeyBuckets
       Haskoin.Store.Bootstrap.Node
-      Haskoin.Store.Bootstrap.Numbers
       Haskoin.Store.Bootstrap.Rows
       Haskoin.Store.Bootstrap.Survey
       Haskoin.Store.Bootstrap.Tokens

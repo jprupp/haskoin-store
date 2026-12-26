@@ -341,6 +341,16 @@ spec = do
           (map (.output) . VS.toList . (.kept))
           (kernelRecords btc (fairly [txOf 0 [inputOf 0] (map outputOf [10001, 10000]) []]))
           `shouldBe` Right [1]
+      it "keeps every output with a token prefix on Bitcoin Cash, whatever script follows it" $ do
+        let tokens = BS.singleton 0xef <> BS.replicate 32 0x22 <> BS.pack [0x10, 1]
+            rest = [BS.empty, BS.singleton 0x51, BS.pack [0x6a, 1, 1], BS.replicate 10001 0x51]
+            scripts = nearScripts <> tokenScripts <> rest <> map (tokens <>) rest
+            asked = fairly [txOf 0 [inputOf 0] [TxOut {value = Satoshi 1000, script} | script <- scripts] []]
+            scanned = eitherToMaybe (kernelRecords bch asked)
+            from = length scripts - length rest
+        scanned `shouldBe` eitherToMaybe (referenceRecords bch asked)
+        fmap (\records -> [k.scriptSize | k <- VS.toList records.kept, k.output >= fromIntegral from]) scanned
+          `shouldBe` Just [fromIntegral (BS.length tokens + BS.length script) | script <- rest]
       forM_ shapes $ \(what, txs) ->
         it ("gives the records of the reference to " <> what) $
           let asked = fairly txs

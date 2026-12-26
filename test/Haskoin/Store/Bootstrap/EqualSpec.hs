@@ -28,11 +28,13 @@ import Haskoin
     ChainFamily (..),
     KnownNetwork,
     LockTime (..),
+    NFToken (..),
     Net (..),
     Network,
     OutPoint (..),
     Satoshi (..),
     TokenAmount (..),
+    TokenCapability (..),
     TokenData (..),
     Tx (..),
     TxIn (..),
@@ -43,10 +45,12 @@ import Haskoin
     finalSequence,
     genesisBlock,
     headerHash,
+    hexToTxHash,
     nullOutPoint,
     ripemd160,
     setFasterBlocksTime,
     sha256,
+    splitTokenData,
     txHash,
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readUndoData)
@@ -80,6 +84,10 @@ spec :: Spec
 spec = do
   folderOn btcRegTest
   folderOn bchRegTest
+  describe "The bootstrap into a sediment folder of a chain with tokens" $
+    it "builds the folder that the steps of a chain with many tokens give" $
+      property . forAll tokenChain $ \blocks ->
+        forAll (choose (1, length blocks)) $ \end -> ioProperty (sameFolder bchRegTest blocks end)
   describe "The bootstrap across the switch of Bitcoin Cash to one-minute blocks" $ do
     it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
       -- the switch at the median time past of any block of the chain, or
@@ -318,7 +326,7 @@ chainPaying count most unspent scripts = go (1, []) count
       -- the last coinbase, never spent, pays an address, so that the
       -- unspent outputs of an address (addr-out) are never empty; the
       -- others pay any script but a null data one
-      reward <- if n == 1 then pure unspent else elements (filter ((/= "\x6a") . B.take 1) scripts)
+      reward <- if n == 1 then pure unspent else elements (filter (not . burns) scripts)
       let coinbase =
             Tx
               1
@@ -331,7 +339,7 @@ chainPaying count most unspent scripts = go (1, []) count
       rest <- go (height + 1, left <> outputsOf coinbase) (n - 1 :: Int)
       pure ((coinbase : txs) : rest)
     outputsOf tx =
-      [(OutPoint (txHash tx) i, o.value.get) | (i, o) <- zip [0 ..] tx.outputs, B.take 1 o.script /= "\x6a"]
+      [(OutPoint (txHash tx) i, o.value.get) | (i, o) <- zip [0 ..] tx.outputs, not (burns o.script)]
     payments coins 0 = pure ([], coins)
     payments coins n = do
       let usable = filter (\(_, v) -> v > 10000) coins
@@ -349,6 +357,31 @@ chainPaying count most unspent scripts = go (1, []) count
               left = filter (`notElem` spent) coins
           (more, final) <- payments (left <> outputsOf tx) (n - 1)
           pure (tx : more, final)
+
+-- | Whether no input can spend an output with this script: it starts with
+-- @OP_RETURN@, after its tokens if it holds some.
+burns :: ByteString -> Bool
+burns script = B.isPrefixOf "\x6a" (either (const script) snd (splitTokenData script))
+
+-- | A made-up chain of Bitcoin Cash where most outputs hold tokens of two
+-- categories, fungible or not or both, of three addresses, of a script with
+-- no address, and of one that can never be spent. So few scripts give the
+-- same category to the same address several times in a transaction, and
+-- transactions that spend and make the same tokens.
+tokenChain :: Gen [[Tx 'BchRegTest]]
+tokenChain = do
+  count <- choose (4, 16)
+  scripts <- vectorOf 10 $ do
+    category <- elements ["11", "22"]
+    amount <- elements [0, 1, 70000]
+    nft <- elements [Nothing, Just (NFToken MintingCapability ""), Just (NFToken NoCapability "\x01\x02")]
+    let token = TokenData {category = category32 category, amount = TokenAmount amount, nft}
+        paid = elements [pays 1, pays 2, "\xaa\x20" <> B.replicate 32 3 <> "\x87", "\x51", "\x6a\x01\x01"]
+    maybe id (<>) (encodeTokenPrefix token) <$> paid
+  chainPaying count 6 (pays 1) (pays 1 : pays 2 : scripts)
+  where
+    pays n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
+    category32 = fromJust . hexToTxHash . mconcat . replicate 32
 
 -- | An output script: of every kind that has an address on the network,
 -- and some that have none.

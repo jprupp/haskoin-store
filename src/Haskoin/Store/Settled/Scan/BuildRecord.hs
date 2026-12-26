@@ -27,9 +27,9 @@
 -- * t'AddressRecord': what each output pays to an address and what each
 --   input spends from one, for the histories, the balances and the unspent
 --   outputs.
--- * t'KeptOutput': what the unspent outputs need besides: the outputs
---   that can be spent and have no address, and the scripts with a token
---   prefix.
+-- * t'KeptOutput': what the unspent outputs and the tokens need besides:
+--   the outputs that have a token prefix, and the others that can be spent
+--   and have no address.
 --
 -- A value on the Haskell heap for each would cost more than the scan
 -- itself. So the scanner kernel in C writes them into arrays, the later
@@ -299,14 +299,14 @@ instance Storable AddressRecord where
     pokeNumber MostFirst p 16 8 record.amount
     pokeNumber MostFirst p 24 4 (fromMaybe maxBound record.output)
 
--- | An output that the unspent outputs of the database need more of than
--- its address record says. @struct haskoin_store_scan_kept@, 28 bytes: the
+-- | An output that the unspent outputs or the tokens of the database need
+-- more of than its address record says. @struct haskoin_store_scan_kept@, 28 bytes: the
 -- fields in their order, each number with its most significant byte first.
 --
--- Either the output has no address and can be spent: it counts among the
--- unspent outputs of the node, and in no table. Or it has an address and a
--- token prefix (Bitcoin Cash): its script cannot be made again from the
--- address.
+-- Either the output has a token prefix (Bitcoin Cash), whatever script
+-- follows it: its tokens are in its script, which cannot be made again from
+-- an address. Or it has no token prefix and no address, and can be spent: it
+-- counts among the unspent outputs of the node, and is in no table.
 data KeptOutput = KeptOutput
   { height :: !BlockHeight,
     -- | the position of the transaction in its block
@@ -317,7 +317,7 @@ data KeptOutput = KeptOutput
     -- t'AddressRecord'
     output :: !Word32,
     -- | Where the script starts in the block, with its token prefix, and
-    -- its bytes: both 0 for an output with no address.
+    -- its bytes: both 0 for an output with no token prefix.
     scriptOffset :: !Word32,
     scriptSize :: !Word32
   }

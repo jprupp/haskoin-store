@@ -74,6 +74,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Bytewise (Get, encode, get, getBytes, remaining, runGet)
 import Data.List (zip4)
+import Data.Maybe (isJust, isNothing)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS)
@@ -235,18 +236,18 @@ scanRecords network seed expected height firstTx previous bytes undoRecord = do
               <> zip (map Just [fromIntegral first ..]) tx.outputs,
           Just key <- [keyOf network seed output.script]
         ]
-      -- What the unspent outputs need of the others: an output with no
-      -- address that can be spent, and the script of one that has an
-      -- address and a token prefix, which is the script that is not the
-      -- one that is left after it
+      -- What the unspent outputs and the tokens need of the others: the
+      -- script of an output with a token prefix, whatever follows it, and
+      -- an output with neither that nor an address that can be spent
       kept =
         [ KeptOutput height position output.value.get rank offset size
         | (rank, (position, output), start) <- zip3 [0 ..] outputs scriptStarts,
-          let hasToken = either (const False) (const True) (splitTokenData output.script)
+          let hasToken = either (const False) (isJust . fst) (splitTokenData output.script)
               prefixed = BitcoinCash == network.chain && hasToken,
-          (offset, size) <- case keyOf network seed output.script of
-            Nothing -> [(0, 0) | isCoin network output.script]
-            Just _ -> [(fromIntegral start, fromIntegral (BS.length output.script)) | prefixed]
+          (offset, size) <-
+            if prefixed
+              then [(fromIntegral start, fromIntegral (BS.length output.script))]
+              else [(0, 0) | isNothing (keyOf network seed output.script), isCoin network output.script]
         ]
       scriptStarts = concat (zipWith (\tx at -> scriptOffsets tx at.offset) block.txs block.records)
   pure
