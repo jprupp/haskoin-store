@@ -10,6 +10,7 @@ alone:
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
     scripts/release-tests mirror-model         the larger worlds of the mempool mirror's model checker
+    scripts/release-tests shuffled-listings    the specs that use folders, each folder listed in many orders
     scripts/release-tests pod-vm ubuntu        the pod for one user (rootless), in a VM of Ubuntu 26.04
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
@@ -52,7 +53,8 @@ package public.
 
 It needs on the host: Python 3, QEMU with KVM (qemu-system-x86_64,
 qemu-img, a usable /dev/kvm), genisoimage, ssh, ssh-keygen, curl, tar and
-git; for pins, Stack and Nix with flakes on; for the pod tests and
+git; for pins, Stack and Nix with flakes on; for shuffled-listings,
+haskell-dev (jprupp/tools) and Nix with flakes on; for the pod tests and
 nixos-native, Nix with flakes on. Nothing is installed on the host, and
 nothing runs as root there. docs/testing.md says what each test proves and
 what is left out.
@@ -82,6 +84,7 @@ from coreos_vm import CoreosVm  # noqa: E402
 from microos_vm import MicroosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
+from shuffled_listings import ShuffledListings  # noqa: E402
 
 
 @dataclass
@@ -101,6 +104,10 @@ TESTS = [
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
+    Test("shuffled-listings", "run", "10 min",
+         "no test, and nothing in the store that these tests run, relies on the order in which a file system lists "
+         "a folder: the specs that use folders, without those that need containers, once for each of 40 orders "
+         "(--orders), which a library loaded into the test program gives"),
     Test("pod-vm ubuntu", "run", "30 min",
          "the pod for one user (docs/installing.md, docs/pod.md) in a fresh machine of Ubuntu 26.04 with its "
          "Podman: the image and Quadlet tarballs of this checkout, btcreg and bchreg installed by podman quadlet "
@@ -184,6 +191,7 @@ TESTS = [
 ALL = [
     "pins",
     "mirror-model",
+    "shuffled-listings",
     "pod-vm ubuntu",
     "pod-vm fedora",
     "pod-install-vm ubuntu",
@@ -215,6 +223,10 @@ def cmd_pins(_args):
 
 def cmd_mirror_model(_args):
     return subprocess.run([str(HERE / "check-mirror.sh"), "longer"]).returncode
+
+
+def cmd_shuffled_listings(args):
+    return ShuffledListings(REPO, args.orders, args.jobs).main()
 
 
 def cache_dir(args):
@@ -302,6 +314,10 @@ def make_parser():
     sub.add_parser("list", help="every test, what it proves and how long it takes").set_defaults(fn=cmd_list)
     sub.add_parser("pins", help="scripts/check-nix-pins").set_defaults(fn=cmd_pins)
     sub.add_parser("mirror-model", help="scripts/check-mirror.sh longer").set_defaults(fn=cmd_mirror_model)
+    q = sub.add_parser("shuffled-listings", help="the specs that use folders, each folder listed in many orders")
+    q.add_argument("--orders", type=int, default=40, help="how many orders (default 40)")
+    q.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="how many at once (default 8)")
+    q.set_defaults(fn=cmd_shuffled_listings)
 
     def vm_options(q):
         q.add_argument("--keep", action="store_true", help="keep the machine's disk and the run's folder")
