@@ -282,6 +282,11 @@ the one script for what a developer runs on his own machine at the code freeze o
 run it only then, never between releases. It holds, among others, a test of the NixOS module of the flake in a machine
 of NixOS, and the Podman pod in virtual machines:
 
+- `shuffled-listings`: the specs that use folders, without those that need containers, once for each of 40 orders in
+  which a folder is listed. A file system may list a folder in any order, and each has its own: a test, or code, that
+  relies on one passes on one machine and fails on another. A small C library, loaded into the test program only, sorts
+  each listing by a hash of the order's number and the names; order 0 gives folders before files. A failure names its
+  order, which is the same in every run. `--orders N` runs more or fewer.
 - `pod-vm ubuntu`: btcreg and bchreg for one user (rootless) on Ubuntu 26.04, from the image and tarballs of the
   checkout: installed by `podman quadlet install`, healthy at 101 blocks, P2P and HTTP over IPv4 and IPv6, back
   after a reboot with lingering, `podman auto-update` to a second image,
@@ -327,10 +332,10 @@ of NixOS, and the Podman pod in virtual machines:
 5. The script exits 0 only if every test that it ran passed.
 
 **Needs:** Python 3, QEMU with KVM (`qemu-system-x86_64`, `qemu-img`, a usable `/dev/kvm`), `genisoimage`, ssh,
-`ssh-keygen`, curl, tar and git; for `pins`, Stack and Nix with flakes; for the pod tests, Nix. Nothing is installed
-on the host, and nothing runs there as root. The cloud images are kept between runs in
-`~/.cache/haskoin-release-tests/images` (or the folder of `--cache`). A run's folder is deleted at its end, unless
-`--keep`. The virtual machines run one at a time.
+`ssh-keygen`, curl, tar and git; for `pins`, Stack and Nix with flakes; for `shuffled-listings`, haskell-dev and Nix
+with flakes; for the pod tests, Nix. Nothing is installed on the host, and nothing runs there as root. The cloud
+images are kept between runs in `~/.cache/haskoin-release-tests/images` (or the folder of `--cache`). A run's folder
+is deleted at its end, unless `--keep`. The virtual machines run one at a time.
 
 ### The fast checks of the packages
 
