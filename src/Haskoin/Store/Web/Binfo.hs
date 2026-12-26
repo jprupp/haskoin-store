@@ -1264,7 +1264,7 @@ binfoTotalInput st p txid =
     return (spentValue tx)
 
 -- | The value of the outputs that a transaction spends: nothing for a coinbase.
-spentValue :: Tx n -> Word64
+spentValue :: Transaction n -> Word64
 spentValue tx = sum [value.get | StoreInput {value} <- tx.inputs]
 
 -- | The transactions of the mempool, as Blockchain.info.
