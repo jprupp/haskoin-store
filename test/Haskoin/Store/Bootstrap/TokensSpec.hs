@@ -74,7 +74,8 @@ tokensWith net height txs spenders =
           [ tokenOutput net height tx (fromIntegral at) at (isNothing spender) 1000 script
           | (at, (tx, (script, spender))) <- zip [0 ..] [(n, o) | (n, os) <- zip [0 ..] txs, o <- os]
           ]
-    B.writeFile tables.txs (B.concat [runPut (putByteString (B.replicate 40 7) >> putBE first) | first <- zipWith const firsts txs])
+    B.writeFile tables.txs $
+      B.concat [runPut (putByteString (B.replicate 40 7) >> putBE first) | first <- zipWith const firsts txs]
     B.writeFile tables.spenders (runPut (mapM_ (\s -> putBE (fromMaybe maxBound s) >> putBE @Word32 0) spenders))
     -- in any order
     chainTokens 2 tables (reverse (catMaybes outputs))
@@ -101,7 +102,10 @@ spec = do
           bchRegTest
           5
           [ [(payTo 9, Nothing)],
-            [(payTo 2, Nothing), (withTokens (fungible 100) (payTo 1), Nothing), (withTokens minting (payTo 1), Just 7)]
+            [ (payTo 2, Nothing),
+              (withTokens (fungible 100) (payTo 1), Nothing),
+              (withTokens minting (payTo 1), Just 7)
+            ]
           ]
       seen tokens
         `shouldBe` ( [1, 7],

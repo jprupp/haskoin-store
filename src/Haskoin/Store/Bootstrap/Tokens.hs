@@ -223,10 +223,12 @@ chainTokens threads tables made = do
       else pure (o.position - first)
   pure $! foldl' keep (foldl' spend Map.empty spentBy) indexes
   where
-    spend tokens (o, spender) = touch o (IntSet.fromList [fromIntegral o.tx, fromIntegral spender]) received Map.empty tokens
+    spend tokens (o, spender) =
+      touch o (IntSet.fromList [fromIntegral o.tx, fromIntegral spender]) received Map.empty tokens
       where
         received = defaultTokBalVal {received = o.held.amount}
-    keep tokens (o, index) = touch o (IntSet.singleton (fromIntegral o.tx)) o.held {received = o.held.amount} coin tokens
+    keep tokens (o, index) =
+      touch o (IntSet.singleton (fromIntegral o.tx)) o.held {received = o.held.amount} coin tokens
       where
         coin = maybe Map.empty (Map.singleton (o.tx, index)) o.unspent
     -- one more output of a category: the transactions that make and spend it,
