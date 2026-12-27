@@ -5,7 +5,7 @@
 # which record their calls and change only files of a temporary folder; each case has an os-release of its own.
 # The flake's check install-pod-stubs runs it; so can anyone:
 #
-#   scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet [KEEP]
+#   scripts/install-pod.d/test scripts/install-pod quadlet packaging/networks packaging/quadlet [KEEP]
 #
 # With KEEP, the Quadlet folders that cases 1 to 4b and C-coreos wrote are copied there, as KEEP/CASE/user or
 # KEEP/CASE/root, for the checks install-pod-quadlet and coreos-butane.
@@ -422,7 +422,7 @@ for c in $cuts; do
   check "cut at byte $c of $size: no stub called" [ ! -s "$STUB_LOG" ]
 done
 
-# 13. the script's networks and files are those of nix/networks and quadlet/
+# 13. the script's networks and files are those of packaging/networks and quadlet/
 fresh 13-names
 nets=$(sed -n 's/^  local all="\([^"]*\)".*/\1/p' "$script")
 check "the six networks" [ "$nets" = "$(awk '!/^#/ && NF { print $1 }' "$networks" | paste -sd ' ')" ]

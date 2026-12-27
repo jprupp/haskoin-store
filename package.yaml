@@ -164,8 +164,7 @@ library:
     - warp >= 3.4.17 && < 3.6
     - warp-tls ^>= 3.4.14
     # the endpoints of the API as values, which haskoin-core holds, and the
-    # server that makes routes of them (Haskoin.Store.Web); taken by commit
-    # until their release (stack.yaml)
+    # server that makes routes of them (Haskoin.Store.Web)
     - warpy ^>= 0.2.0
     - warpy-server ^>= 0.2.0
     - websockets ^>= 0.13.0.0
@@ -287,7 +286,7 @@ tests:
       # processes at once than there are cores, and there the threads of a
       # parallel collection only wait for each other. The Nix check runs one
       # process and gives its own options on the command line (testFlags of
-      # flake.nix), which override these.
+      # nix/packages.nix in jprupp/haskoin), which override these.
       - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
       - async ^>= 2.2.6
@@ -331,8 +330,7 @@ tests:
       - wai ^>= 3.2.5
       - warp >= 3.4.17 && < 3.6
       # the endpoints of the API as values, which haskoin-core holds, and the
-      # server that makes routes of them (Haskoin.Store.Web); taken by commit
-      # until their release (stack.yaml)
+      # server that makes routes of them (Haskoin.Store.Web)
       - warpy ^>= 0.2.0
       # what tells a WebSocket request (Haskoin.Store.Wire)
       - warpy-server ^>= 0.2.0
@@ -344,7 +342,7 @@ tests:
       - zstd ^>= 0.1.4.0
 benchmarks:
   # Load-test server: syncs a synthetic chain and serves the web API on it.
-  # Build with `stack build --bench --no-run-benchmarks` and run it with
+  # Build with `stack build haskoin-store --bench --no-run-benchmarks` and run it with
   # scripts/bench-web.sh.
   haskoin-store-bench:
     main: Main.hs

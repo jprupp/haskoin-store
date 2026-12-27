@@ -521,7 +521,7 @@ allAt kind path = [(t, path) | t <- topics]
       BitcoinCashNode -> ["hashblock", "hashtx", "hashds"]
 
 -- | A node of the user's, a plain process or in a container that runs the
--- node of the package's flake ("Haskoin.Store.Services"): its data directory is @~\/.bitcoin@ of
+-- node of the flake ("Haskoin.Store.Services"): its data directory is @~\/.bitcoin@ of
 -- the example's home, at the same path inside, with a @bitcoin.conf@ for
 -- regtest, open to the user alone; its RPC on a port of @127.0.0.1@, with
 -- a user and a password made for it; its ZeroMQ topics at the sockets

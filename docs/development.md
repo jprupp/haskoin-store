@@ -21,7 +21,15 @@ generated from it and not kept in git (run `hpack` once for `cabal` or an editor
 
 ## Set up
 
-Clone the tools once and put the folder on your `PATH`, for example in
+Clone [jprupp/haskoin](https://github.com/jprupp/haskoin) with its submodules: it has the `stack.yaml` and the Nix
+flake that build every package of the project, and this repository in `repos/haskoin-store`, the folder to work in.
+
+```sh
+git clone --recurse-submodules https://github.com/jprupp/haskoin.git ~/Source/haskoin
+git -C ~/Source/haskoin/repos/haskoin-store switch master
+```
+
+Clone the tools too and put the folder on your `PATH`, for example in
 `~/.bashrc`; a terminal opened before the change needs `source ~/.bashrc`:
 
 ```sh
@@ -30,13 +38,13 @@ echo 'export PATH="$HOME/Source/tools:$PATH"' >> ~/.bashrc
 ```
 
 The Stack recipe of [installing.md](installing.md#from-source) lists the system packages of a
-Stack build on Ubuntu and Fedora. The development shell of the flake
-(`nix develop`) has GHC, every dependency and the three test programs
+Stack build on Ubuntu and Fedora. The development shell of the store in the flake
+([nix.md](nix.md#haskell-dev-with-nix)) has GHC, every dependency and the three test programs
 (Bitcoin Core, Bitcoin Cash Node, Valkey).
 
 ## The loop
 
-Run from the top folder:
+Run from the folder of this repository:
 
 ```sh
 haskell-dev test                     # build, then run all the tests
@@ -66,10 +74,6 @@ unless a comment beside it says why it needs more. To try more once, give
 `haskell-dev`**: Stack keeps the objects of the other flags
 ([testing.md](testing.md#3-the-whole-suite-on-the-release-build)).
 
-Without a checkout, Nix can build the tests of any commit and run them on the
-machine: `nix run github:jprupp/haskoin-store/COMMIT#test`
-([nix.md](nix.md#running-the-tests)).
-
 ## Benchmarks and heap profiles
 
 The benchmarks run on the release build, never with `haskell-dev`, which
@@ -89,10 +93,10 @@ heap over time, and the types of closure that grew most.
 
 ## Dependencies and the package
 
-`stack.yaml` must pin released versions, or git commits, of every dependency.
-Pointing `extra-deps` at a sibling checkout such as `../haskoin-core` is fine
-for local testing, but CI rejects it (`check-stack-paths`). A change to the
-wire format is made in haskoin-client, released, and then picked up here.
+The store is built with the other packages of the project as they are beside it in `repos/`, so a change across
+several is tried at once. A change to the wire format is made in haskoin-client, merged there first, and then used
+here: CI builds the store with the newest `master` of the others. A new dependency goes in `package.yaml`, and in
+jprupp/haskoin in `stack.yaml` if the snapshot lacks it and in `nix/hackage.nix` if nixpkgs does.
 
 ## Releasing
 
@@ -100,11 +104,12 @@ wire format is made in haskoin-client, released, and then picked up here.
 bumped, its CHANGELOG entry written and the commit pushed. `--dry-run` builds
 and checks everything and uploads nothing.
 
-Before it, publish the Nix binary cache of the release commit
-(`scripts/publish-nix-cache`, then the upload): the hook
-`release.d/before-tag/50-nix-cache` runs `scripts/publish-nix-cache --check`
-and refuses the tag if a machine with an empty Nix store would compile
-anything ([nix.md](nix.md), "The binary cache").
+Before it, commit in jprupp/haskoin the submodules of the release, the store's at the release commit, and push. What
+is published is built from there (`scripts/workspace-flake`). Then publish the Nix binary cache of that commit
+(`scripts/publish-nix-cache` of jprupp/haskoin, then the upload): the hook `release.d/before-tag/50-nix-cache` runs it
+with `--check` and refuses the tag if a machine with an empty Nix store would compile
+anything ([nix.md](nix.md), "The binary cache"). After the release, tag that commit of jprupp/haskoin
+`haskoin-store-vX.Y.Z` and push the tag: the native installer and NixOS take the flake of a release by it.
 
 The hooks `release.d/before-tag/60-packages` and `release.d/after-upload/60-packages` build, sign, test and publish
 the `.deb` and `.rpm` packages ([packages.md](packages.md#for-maintainers)). They read `PACKAGES`,

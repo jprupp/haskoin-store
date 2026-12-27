@@ -118,7 +118,8 @@ So the sets never need an entry taken out to stay right. Only their size needs i
    Each piece is a short command, so Redis is never held for long.
 3. Then the listener reads `pool:news` from *L*, sent after the scans ended, up to 1,000 entries at a
    time, until a reply is empty. The first entry must have the number that the `MULTI` read plus one.
-4. Last, it reads the four counts of the shortfall, with the word that they count under (`pool:epoch`). Only then is the view `synced`.
+4. Last, it reads the four counts of the shortfall, with the word that they count under (`pool:epoch`).
+   Only then is the view `synced`.
 
 ### Then
 

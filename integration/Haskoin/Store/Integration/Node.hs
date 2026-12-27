@@ -238,7 +238,7 @@ nodeNetwork BitcoinCashNode = SomeNetwork bchRegTest
 dataFolder :: Int -> FilePath
 dataFolder i = "chain" <> suffix i
 
--- | Container of a regtest node, the node's @bitcoind@ from the package's
+-- | Container of a regtest node, the node's @bitcoind@ from the
 -- flake ("Haskoin.Store.Integration.Image"): its data directory is in the
 -- folder of its group, where the tests read its block files (@blocks@), it
 -- may use 1 GiB of memory, and its caches and mempool are kept small.

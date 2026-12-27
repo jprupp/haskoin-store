@@ -81,7 +81,7 @@ expected() { # expected PKG FAMILY: path and SHA-256 of each file the package mu
     done)
   done
 }
-networks=$(awk '!/^#/ && NF { print $1 }' "$src/nix/networks")
+networks=$(awk '!/^#/ && NF { print $1 }' "$src/packaging/networks")
 count=0
 for net in $networks; do
   for pkg in haskoin-store-$net haskoin-store-valkey-$net haskoin-store-bitcoind-$net; do

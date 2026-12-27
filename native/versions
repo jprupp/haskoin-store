@@ -1,5 +1,6 @@
 # The release archive of each chain's node, for scripts/install-native
-# --store: written by nix/native.nix, checked by scripts/check-nix-pins.
+# --store: written by nix/store/native.nix of jprupp/haskoin, checked by
+# scripts/check-nix-pins there.
 # A line is CHAIN FIELD VALUE: the archive is FROM/ARCHIVE, its line in
 # SUMS-FROM/SUMS gives SHA256, and BIN is its folder of the programs.
 bch version 29.2.0

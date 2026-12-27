@@ -1,4 +1,4 @@
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod for Bitcoin regtest, on Fedora CoreOS
 # (docs/installing.md): the Quadlet files that scripts/install-pod writes
 # in system mode, and Podman's daily update of the image. Make the
@@ -19,7 +19,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -55,7 +55,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -67,7 +67,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -79,7 +79,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -122,7 +122,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -134,7 +134,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]
@@ -162,7 +162,7 @@ storage:
       mode: 0644
       contents:
         inline: |
-          # Written by scripts/generate-quadlet from nix/networks: do not edit.
+          # Written by scripts/generate-quadlet from packaging/networks: do not edit.
           # haskoin-store's pod, docs/pod.md.
 
           [Unit]

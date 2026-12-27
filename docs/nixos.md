@@ -1,7 +1,8 @@
 # haskoin-store on NixOS
 
-On NixOS, haskoin-store needs no pod. A module of the flake builds the store, its node and Valkey from this
-repository's flake, and runs them as ordinary services of the machine's systemd, each network with its own, from a
+On NixOS, haskoin-store needs no pod. A module of the flake of
+[jprupp/haskoin](https://github.com/jprupp/haskoin), which builds every package of the project, runs the store, its
+node and Valkey as ordinary services of the machine's systemd, each network with its own, from a
 few lines of the system's configuration.
 
 ## In short
@@ -14,8 +15,8 @@ few lines of the system's configuration.
    system user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`.
    The layouts are those of the pod:
    all three here, or a Redis or Valkey elsewhere (`redis`), or the store alone (`node.rpc`, `node.blocks`).
-2. `nix flake check` evaluates the module with all six networks enabled; `scripts/release-tests nixos-native` runs it
-   in a NixOS 26.11 machine of NixOS's own test framework.
+2. The flake's check `nixos-module-eval` evaluates the module with all six networks enabled;
+   `scripts/release-tests nixos-native` runs it in a NixOS 26.11 machine of NixOS's own test framework.
 3. The module is the NixOS way. On other systems, use the Podman pod or build with Stack
    ([installing.md](installing.md)).
 
@@ -30,14 +31,14 @@ few lines of the system's configuration.
 
 ## The lines
 
-In a configuration that is a flake (`/etc/nixos/flake.nix`), the store's flake is an input, and its module is
-imported:
+In a configuration that is a flake (`/etc/nixos/flake.nix`), the flake is an input, by the tag of the store's release
+([nix.md](nix.md#naming-the-flake)), and its module is imported:
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
+    haskoin-store.url = "git+https://github.com/jprupp/haskoin?submodules=1&ref=refs/tags/haskoin-store-v3.0.0";
   };
   outputs = { nixpkgs, haskoin-store, ... }: {
     nixosConfigurations.mymachine = nixpkgs.lib.nixosSystem {
@@ -81,7 +82,7 @@ network listed as `btc = { };` starts nothing). Each takes these:
 | Option | Default | What it does |
 | --- | --- | --- |
 | `enable` | `false` | Run this network: its node, Valkey and store |
-| `port` | the network's port of `nix/networks` | The port where the store serves its API |
+| `port` | the network's port of `packaging/networks` | The port where the store serves its API |
 | `socket` | `false` | Serve the API on the Unix socket `/run/haskoin-NETWORK/api.sock` instead of a port |
 | `redis` | `null` | The address of a Redis or Valkey elsewhere (`REDIS_URL`); no Valkey runs here |
 | `valkey.enable` | `redis == null` | Run this network's Valkey here, on a Unix socket |
@@ -148,13 +149,13 @@ For each network, say `btc`:
 Valkey keeps its data in `/var/lib/haskoin-store/btc-valkey` and logs to the journal,
 never in the system Valkey's folders.
 
-The node's settings are those of the pod's (`nix/settings.nix`), with the socket and the ports above. The store
-finds its node as `bitcoin-cli` does: its home is `/var/lib/haskoin-store/btc`, so it reads `.bitcoin/bitcoin.conf`
-and the node's cookie there, and asks the node where its ZeroMQ messages are. A rebuild that changes the node's
-settings restarts the node; one that changes the store restarts the store alone.
+The node's settings are those of the pod's (`nix/store/settings.nix` of the flake), with the socket and the ports
+above. The store finds its node as `bitcoin-cli` does: its home is `/var/lib/haskoin-store/btc`, so it reads
+`.bitcoin/bitcoin.conf` and the node's cookie there, and asks the node where its ZeroMQ messages are. A rebuild that
+changes the node's settings restarts the node; one that changes the store restarts the store alone.
 
-The units are written by `nix/nixos-native.nix`. Their names are those of the pod's units: do not run the pod and
-these services for one network on one machine.
+The units are written by `nix/store/nixos-native.nix` of the flake. Their names are those of the pod's units: do not
+run the pod and these services for one network on one machine.
 
 ## Removing it, and the data
 
@@ -177,7 +178,7 @@ line adds it:
 services.haskoin-store.binaryCache.enable = true;
 ```
 
-It adds the address and the public key of `nix/nix-cache` to `nix.settings.substituters` and
+It adds the address and the public key of the cache to `nix.settings.substituters` and
 `nix.settings.trusted-public-keys`, and sets `nix.settings.fallback` (a default the machine can override), so
 that a cache that cannot be reached means a longer build, not a failed one; `cache.nixos.org` stays.
 Off, the default, the module does not touch the

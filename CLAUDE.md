@@ -98,8 +98,7 @@ now. Details: `docs/claude/release-and-style.md`.
 - A change is not finished until its documentation is, in the same commit:
   `README.md`, `CHANGELOG.md`, Haddock, the tables in step with
   `app/Main.hs`. Say so when none is needed, with the reason. Endpoints and
-  data types live in haskoin-client: change them there, push, update the pin
-  of `stack.yaml`.
+  data types live in haskoin-client: change them there and merge first.
 - Document the current design only: what problem each piece solves and why
   it is designed so. No history, measurement, date or rejected alternative;
   they go in the commit message. Write for speaking speed, with the rules

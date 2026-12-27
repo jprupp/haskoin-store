@@ -10,9 +10,9 @@
 --   ('programVariables'), which hold their full paths in the store; each
 --   service is a plain process of its program, in a folder of its own
 --   ("Testbed.Process"). This is the way inside @nix build@, whose sandbox has
---   no network and no Podman, and in @nix develop@.
+--   no network and no Podman, and in the development shell.
 -- * 'Containers': none of the variables is set; each service is a
---   container of Podman that runs the same program of the package's flake,
+--   container of Podman that runs the same program of the flake,
 --   fetched by Nix in a container ("Haskoin.Store.Integration.Image",
 --   "Testbed.Container.Flake"). This is the way under Stack without Nix.
 --
@@ -27,8 +27,8 @@
 -- command line ("Haskoin.Store.Integration.Secret").
 --
 -- The versions that the tests expect of the plain processes are those of
--- 'release', which @scripts\/check-nix-pins@ compares with what the flake
--- builds. A test is written once, against this module; none of them asks
+-- 'release', which @scripts\/check-nix-pins@ of jprupp\/haskoin compares with
+-- what the flake builds. A test is written once, against this module; none of them asks
 -- which way it runs.
 module Haskoin.Store.Services
   ( Backend (..),
@@ -196,7 +196,7 @@ programVariables =
 
 -- | The release of each program that the tests expect, by the name of its
 -- attribute in the flake: what the flake builds, which
--- @scripts\/check-nix-pins@ checks.
+-- @scripts\/check-nix-pins@ of jprupp\/haskoin checks.
 release :: TestProgram -> String
 release = \case
   BitcoindProgram -> "32.1"

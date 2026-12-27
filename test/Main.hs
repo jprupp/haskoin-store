@@ -11,7 +11,7 @@
 -- Every example is @parallel@: hspec runs as many at once as @--jobs@
 -- says. The default is one, so that a run without the option runs one
 -- example at a time, as each process of @haskell-dev@'s split does; the
--- Nix check gives @--jobs@ ("flake.nix"). A group that shares a node, a
+-- Nix check gives @--jobs@ (@testFlags@ of its flake). A group that shares a node, a
 -- Redis or a store for its examples (@aroundAll@) is @sequential@, which
 -- hspec runs one example at a time, in the order of the listing.
 module Main (main) where

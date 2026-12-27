@@ -12,7 +12,8 @@ documentation, long lines or scripts.
   from the projects' own sites (`bitcoincore.org`, `bitcoincashnode.org`
   with its GitLab and its `announcements` repository). No release
   candidate, no test build.
-- If one is newer than its pin, move it in the flake and in the places
+- If one is newer than its pin, move it in the flake of jprupp/haskoin
+  (`nix/nodes/`, where `scripts/check-nix-pins` compares it) and in the places
   that pin the images, and move every other place that names the version with
   it (README, docs, the helpers of the tests, CHANGELOG).
 - Run the whole suite against the new nodes before the release.
@@ -56,7 +57,7 @@ change touches:
 
 The data types, their encodings, the endpoint definitions and the API client
 are in haskoin-client (`Haskoin.Store.*`), another repository. A change to them
-is made there, pushed, and then picked up here by the pin of `stack.yaml`.
+is made there and merged first; the submodules of jprupp/haskoin bring it here.
 
 If a change needs no documentation update, say so explicitly when you report
 the change, with the reason.

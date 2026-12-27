@@ -8,6 +8,7 @@ for p in "${@:2}"; do
   case $p in
     -*) continue ;;
     nix | nix-setup-systemd) cp "$STUB_SRC/nix" "${0%/*}/" ;;
+    git) cp "$STUB_SRC/git" "${0%/*}/" ;;
     valkey | valkey-server) printf '#!/bin/sh\necho valkey-server\n' > "${0%/*}/valkey-server"
       chmod 755 "${0%/*}/valkey-server" ;;
   esac

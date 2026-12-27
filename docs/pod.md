@@ -63,11 +63,10 @@ meanwhile.
 | Bitcoin regtest | `haskoin-btcreg` | 127.0.0.1:18444 | 127.0.0.1:18443 | 127.0.0.1:3004 |
 | Bitcoin Cash regtest | `haskoin-bchreg` | 127.0.0.1:18544 | 127.0.0.1:18543 | 127.0.0.1:3005 |
 
-A port without an address is published on every address of the machine: IPv4 and IPv6 for a pod of a user, IPv4
-only for a pod of the machine (Podman's bridge network has no IPv6). Regtest pods publish on `127.0.0.1` only.
-The table is [nix/networks](../nix/networks). Nothing else is published: Valkey and ZeroMQ are sockets inside the
-pod. The node listens for peers on the published port itself, since it tells its peers where
-to reach it.
+A port without an address is published on every address of the machine: IPv4 and IPv6 for a pod of a user, IPv4 only
+for a pod of the machine (Podman's bridge network has no IPv6). Regtest pods publish on `127.0.0.1` only. The table is
+[packaging/networks](../packaging/networks). Nothing else is published: Valkey and ZeroMQ are sockets inside the pod.
+The node listens for peers on the published port itself, since it tells its peers where to reach it.
 
 A pod of a user reaches the network through pasta, so a firewall (`firewalld`, `ufw`) treats its ports as any port
 of the machine: open the peer port, and the store's port to whom you serve. Podman runs pasta only for pods that
@@ -212,9 +211,10 @@ curl --unix-socket "/run/user/$(id -u)/haskoin-btc/api.sock" http://localhost/he
 ## What the pod's node has on, and off
 
 The node has on what the store needs, and what a plain full node has, and nothing more. The options are in
-`/etc/haskoin/NET/bitcoin.conf` in the image, which Nix writes from [nix/settings.nix](../nix/settings.nix); each
-is named even where the node's default is the same, so that a new default of a new node changes nothing. To read
-the file of a running pod:
+`/etc/haskoin/NET/bitcoin.conf` in the image, which Nix writes from
+[nix/store/settings.nix](https://github.com/jprupp/haskoin/blob/master/nix/store/settings.nix); each is named even
+where the node's default is the same, so that a new default of a new node changes nothing. To read the file of a
+running pod:
 
 ```sh
 podman cp haskoin-btc-node:/etc/haskoin/btc/bitcoin.conf - | tar -xO

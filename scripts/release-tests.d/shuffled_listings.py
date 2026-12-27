@@ -22,7 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from checks import Checks, log, minutes
+from checks import Checks, log, minutes, workspace_flake
 
 HERE = Path(__file__).resolve().parent
 
@@ -91,8 +91,8 @@ class ShuffledListings:
 
     def build(self):
         subprocess.run(["haskell-dev", "build", "--nix"], cwd=self.repo, check=True)
-        out = subprocess.run(["nix", "develop", "--accept-flake-config", "-c", "env", "-0"], cwd=self.repo, check=True,
-                             stdout=subprocess.PIPE).stdout
+        out = subprocess.run(["nix", "develop", "--accept-flake-config", f"{workspace_flake(self.repo)}#haskoin-store",
+                              "-c", "env", "-0"], cwd=self.repo, check=True, stdout=subprocess.PIPE).stdout
         self.env = dict(v.split("=", 1) for v in os.fsdecode(out).split("\0") if "=" in v)
         built = [p for p in self.repo.glob("dist-haskell-dev-nix/build/*/*/*/t/spec/noopt/build/spec/spec")
                  if p.is_file()]

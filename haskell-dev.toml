@@ -6,8 +6,8 @@
 # a Redis in containers. Measure again before changing the count: the best
 # one depends on what the tests cost, not on the machine alone.
 # The project's own checks build with Nix: every `haskell-dev build`, `test`
-# and `docs` runs Cabal in the development shell of this repository's flake
-# (`nix develop`). `--stack` runs one of them with Stack instead, which is
+# and `docs` runs Cabal in the development shell of the flake of
+# jprupp/haskoin. `--stack` runs one of them with Stack instead, which is
 # what the release tests do.
 builder = "nix"
 

@@ -2287,7 +2287,7 @@ data Tools = Tools
 -- | The tools of 'tlsTest', the way that the services of the suite run
 -- ("Haskoin.Store.Services"): the programs of the machine in a temporary
 -- folder, with plain processes (a Nix build gives the check both), or, with
--- Podman, the programs of the package's flake in the container of
+-- Podman, the programs of the flake in the container of
 -- 'toolsImage', with the folder of the pod. Each tool is fetched into the
 -- volume of Nix that the container mounts whole, and run there by its path
 -- in the store.

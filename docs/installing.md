@@ -193,9 +193,10 @@ turns on the daily image update. It sets no user, SSH key, disk or update hours:
 **On a machine that runs:** [the installer's recipe](#recipe), as user `core`. It takes over a pod that the Butane
 file made (the first time, it installs the files again, and says so).
 
-The image updates itself daily, and the system reboots for its own updates; the pod starts again with the machine.
-To choose the hours of the reboots, see [Zincati's settings](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/).
-Give the machine a large disk for `/var`, where the data lives. Do not run Docker beside Podman.
+The image updates itself daily, and the system reboots for its own updates; the pod starts again with the machine. To
+choose the hours of the reboots, see [Zincati's
+settings](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/). Give the machine a large disk for `/var`,
+where the data lives. Do not run Docker beside Podman.
 
 ### openSUSE MicroOS
 
@@ -356,12 +357,13 @@ an outside node alone.
 
 For a machine with Nix but not NixOS, with no containers. The native installer installs Nix on Fedora, Debian and
 Ubuntu from their own packages (on Fedora `nix` and `nix-daemon`, with SELinux left on: the installer labels
-`/nix/store` so that systemd may run the services from it). It downloads the node, Valkey and the store built by
-this repository's flake, and runs them as systemd services: `haskoin-btc.target` and its units `haskoin-btc-node`,
-`haskoin-btc-valkey` and `haskoin-btc-store`. The data is in `/var/lib/haskoin-store/btc`.
-Each network's Valkey keeps its settings in `/etc/haskoin-store/btc-valkey.conf`, its data in
-`/var/lib/haskoin-store/btc-valkey`; it logs to the journal (`journalctl -u haskoin-btc-valkey`). The system's own
-Valkey, if you install it, is not touched and does not interfere (it keeps `/etc/valkey` and `/var/lib/valkey`).
+`/nix/store` so that systemd may run the services from it). It installs Git too if the machine lacks it, downloads the
+node, Valkey and the store built by the flake of [jprupp/haskoin](https://github.com/jprupp/haskoin), and runs them as
+systemd services: `haskoin-btc.target` and its units `haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`.
+The data is in `/var/lib/haskoin-store/btc`. Each network's Valkey keeps its settings in
+`/etc/haskoin-store/btc-valkey.conf`, its data in `/var/lib/haskoin-store/btc-valkey`; it logs to the journal
+(`journalctl -u haskoin-btc-valkey`). The system's own Valkey, if you install it, is not touched and does not
+interfere (it keeps `/etc/valkey` and `/var/lib/valkey`).
 
 1. **On another distribution only, install Nix** with its official installer, then open a new terminal:
 
@@ -384,8 +386,9 @@ Valkey, if you install it, is not touched and does not interfere (it keeps `/etc
 
 ## NixOS
 
-On NixOS, a module of this repository's flake makes the node, Valkey and the store services of the machine.
-[nixos.md](nixos.md) has every option. Until 3.0.0 is released, write `master` in place of `v3.0.0` below.
+On NixOS, a module of the flake of [jprupp/haskoin](https://github.com/jprupp/haskoin) makes the node, Valkey and the
+store services of the machine. [nixos.md](nixos.md) has every option. Until 3.0.0 is released, leave out
+`&ref=refs/tags/haskoin-store-v3.0.0` below: that is `master`. Nix fetches the flake with Git.
 
 1. **Turn on flakes**, if the machine does not use them yet: add this line inside
    `/etc/nixos/configuration.nix`, then run `sudo nixos-rebuild switch`:
@@ -402,7 +405,7 @@ On NixOS, a module of this repository's flake makes the node, Valkey and the sto
    {
      inputs = {
        nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-       haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
+       haskoin-store.url = "git+https://github.com/jprupp/haskoin?submodules=1&ref=refs/tags/haskoin-store-v3.0.0";
      };
      outputs = { nixpkgs, haskoin-store, ... }: {
        nixosConfigurations.haskoin = nixpkgs.lib.nixosSystem {
@@ -439,8 +442,8 @@ On NixOS, a module of this repository's flake makes the node, Valkey and the sto
 
 For Ubuntu 26.04 or later, or Fedora 45 or later, with Stack (a Haskell build tool) and the system's own
 libraries. You build the store; the native installer adds the node from its release archive, Valkey from the
-distribution, and the services of [Nix](#nix). Until 3.0.0 is released, write `master` in place of `v3.0.0` below,
-and add `--version master` to the native installer. The build takes an hour or more.
+distribution, and the services of [Nix](#nix). Until 3.0.0 is released, leave out `--branch haskoin-store-v3.0.0`
+below, and add `--version master` to the native installer. The build takes an hour or more.
 
 1. **Install the system packages**: a C compiler, Git, and the libraries that the build links.
 
@@ -465,20 +468,21 @@ and add `--version master` to the native installer. The build takes an hour or m
    curl -sSfL https://get.haskellstack.org/ | sh
    ```
 
-3. **Build the store** and copy it to `/usr/local/bin`. Stack downloads the right GHC (the Haskell compiler) by
-   itself:
+3. **Build the store** and copy it to `/usr/local/bin`. It is built from
+   [jprupp/haskoin](https://github.com/jprupp/haskoin), which has the store and its libraries as submodules. Stack
+   downloads the right GHC (the Haskell compiler) by itself:
 
    ```sh
-   git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store.git
-   cd haskoin-store
-   stack install
+   git clone --branch haskoin-store-v3.0.0 --recurse-submodules https://github.com/jprupp/haskoin.git
+   cd haskoin
+   stack install haskoin-store
    sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
    ```
 
 4. **Run the native installer** with your store:
 
    ```sh
-   sudo scripts/install-native --store /usr/local/bin/haskoin-store --networks btc
+   sudo repos/haskoin-store/scripts/install-native --store /usr/local/bin/haskoin-store --networks btc
    ```
 
 5. **Check:** `curl -s localhost:3000/health`, and the log with `sudo journalctl -f -u haskoin-btc-store`.
@@ -501,8 +505,8 @@ step of your own.
 | The installer, packages | `sudo apt update && sudo apt upgrade`, or `sudo dnf upgrade` |
 | The installer, elsewhere | Nothing within a series: a new image once a day. For a new series, the installer again ([pod.md](pod.md#updates)) |
 | Nix | Run the native installer again, as in its recipe |
-| NixOS | The new tag in `flake.nix`, then the two commands below |
-| From source | Build the new tag (step 3), then `sudo scripts/install-native` |
+| NixOS | The new tag in `/etc/nixos/flake.nix`, then the two commands below |
+| From source | Build the new tag (step 3), then `sudo repos/haskoin-store/scripts/install-native` |
 
 On NixOS:
 

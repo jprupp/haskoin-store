@@ -2,7 +2,7 @@
 packaging/targets, from the base image to a deleted machine (spec "Tests", slow part). The packages are built
 here from the checked-out commit with packaging/build and served by packaging/repo's repository, signed with a
 throwaway key, over HTTP from this computer (the machine reaches it at 10.0.2.2). Nothing comes from groot or
-from a registry. The image of the packages is the checkout's own (nix build .#image).
+from a registry. The image of the packages is the checkout's own (the flake's image).
 
 Three versions of one release are built: 3.0.0-1 (the image of the checkout), -2 and -3 (the same image with a
 label, so that the pods have a new image to restart on). A pre-release sorts below its release, so the upgrade
@@ -33,7 +33,7 @@ import subprocess
 import tarfile
 import time
 
-from checks import Checks, log
+from checks import Checks, log, workspace_flake
 from package_bases import distro_of
 from pod_vm import PodVm
 from vm import die_with_parent, free_port
@@ -116,7 +116,8 @@ class PackageVm(PodVm):
             self.versions[n] = v
             self.tags[n] = run([pk / "version", "--tag", v], capture_output=True, text=True).stdout.strip()
         # the image of the checkout, named as packaging/build wants it
-        stream = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", ".#image"], cwd=self.repo,
+        stream = subprocess.run(["nix", "build", "--no-link", "--print-out-paths",
+                                 f"{workspace_flake(self.repo)}#image"],
                                 check=True, capture_output=True, text=True).stdout.strip()
         with open(out / "stream.tar", "wb") as f:
             subprocess.run([stream], stdout=f, check=True)

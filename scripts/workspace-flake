@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Prints the address of the Nix flake that builds haskoin-store, for a script
+# to add #OUTPUT to. The flake is that of https://github.com/jprupp/haskoin,
+# the workspace that has every package of the project as a submodule, this one
+# in repos/haskoin-store.
+#
+#   scripts/workspace-flake          the packages as they are in the checkout,
+#                                    changes included (a new file only once
+#                                    `git add` knows it)
+#   scripts/workspace-flake COMMIT   the workspace's last commit, which must
+#                                    record COMMIT of haskoin-store: what is
+#                                    published comes from commits alone. Nix
+#                                    fetches them, so both must be pushed.
+#
+# The workspace is the repository of which this checkout is a submodule, or the
+# folder that HASKELL_DEV_WORKSPACE names.
+set -euo pipefail
+die() { echo "workspace-flake: $*" >&2; exit 1; }
+repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+workspace=${HASKELL_DEV_WORKSPACE:-$(git -C "$repo" rev-parse --show-superproject-working-tree)}
+[ -n "$workspace" ] \
+  || die "this checkout is not a submodule of jprupp/haskoin: name a clone of it in HASKELL_DEV_WORKSPACE"
+[ -f "$workspace/flake.nix" ] || die "no flake.nix in $workspace"
+if [ $# -eq 0 ]; then
+  echo "git+file://$workspace?submodules=1"
+  exit 0
+fi
+commit=$(git -C "$repo" rev-parse -q --verify "$1^{commit}") || die "no commit $1"
+recorded=$(git -C "$workspace" rev-parse HEAD:repos/haskoin-store)
+[ "$recorded" = "$commit" ] \
+  || die "the last commit of $workspace records haskoin-store ${recorded:0:12}, not ${commit:0:12}: commit it there"
+echo "git+file://$workspace?rev=$(git -C "$workspace" rev-parse HEAD)&submodules=1"

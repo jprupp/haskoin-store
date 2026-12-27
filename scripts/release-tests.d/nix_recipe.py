@@ -28,10 +28,10 @@ STEP3 = [
     ("haskoin-valkey", "valkey", HOURS),
 ]
 STEP3_COMMAND = """sudo -i nix build --no-link --profile /nix/var/nix/profiles/{profile} \\
-  github:jprupp/haskoin-store/{ref}#{package}
+  'git+https://github.com/jprupp/haskoin?submodules=1&ref={ref}#{package}'
 """
 # the profiles of step 3 that must come from the project's binary cache (valkey comes from cache.nixos.org),
-# and the name of the cache's key (nix/nix-cache)
+# and the name of the cache's key (nix/binary-cache of jprupp/haskoin)
 FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
 CACHE_KEY_NAME = "packages.haskoin.com-1"
 CACHE_URL = "https://packages.haskoin.com/nix"

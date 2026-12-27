@@ -258,12 +258,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   hear them again, and keeps its pool. If those blocks are gone for good,
   delete the key `fleet:next` in Redis
   ([docs/keeper.md](docs/keeper.md#the-rules), rule 6).
-- **Temporary pins.** haskoin-core 5 and the libraries beside it
-  (haskoin-client, sediment, bytewise, warpy, warpy-server,
-  nqe, statsd-rupp, secp256k1-haskell, murmur3, testbed) are taken from a
-  commit of their master, or of a branch that `stack.yaml` names, in
-  `stack.yaml` and `flake.nix`, until each has a release; the bounds of `package.yaml` that wait for those releases are
-  marked there.
+- **Built from [jprupp/haskoin](https://github.com/jprupp/haskoin).** It has every package of the project as a
+  submodule, the store in `repos/haskoin-store`, with the one `stack.yaml` and the one Nix flake that build them
+  together. This repository no longer has `stack.yaml`, `flake.nix` or `nix/`. To build the store from source, clone
+  that repository with `--recurse-submodules` and run `stack build haskoin-store`; in a NixOS configuration, or
+  wherever else the flake is named, write
+  `git+https://github.com/jprupp/haskoin?submodules=1&ref=refs/tags/haskoin-store-v4.0.0` in place of
+  `github:jprupp/haskoin-store/v4.0.0` ([docs/nix.md](docs/nix.md#naming-the-flake)). The native installer does so by
+  itself, and needs Git. haskoin-core 5 and the libraries beside it have no release yet: the bounds of
+  `package.yaml` that wait for them are marked there.
 - **Valkey in the store's own folders.** The native installer and the NixOS
   module run each network's Valkey with its data in
   `/var/lib/haskoin-store/NET-valkey`, no longer in `/tmp`; its log goes to

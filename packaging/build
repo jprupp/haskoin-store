@@ -24,7 +24,8 @@
 #   --prefix P        the names of the containers: P-deb and P-rpm
 #                     (haskoin-pkg by default)
 #
-# The image, without --image: `nix build .#image` at the commit, then the
+# The image, without --image: that of the flake of jprupp/haskoin, whose last
+# commit must record COMMIT (scripts/workspace-flake), then the
 # skopeo copy of scripts/publish-images with the same options, written to an
 # oci-archive: file whose name inside is the tag (docs/packages.md, section 2).
 # The containers run with capped processors and memory.
@@ -78,7 +79,9 @@ if [ -n "$image" ]; then
 else
   for p in nix skopeo; do command -v "$p" > /dev/null || die "$p is not installed"; done
   echo "packaging/build: building the image of ${sha:0:8}" >&2
-  stream=$(nix build --no-link --print-out-paths --no-write-lock-file "git+file://$repo?rev=$sha#image")
+  flake=$("$repo/scripts/workspace-flake" "$sha")
+  stream=$(nix build --no-link --print-out-paths --expr \
+    "(builtins.getFlake \"$flake\").lib.x86_64-linux.imageOf \"$sha\"")
   "$stream" > "$work/stream.tar" 2> /dev/null
   skopeo copy --quiet --format oci --dest-compress-format zstd --dest-compress-level 19 \
     "docker-archive:$work/stream.tar" "oci-archive:$work/image.tar:$name"

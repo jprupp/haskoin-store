@@ -1,6 +1,6 @@
 #!/bin/bash
 # combustion: network
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod for Bitcoin, on openSUSE MicroOS
 # (docs/installing.md): the Quadlet files that scripts/install-pod writes
 # in system mode, and Podman's daily update of the image. Save it as
@@ -16,7 +16,7 @@ if ! command -v podman > /dev/null; then
 fi
 mkdir -p /etc/containers/systemd/haskoin-btc
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-node.container << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -50,7 +50,7 @@ TimeoutStartSec=infinity
 TimeoutStopSec=630
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-node.volume << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -60,7 +60,7 @@ Description=haskoin-store on Bitcoin: the node's data
 VolumeName=haskoin-btc-node
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-sockets.volume << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -70,7 +70,7 @@ Description=haskoin-store on Bitcoin: the sockets of Valkey and ZeroMQ
 VolumeName=haskoin-btc-sockets
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-store.container << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -111,7 +111,7 @@ RestartPreventExitStatus=78
 TimeoutStartSec=900
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-store.volume << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -121,7 +121,7 @@ Description=haskoin-store on Bitcoin: the store's database
 VolumeName=haskoin-btc-store
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc-valkey.container << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]
@@ -147,7 +147,7 @@ RestartSec=5s
 TimeoutStartSec=900
 HASKOIN_EOF
 cat > /etc/containers/systemd/haskoin-btc/haskoin-btc.pod << 'HASKOIN_EOF'
-# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod, docs/pod.md.
 
 [Unit]

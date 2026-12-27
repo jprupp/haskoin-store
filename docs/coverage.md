@@ -39,9 +39,9 @@ scripts/coverage.sh --report   # report again from the last run
 ```
 
 It builds the store with coverage in a work folder of its own,
-`.stack-work-cov`, runs the tests in six processes, each with a file of
+`.stack-work/coverage-build`, runs the tests in six processes, each with a file of
 counts of its own, adds the counts, and prints the share of each module.
-The report for each line is in `.stack-work-cov/coverage/html`. It runs
+The report for each line is in `.stack-work/coverage-build/coverage/html`. It runs
 under a memory cap of 8 GB and runs every test against a node, so it is
 slow: a step of a release, not part of the gate before a push ([testing.md](testing.md)).
 

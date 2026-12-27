@@ -1,28 +1,44 @@
 # Building with Nix
 
-The store is developed and released with Stack. Nix builds it too, from the flake of the repository (`flake.nix`,
-with the files of `nix/`), for what Stack cannot give: packages that name every input by its hash, the image of
-the pod, the NixOS module, and a build that runs the whole test suite. This page is for
-those who change the flake or build with it. A user installs the store with the Podman pod, with the NixOS
-module ([nixos.md](nixos.md)), or builds it with Stack on the host ([installing.md](installing.md)).
+The store is released with Stack. Nix builds it too, for what Stack cannot give: packages that name every input by its
+hash, the image of the pod, the NixOS module, and a build that runs the whole test suite. The flake is in
+[jprupp/haskoin](https://github.com/jprupp/haskoin), which has every package of the project as a submodule, this one
+in `repos/haskoin-store`: one flake, and one `stack.yaml`, build them all with each other's code. The files named here
+with `nix/` are there. This page is for those who change the flake or build with it. A user installs the store with
+the Podman pod, with the NixOS module ([nixos.md](nixos.md)), or builds it with Stack on the host
+([installing.md](installing.md)).
 
 ## In short
 
-1. `flake.nix` builds the store (`haskoin-store`), Bitcoin Core (`bitcoind`), Bitcoin Cash Node
+1. The flake builds the store (`haskoin-store`), Bitcoin Core (`bitcoind`), Bitcoin Cash Node
    (`bitcoin-cash-node`) and Valkey (`valkey`) ("The outputs of the flake"). Every output exists for x86-64 and,
    untested, for ARM ("Processors").
-2. `nix build` and `nix flake check` build the store and run its whole test suite in the check phase, in one process;
+2. `nix build '.?submodules=1#haskoin-store'` builds the store and runs its whole test suite, in one process;
    `haskell-dev test` is the loop of work ("Running the tests").
-3. `scripts/check-nix-pins` checks that the flake and `stack.yaml` pin the same dependencies and nodes ("Pins in
-   two places").
+3. `scripts/check-nix-pins` of jprupp/haskoin compares what the flake and `stack.yaml` build ("Pins in two
+   places").
 4. The packages of a release are in the project's binary cache, from which Nix downloads them rather than
    compile them ("The binary cache").
 5. `nixosModules.default` runs the store, its node and Valkey as services of NixOS ([nixos.md](nixos.md)).
 
 A developer needs Nix with flakes on ([nixos.org/download](https://nixos.org/download/)).
 
-Someone who already uses Nix may run an output of the flake, such as
-`nix run github:jprupp/haskoin-store/v3.0.0#haskoin-store -- --help`, beside a node and a Redis of their own.
+## Naming the flake
+
+The packages are submodules, and Nix takes them only when the name of the flake asks for them, with `?submodules=1`:
+
+| Where | The name |
+| --- | --- |
+| In a clone of jprupp/haskoin, at its top | `'.?submodules=1#haskoin-store'` |
+| A release, without a clone | `'git+https://github.com/jprupp/haskoin?submodules=1&ref=refs/tags/haskoin-store-v3.0.0#haskoin-store'` |
+| Its newest state, without a clone | `'git+https://github.com/jprupp/haskoin?submodules=1#haskoin-store'` |
+
+Keep the quotes: the shell would read `?` and `&`. A name that starts with `github:` does not work, since GitHub
+leaves the submodules out of its archives; a build without them stops and says how to name the flake. Each release of
+the store has a tag there, `haskoin-store-` and the release's own.
+
+Someone who already uses Nix may run an output of the flake with `nix run`, a name of the table and
+`-- --help`, beside a node and a Redis of their own.
 For a full install on a machine with Nix but not NixOS, see
 [installing.md](installing.md#nix).
 
@@ -30,8 +46,8 @@ For a full install on a machine with Nix but not NixOS, see
 
 - **Nix store**: the folder `/nix/store`, where every package lives in a folder named after a hash of
   everything that went into it.
-- **Flake**: `flake.nix`, which names the inputs (nixpkgs, the owner's libraries) and the outputs (the
-  packages, the module); `flake.lock` pins each input to a commit and a hash.
+- **Flake**: `flake.nix`, which names its input (nixpkgs) and the outputs (the packages, the module);
+  `flake.lock` pins the input to a commit and a hash.
 - **Overlay**: a set of replacements in nixpkgs' Haskell packages: a version, a source or a flag of our own.
 - **The public cache**: `cache.nixos.org`, which has every package of nixpkgs already built.
 
@@ -39,14 +55,15 @@ For a full install on a machine with Nix but not NixOS, see
 
 | Output | What it is |
 | --- | --- |
-| `packages.haskoin-store` (`default`) | The store's programs, `-O2` with the specialisation flags of `stack.yaml` on the flake's own packages ("-O1 or -O2") |
+| `packages.haskoin-store` | The store's programs, `-O2` with the specialisation flags of `stack.yaml` on the flake's own packages ("-O1 or -O2") |
 | `packages.haskoin-store-O1` | The same at nixpkgs' `-O1`: built only when asked, in a fraction of the time, to try a change |
 | `packages.bitcoind` | Bitcoin Core, built from source ("The nodes") |
 | `packages.bitcoin-cash-node` | Bitcoin Cash Node, built from source |
 | `packages.valkey` | nixpkgs' Valkey |
 | `packages.openssl`, `curl`, `coreutils` | The tools that the tests need beside the three programs above, for the tests that run in Podman |
+| `lib.x86_64-linux.imageOf COMMIT` | The image of the pod with that commit of this repository in its label. A flake does not know the commits of its submodules, so `scripts/publish-images` gives it; `packages.image` says `unknown` |
 | `checks.haskoin-store` | The store built with its test suite run in the check phase ("Running the tests") |
-| `devShells.default` | GHC with the dependencies of the store and its tests, `cabal-install`, `hpack`, and the three programs of the tests |
+| `devShells.haskoin-store` | GHC with the dependencies of the store and its tests, `cabal-install`, `hpack`, and the three programs of the tests |
 | `formatter` | `nixfmt` |
 | `overlays.default` | The store as `pkgs.haskoin-store` of the user's nixpkgs |
 | `nixosModules.default` (`haskoin-store`) | The store, its node and Valkey as services of NixOS ([nixos.md](nixos.md)) |
@@ -65,15 +82,15 @@ is allowed and untested**: the binary cache holds x86-64 only, so an ARM machine
 - The C of the store (`cbits/`) does not depend on x86-64: it reads numbers byte by byte or with `memcpy`,
   guards its one use of the byte order, and calls `malloc_trim` only with glibc.
 - The store's outputs cannot be evaluated for ARM without an ARM builder (`callCabal2nix` builds each `.cabal`
-  into Nix, and that build is one for ARM). So `nix flake check` covers the machine's own system only, and
+  into Nix, and that build is one for ARM). So a check of the flake covers the machine's own system only, and
   `--all-systems` needs an ARM builder.
 
 ## The settings, as data
 
-`nix/settings.nix` writes the configuration files of the node and of Valkey of a network, from the table
-`nix/networks`: one table, so that the port on which a node listens for peers is the same everywhere. Of the
-table it takes the network, its chain, the node's flag and its peer port. The NixOS module uses it for the units
-of each network ([nixos.md](nixos.md)).
+`nix/store/settings.nix` writes the configuration files of the node and of Valkey of a network, from the table
+[packaging/networks](../packaging/networks) of this repository: one table, so that the port on which a node listens
+for peers is the same everywhere. Of the table it takes the network, its chain, the node's flag and its peer port. The
+NixOS module uses it for the units of each network ([nixos.md](nixos.md)).
 
 | File | Formatter | What is in it |
 | --- | --- | --- |
@@ -86,19 +103,17 @@ network but main, so every option goes in the section, main's too.
 
 ## Running the tests
 
-`nix build .#checks.x86_64-linux.haskoin-store`, or `nix build`, or `nix flake check`, builds the store and runs
-its whole test suite in the check phase, as nixpkgs does for any package, inside Nix's sandbox, with a new
-seed each time. It runs the suite once, in one process, by hspec's own means: `testFlags` of `flake.nix` gives
-`--jobs=12` and the options of the runtime (`+RTS -maxN12 -M8g`), and the examples run side by side. The groups that
-share a node or a Redis run one example at a time, and the tests that measure the whole process run in a child
-process of their own. `haskell-dev test` does not do this: it splits the suite into processes, one example at a time
-in each. The sandbox has no network and no Podman, so the tests start Bitcoin
-Core, Bitcoin Cash Node and Valkey as plain processes, when three variables name the programs by their full paths:
-`HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`. The flake sets all three to its own
-programs, and `nix develop` sets them too. With none set, the tests start the programs in the machine's rootless
-Podman, as under Stack; with only some set, they stop at once, saying which are missing. The passwords of the
-nodes and of Valkey are in
-files that only the user can read, never on a command line.
+`nix build '.?submodules=1#haskoin-store'` builds the store and runs its whole test suite in the check phase, as
+nixpkgs does for any package, inside Nix's sandbox, with a new seed each time. It runs the suite once, in one process,
+by hspec's own means: `testFlags` of `nix/packages.nix` gives `--jobs=12` and the options of the runtime
+(`+RTS -maxN12 -M8g`), and the examples run side by side. The groups that share a node or a Redis run one example at a
+time, and the tests that measure the whole process run in a child process of their own. `haskell-dev test` does not do
+this: it splits the suite into processes, one example at a time in each. The sandbox has no network and no Podman, so
+the tests start Bitcoin Core, Bitcoin Cash Node and Valkey as plain processes, when three variables name the programs
+by their full paths: `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`. The flake sets all three
+to its own programs, and its development shell sets them too. With none set, the tests start the programs in the
+machine's rootless Podman, as under Stack; with only some set, they stop at once, saying which are missing. The
+passwords of the nodes and of Valkey are in files that only the user can read, never on a command line.
 
 It is a slow build, for the release gate. Between releases, `haskell-dev test` in the development shell is the
 check ([development.md](development.md)).
@@ -110,20 +125,20 @@ How it differs from `haskell-dev test` under Stack:
 - The tests read their data by paths relative to the root of the repository, and the check runs in the source
   folder, with the build folder beside it. A test that reads another file of the repository fails here with "does
   not exist" and not under `haskell-dev`.
-- From a checkout, Nix sees only the files that git tracks: a new file must be added to git (`git add -N` is
-  enough). After any change, Nix builds the whole package again from a clean folder.
+- Nix sees only the files that git tracks: a new file must be added to git, in the repository that has it
+  (`git add -N` is enough). After any change, Nix builds the whole package again from a clean folder.
 
 ### haskell-dev with Nix
 
-`nix develop` opens a shell with GHC and the dependencies of the store and of its tests, from the flake's own
-package set (so a machine that trusts the binary cache compiles only the store), `cabal-install`, `hpack`, and
-the three `HASKOIN_TEST_*` variables set. Cabal there downloads nothing: its configuration (`CABAL_CONFIG`) has no
-Hackage, and has `allow-newer`, since the tests use nixpkgs' hspec and QuickCheck. The tests are not run with
-Cabal by hand: `haskell-dev` (jprupp/tools), with `builder = "nix"` in `haskell-dev.toml` as this repository sets
-it, builds through Cabal in that shell, compiling only what changed, and runs the tests in several processes. It
-does not hand the `HASKOIN_TEST_*` variables to the tests, so they start their nodes and Valkey in Podman.
-`--stack` runs one of them with Stack instead. As above, Nix sees only what git tracks (`haskell-dev` stops on
-a Haskell source that git does not know: `git add -N` it).
+`nix develop '.?submodules=1#haskoin-store'` opens a shell with GHC and the dependencies of the store and of its
+tests, from the flake's own package set (so a machine that trusts the binary cache compiles only the store),
+`cabal-install`, `hpack`, and the three `HASKOIN_TEST_*` variables set. Cabal there downloads nothing: its
+configuration (`CABAL_CONFIG`) has no Hackage, and has `allow-newer`, since the tests use nixpkgs' hspec and
+QuickCheck. The tests are not run with Cabal by hand: `haskell-dev` (jprupp/tools), with `builder = "nix"` in
+`haskell-dev.toml` as this repository sets it, finds the flake above the checkout, builds through Cabal in that shell,
+compiling only what changed, and runs the tests in several processes. It does not hand the `HASKOIN_TEST_*` variables
+to the tests, so they start their nodes and Valkey in Podman. `--stack` runs one of them with Stack instead. As above,
+Nix sees only what git tracks (`haskell-dev` stops on a Haskell source that git does not know: `git add -N` it).
 
 ## The binary cache
 
@@ -131,7 +146,7 @@ The project's binary cache holds, for x86-64: the store, both nodes, the Haskell
 itself at `-O2`, the libraries of the development shell, and the files that Nix builds to read the flake (the
 `cabal2nix` outputs). What `cache.nixos.org` serves is not copied, and the store at `-O1` is not in it. Every
 file is signed; Nix checks it against the public key, so the server need not be trusted. The address and the key
-are in `nix/nix-cache`, their one home.
+are in `nix/binary-cache`, their one home; [native/nix-cache](../native/nix-cache) is a copy.
 
 It is published:
 
@@ -141,11 +156,12 @@ It is published:
   two images a build of master compiles the store only: the libraries and the nodes are served;
 - **the nodes alone** (`--nodes`), for a branch that changes them: the tests fetch the nodes from the cache.
 
-`scripts/publish-nix-cache --key FILE --out DIR --commit COMMIT` writes the folder of a commit, signed; it uploads
-nothing, and the maintainer uploads the folder. `scripts/publish-nix-cache --check --commit COMMIT` answers
-whether a machine with an empty Nix store would get the commit's outputs from the published cache without
-compiling, and names what it would build otherwise; it needs no key. Nothing is deleted from the cache, so every
-release stays installable without compiling. `--help` has the details.
+The script is in jprupp/haskoin, and its commits are of that repository: what the cache holds is a commit of the store
+with those of the libraries beside it. `scripts/publish-nix-cache --key FILE --out DIR --commit COMMIT` writes the
+folder of a commit, signed; it uploads nothing, and the maintainer uploads the folder.
+`scripts/publish-nix-cache --check --commit COMMIT` answers whether a machine with an empty Nix store would get the
+commit's outputs from the published cache without compiling, and names what it would build otherwise; it needs no key.
+Nothing is deleted from the cache, so every release stays installable without compiling. `--help` has the details.
 
 To use it with the machine's Nix, put them in `/etc/nix/nix.conf` and restart `nix-daemon` (the daemon of a
 multi-user install takes a new substituter only from its own settings, or from a trusted user):
@@ -160,8 +176,8 @@ fallback = true
 packages as it would without the cache, and an outage only means a longer build. A trusted user, or a single-user
 install, can give these as `--option` on the command line instead. On NixOS,
 the module adds them with one option ([nixos.md](nixos.md), "The binary cache"). The cache serves a package only
-to a build that asks for the same store path: a release's tag, or a commit whose files of the store's source
-(`storeSource` of `flake.nix`) and `flake.lock` are those of a release.
+to a build that asks for the same store path: a release's tag, or a commit where the files that the build reads (the
+store's, the libraries', `nix/` and `flake.lock`) are those of a release.
 
 ### The binary cache for development
 
@@ -179,15 +195,16 @@ Otherwise Nix prints "ignoring untrusted flake configuration setting" and builds
 
 ## The flake
 
-nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4. Stack
-follows the newest nightly of Stackage, with GHC 9.14.2, so the two builds
-prove both ends of the bounds of `package.yaml`. The overlay replaces:
+nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4. `nix/packages.nix` says what sets each package of the project
+apart, `nix/hackage.nix` has the packages of others that nixpkgs lacks or has too old, and `nix/haskell.nix` makes
+one set of Haskell packages of both. Stack follows the newest nightly of Stackage, with GHC
+9.14.2, so the two builds prove both ends of the bounds of `package.yaml`. The set replaces:
 
 | Package | Why |
 | --- | --- |
-| haskoin-core, haskoin-client, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
-| statsd-rupp, sediment, nqe, testbed, time-manager | nixpkgs has older or none |
-| warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
+| haskoin-core, haskoin-client, warpy, warpy-server, secp256k1-haskell, statsd-rupp, sediment, nqe, testbed and the project's other libraries | as they are in `repos/`, beside the store |
+| time-manager 0.4.2 | the store's lower bound; nixpkgs has 0.3.2 |
+| warp 3.4.17, network 3.2.12.0 | the versions that take those two; nixpkgs has 3.4.15 and 3.2.9.0 |
 | http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it) |
 | recv 0.1.4 | the store's lower bound: it takes its buffers in GHC's heap; nixpkgs has 0.1.2 |
 | warp, tls | without their tests (below) |
@@ -195,16 +212,16 @@ prove both ends of the bounds of `package.yaml`. The overlay replaces:
 Details:
 
 - Hackage packages come by the hash of their archive (`callHackageDirect`): nixpkgs' copy of the Hackage
-  index is older than fast-logger 3.2.9.
+  index is older than some of them.
 - A Hackage revision (a new `.cabal` that widens bounds) must be named with the hash of its `.cabal`.
-- cabal2nix takes `libsecp256k1` for the old Haskell package `secp256k1`, which nixpkgs marks broken:
+- cabal2nix takes the C library `libsecp256k1` for the Haskell package `secp256k1`, an old binding:
   secp256k1-haskell is given nixpkgs' C library by hand.
 - warp (its tests call `curl`, which its build lacks) and tls (randomised tests of session resumption) are
-  built without their tests. Every other library that the overlay builds runs its tests.
+  built without their tests, and so is recv. The libraries of the project are built here without theirs too: each has
+  a check of its own that runs them.
 - The store's source is the files the build reads, so a change of `docs/` or `scripts/` builds nothing;
   `README.md` and `CHANGELOG.md` are in it, since Cabal installs them.
 - The store is built once, with `justStaticExecutables` (the programs, no library, no reference to GHC).
-
 
 ## The nodes
 
@@ -223,12 +240,11 @@ node:
 | Compiled in | bitcoind, bitcoin-cli, wallet (SQLite), ZeroMQ, NAT-PMP and PCP (off at run time) | bitcoind and bitcoin-cli, wallet (Berkeley DB 5.3), ZeroMQ |
 | Left out | GUI, tests, bench, fuzzing, every other program than the two, multiprocess, external signer, tracepoints | GUI, tests, bench, bitcoin-tx, seeder, consensus library, UPnP and NAT-PMP, QR codes, D-Bus, manual pages |
 
-The reasons for each flag are comments in haskoin-core's `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`,
-which the flake imports from the pinned haskoin-core: one copy of the nodes for the packages, the
-NixOS module and the tests.
+The reasons for each flag are comments in `nix/nodes/bitcoind.nix` and `nix/nodes/bitcoin-cash-node.nix`: one copy
+of the nodes for the packages, the NixOS module and the tests.
 
 Bitcoin Core is nixpkgs' package with other flags, checked against the builders' signatures of `SHA256SUMS`;
-`nix/bitcoind.nix` can take another version and its SHA-256, for a release that nixpkgs does not have yet.
+`nix/nodes/bitcoind.nix` can take another version and its SHA-256, for a release that nixpkgs does not have yet.
 Bitcoin Cash Node is built from the commit of its tag; the signed `SHA256SUMS` name a source archive that is
 published nowhere, so Nix pins the hash of the source tree.
 
@@ -240,24 +256,19 @@ for, to try a change quickly.
 
 ## Pins in two places
 
-Stack and Nix may build different versions of the packages of others: Stack follows the newest nightly, Nix
-the newest NixOS. The owner's libraries must be the same in both: their commits are in `stack.yaml` and in
-`flake.nix` (and `flake.lock`). The versions of the programs of the tests are in the flake and in `release` of
-`test/Haskoin/Store/Services.hs`. `scripts/check-nix-pins` compares them, and exits 1 with a line for each
-problem:
+Stack and Nix build the project's own packages from the same folders, `repos/`, so those cannot differ. The packages
+of others may: Stack follows the newest nightly, Nix the newest NixOS. The versions of the programs of the tests are
+in the flake and in `release` of `test/Haskoin/Store/Services.hs`. `scripts/check-nix-pins` of jprupp/haskoin compares
+them, and exits 1 with a line for each problem:
 
-1. the owner's libraries: the commit or the version in `stack.yaml` against `flake.nix`;
-2. each Hackage version that `flake.nix` builds, against Stack's plan: a difference is only a note;
-3. each Hackage extra-dep of `stack.yaml`, against what Nix builds: a difference is only a note;
-4. each revision of Hackage that `flake.nix` applies, against the hash of the `.cabal` in `stack.yaml.lock`,
+1. each Hackage version that `nix/hackage.nix` builds, against Stack's plan: a difference is only a note;
+2. each Hackage extra-dep of `stack.yaml`, against what Nix builds: a difference is only a note;
+3. each revision of Hackage that `nix/hackage.nix` applies, against the hash of the `.cabal` in `stack.yaml.lock`,
    when both build the same version;
-5. the versions of the flake's `test-programs` (Bitcoin Core, Bitcoin Cash Node, Valkey), against `release` of
+4. the versions of the programs of the tests (Bitcoin Core, Bitcoin Cash Node, Valkey), against `release` of
    `Haskoin.Store.Services`;
-6. the hash of each node's archive in `native/versions`, against the list of its release.
+5. the hash of each node's archive in `native/versions`, against the list of its release.
 
-It needs `stack` and `nix`. Run it after any change
-of a pin on either side: a new release of haskoin-core, haskoin-client, warpy,
-warpy-server, testbed or secp256k1-haskell (then `nix flake update
-haskoin-core` and the like after the change in `flake.nix`), a new extra-dep, a new node at
-a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the
-one job of CI has no Nix.
+It needs `stack` and `nix`. Run it after any change of a pin on either side: a new nixpkgs or snapshot, a new
+extra-dep, a new node at a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the one job of CI has
+no Nix.

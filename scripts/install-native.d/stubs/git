@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# A stand-in for git, which the script only looks for: Nix runs it.
+echo "stub git: unexpected $*" >&2
+exit 2

@@ -7,17 +7,20 @@
 #   scripts/publish-images
 #   scripts/publish-images --pre-release [COMMIT]
 #
+# The flake of jprupp/haskoin builds them, from its last commit, which must
+# record the commit of this repository (scripts/workspace-flake); both must be
+# on GitHub.
+#
 # From the commit of the checkout, which must have no change and be the
 # release's tag:
 #
-#   1. the image (nix build .#image) is copied to ghcr.io/jprupp/haskoin-store
+#   1. the image is copied to ghcr.io/jprupp/haskoin-store
 #      with the tags VERSION, 3 and latest (VERSION from package.yaml; 3 is
 #      the major series, the tag of the Quadlet files' Image=, which
 #      podman-auto-update follows). VERSION is never pushed again: if it is
 #      published with another image the script stops; 3 and latest move to
 #      it.
-#   2. the six tarballs haskoin-store-quadlet-NET.tar.gz (nix build
-#      .#quadlet-tarballs) are uploaded to the GitHub release vVERSION as
+#   2. the six tarballs haskoin-store-quadlet-NET.tar.gz are uploaded to the GitHub release vVERSION as
 #      assets, with gh; one already there is replaced.
 #
 # With --pre-release, before the release of the series 3, it publishes the
@@ -81,6 +84,10 @@ else
     || die "HEAD is not the release's tag v$version"
 fi
 
+flake=$("$here/scripts/workspace-flake" "$commit")
+# the image with this commit in its label, by which scripts/install-pod finds the pod's files
+imageOf="(builtins.getFlake \"$flake\").lib.x86_64-linux.imageOf \"$commit\""
+
 # content ARGS: the content ID of an image (above), without sha256:
 content() {
   local config
@@ -106,7 +113,7 @@ visibility() {
 if [ -n "$pre" ]; then
   tag=master-${commit:0:12}
   echo "building the image of $commit" >&2
-  image=$(nix build --no-link --print-out-paths --no-write-lock-file "git+file://$here?rev=$commit#image")
+  image=$(nix build --no-link --print-out-paths --expr "$imageOf")
   archive=$work/image.tar
   "$image" > "$archive" 2> /dev/null
   echo "$repo:$tag: pushing" >&2
@@ -123,13 +130,10 @@ fi
 
 # from the commit, not the working tree, which may change meanwhile
 echo "building the image and the tarballs of $version" >&2
-mapfile -t outs < <(nix build --no-link --print-out-paths --no-write-lock-file \
-  "git+file://$here?rev=$commit#image" "git+file://$here?rev=$commit#quadlet-tarballs")
-[ "${#outs[@]}" -eq 2 ] || die "nix built ${#outs[@]} outputs, not 2"
-image=${outs[0]}
-tarballs=${outs[1]}
+image=$(nix build --no-link --print-out-paths --expr "$imageOf")
+tarballs=$(nix build --no-link --print-out-paths --no-write-lock-file "$flake#quadlet-tarballs")
 
-# the image is a stream (nix/image.nix): its archive written out for skopeo
+# the image is a stream (nix/store/image.nix): its archive written out for skopeo
 archive=$work/image.tar
 "$image" > "$archive" 2> /dev/null
 id=$(content "docker-archive:$archive")

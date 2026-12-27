@@ -3,11 +3,13 @@
 A check is a function that raises an exception when it fails. After a
 failure the rest are not run, since each builds on the one before, and the
 summary shows them as skipped; unless the checks are independent
-(stop=False).
+(stop=False). And where the tests find the flake.
 """
 
+import subprocess
 import time
 import traceback
+from pathlib import Path
 
 
 def log(message):
@@ -16,6 +18,17 @@ def log(message):
 
 def minutes(seconds):
     return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
+
+
+def workspace_flake(repo):
+    """The address of the flake that builds this checkout (scripts/workspace-flake)."""
+    return subprocess.run([str(Path(repo) / "scripts/workspace-flake")], check=True, stdout=subprocess.PIPE,
+                          text=True).stdout.strip()
+
+
+def workspace(repo):
+    """The checkout of jprupp/haskoin that this one is a submodule of."""
+    return Path(workspace_flake(repo).removeprefix("git+file://").partition("?")[0])
 
 
 class Checks:

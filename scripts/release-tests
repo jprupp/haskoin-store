@@ -74,7 +74,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE / "release-tests.d"))
 
-from checks import Checks, log  # noqa: E402
+from checks import Checks, log, workspace  # noqa: E402
 from native_vm import NativeVm  # noqa: E402
 from nix_probe_vm import NixProbeVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
@@ -99,8 +99,8 @@ class Test:
 
 TESTS = [
     Test("pins", "run", "15 s",
-         "flake.nix and flake.lock pin the same libraries, Hackage versions and test programs (testbed, "
-         "nodes, Valkey) as stack.yaml and the tests expect (scripts/check-nix-pins)"),
+         "the Nix flake builds the Hackage packages and the test programs (nodes, Valkey) that stack.yaml and the "
+         "tests expect (scripts/check-nix-pins of jprupp/haskoin)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
@@ -218,7 +218,7 @@ def cmd_list(_args):
 
 
 def cmd_pins(_args):
-    return subprocess.run([str(HERE / "check-nix-pins")]).returncode
+    return subprocess.run([str(workspace(REPO) / "scripts/check-nix-pins")]).returncode
 
 
 def cmd_mirror_model(_args):
@@ -312,7 +312,7 @@ def make_parser():
                                 epilog="docs/testing.md says more.")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="every test, what it proves and how long it takes").set_defaults(fn=cmd_list)
-    sub.add_parser("pins", help="scripts/check-nix-pins").set_defaults(fn=cmd_pins)
+    sub.add_parser("pins", help="scripts/check-nix-pins of jprupp/haskoin").set_defaults(fn=cmd_pins)
     sub.add_parser("mirror-model", help="scripts/check-mirror.sh longer").set_defaults(fn=cmd_mirror_model)
     q = sub.add_parser("shuffled-listings", help="the specs that use folders, each folder listed in many orders")
     q.add_argument("--orders", type=int, default=40, help="how many orders (default 40)")

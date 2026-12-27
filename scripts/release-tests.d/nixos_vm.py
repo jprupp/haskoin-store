@@ -1,7 +1,8 @@
 """nixos-native: the NixOS module of the flake, the services of the machine
 (nixosModules.default), in a virtual machine of NixOS 26.11 that NixOS's
-test framework makes from this machine's Nix (NAME.nix, whose header says
-what it proves; NAME.py is its script).
+test framework makes from this machine's Nix. The flake of jprupp/haskoin has
+the test: nix/store/nixos-native-test.nix there, whose header says what it
+proves, and nixos-native-test.py, its script.
 
 The framework builds the machine, its three specialisations and their images
 with the machine's Nix, from the checkout as it is (the files that git
@@ -22,9 +23,7 @@ import subprocess
 import tempfile
 import time
 
-from checks import Checks, log
-
-EXPR = "(import ./scripts/release-tests.d/{}.nix {{ flake = builtins.getFlake (toString ./.); }}).driver"
+from checks import Checks, log, workspace_flake
 
 TITLES = {
     "nixos-native": ("the NixOS module, in NixOS 26.11",
@@ -57,9 +56,9 @@ class NixosVm:
 
     def build(self):
         subprocess.run(
-            ["nix", "build", "--impure", "--max-jobs", str(self.max_jobs), "--cores", "8",
-             "--out-link", str(self.run / "driver"), "--expr", EXPR.format(self.name)],
-            cwd=self.repo, check=True)
+            ["nix", "build", "--max-jobs", str(self.max_jobs), "--cores", "8",
+             "--out-link", str(self.run / "driver"), f"{workspace_flake(self.repo)}#{self.name}-driver"],
+            check=True)
 
     def drive(self):
         tmp = tempfile.mkdtemp(prefix="n", dir=self.run.parent.parent)

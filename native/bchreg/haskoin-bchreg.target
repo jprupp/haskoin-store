@@ -1,4 +1,4 @@
-# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+# Written by scripts/install-native from native/ of haskoin-store.
 [Unit]
 Description=haskoin-store on Bitcoin Cash regtest
 

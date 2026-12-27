@@ -16,8 +16,7 @@ cabal.project.local
 cabal.project.local~
 .ghc.environment.*
 
-# The work folders of scripts/coverage.sh and of the release build
-.stack-work-cov/
+# The work folder of the release build
 .stack-work-release/
 # the bytecode that Python writes beside tools/hsq
 __pycache__/

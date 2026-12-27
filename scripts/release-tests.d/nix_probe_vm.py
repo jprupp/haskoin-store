@@ -27,7 +27,7 @@ from nix_recipe import (BITCOIN_CLI, HOURS, PORT, STEP2, STEP3, STEP3_COMMAND, S
                         STEP8, STEP10, UNITS)
 from vm import DISTROS, Machine
 
-STEP1 = """sudo dnf install -y nix nix-daemon jq
+STEP1 = """sudo dnf install -y nix nix-daemon git jq
 sudo systemctl enable --now nix-daemon
 """
 

@@ -126,7 +126,7 @@ data Launcher = Launcher
 -- | The 'Launcher' of the services of the suite: the program of the flake
 -- ('programPath'), which reads the file of its configuration where it is
 -- and is stopped with @SIGTERM@; or the podman of the tests and the same
--- program of the package's flake, fetched into the volume of Nix of
+-- program of the flake, fetched into the volume of Nix of
 -- testbed ("Testbed.Container.Flake"), run from there on testbed's small
 -- base image, given the file of the configuration by a mount, and removed
 -- at the end.

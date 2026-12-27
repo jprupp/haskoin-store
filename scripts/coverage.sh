@@ -6,7 +6,7 @@
 #   scripts/coverage.sh            build, run every test, report
 #   scripts/coverage.sh --report   report again from the last run
 #
-# The build has a work folder of its own, .stack-work-cov, so that it does
+# The build has a work folder of its own, .stack-work/coverage-build, so that it does
 # not throw away the objects of `haskell-dev` or of the release build: a
 # build with coverage compiles every module again. It builds without
 # optimisation, as `haskell-dev` does.
@@ -25,17 +25,17 @@
 # COVERAGE_TIMEOUT seconds (default 3600). The tests need what
 # `haskell-dev test` needs: testbed and its containers.
 #
-# The report is in .stack-work-cov/coverage: report.txt for each module, and
+# The report is in .stack-work/coverage-build/coverage: report.txt for each module, and
 # html/ for each line.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root=$(pwd)
-work=.stack-work-cov
+work=.stack-work/coverage-build
 out="$work/coverage"
 
 build() {
-  stack build --work-dir "$work" --fast --ghc-options=-j4 --coverage --test --no-run-tests
+  stack build haskoin-store --work-dir "$work" --fast --ghc-options=-j4 --coverage --test --no-run-tests
 }
 
 # The shares of the test suite, one per line, as --match patterns: each

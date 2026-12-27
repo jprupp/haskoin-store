@@ -1,8 +1,8 @@
 """coreos-vm: Fedora CoreOS (stable stream), booted by Ignition (spec of the distribution packages, section 10 and
 "Tests"). The configuration of the boot is the Butane example of btcreg (coreos/haskoin-btcreg.bu), merged into
 the test's own (an SSH key for the user core, Zincati masked so that the machine does not reboot under the test),
-turned into Ignition by Butane (from the flake's pinned nixpkgs) and handed to QEMU as firmware configuration. Nothing
-is installed by hand. The pod's image and the Quadlet files of the script come from ghcr.io and GitHub as for a
+turned into Ignition by Butane (of the nixpkgs that the flake pins) and handed to QEMU as firmware configuration.
+Nothing is installed by hand. The pod's image and the Quadlet files of the script come from ghcr.io and GitHub as for a
 user (the script itself is served from this computer: the checkout's, which GitHub does not have yet).
 
   1 the example only: the pod runs and the store is healthy at 101 blocks, with no command typed
@@ -24,7 +24,7 @@ import shlex
 import subprocess
 import time
 
-from checks import Checks, log
+from checks import Checks, log, workspace_flake
 from package_bases import coreos_image
 from pod_vm import PORTS, PodVm
 from vm import Distro, Machine, die_with_parent, free_port
@@ -100,10 +100,12 @@ class CoreosVm(PodVm):
         out.write_bytes(self.butane_run(test.encode(), work, files=work))
 
     def butane_run(self, text, work, files=None):
-        # Butane of the flake's pinned nixpkgs, built apart: Nix's own messages on stderr are not Butane's warnings
+        # Butane of the nixpkgs that the flake pins, built apart: the messages of Nix on stderr are no
+        # warnings of Butane
         if not getattr(self, "butane_bin", None):
-            out = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", str(self.repo),
-                                  "nixpkgs#butane"], cwd=self.repo, check=True, capture_output=True, text=True)
+            build = ["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", workspace_flake(self.repo),
+                     "nixpkgs#butane"]
+            out = subprocess.run(build, check=True, capture_output=True, text=True)
             self.butane_bin = out.stdout.split()[-1] + "/bin/butane"
         cmd = [self.butane_bin, "--strict"] + (["--files-dir", str(files)] if files else [])
         r = subprocess.run(cmd, input=text, capture_output=True, cwd=work)

@@ -7,13 +7,13 @@
 -- Portability : POSIX
 --
 -- The Quadlet files of the Podman pods, @quadlet\/NET\/@, read as text and
--- checked against the table of the networks (@nix\/networks@) and what
+-- checked against the table of the networks (@packaging\/networks@) and what
 -- @docs\/pod.md@ promises of them: the ports that each pod publishes, and
 -- no other, none shared by two networks; one image, followed by its major
 -- series; the store's start and its refusal of a database; one set of files
 -- for a user and for root. That the files are those that
 -- @scripts\/generate-quadlet@ writes, and that Quadlet's own dry run takes
--- them, are checks of the flake (@nix\/pod-checks.nix@).
+-- them, are checks of the flake of jprupp\/haskoin (@nix\/store\/pod-checks.nix@).
 --
 -- The units of the distribution packages, @packaging\/quadlet\/@, are
 -- checked the same way: each package's files, its names and ports from the
@@ -262,14 +262,14 @@ pods = do
       names <- listDirectory dir
       mapM (\f -> (f,) . entries <$> readFile (dir </> f)) names
 
--- | The rows of @nix\/networks@.
+-- | The rows of @packaging\/networks@.
 table :: IO [Row]
-table = map row . filter isRow . lines <$> readFile "nix/networks"
+table = map row . filter isRow . lines <$> readFile "packaging/networks"
   where
     isRow l = not (all isSpace l) && not ("#" `isPrefixOf` l)
     row l = case words l of
       [n, c, _, p, r, ri, a, pub] -> Row n c (read p) (read r) (read ri) (read a) (pub == "yes")
-      _ -> error ("nix/networks: a row of eight columns, not " <> l)
+      _ -> error ("packaging/networks: a row of eight columns, not " <> l)
 
 -- | The entries of a unit file, in order: a key repeated is a list.
 entries :: String -> Entries

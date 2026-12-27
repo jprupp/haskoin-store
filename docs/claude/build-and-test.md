@@ -62,7 +62,7 @@ Read this when you build, run or write tests.
 - A change of the pod's Quadlet files: check what Quadlet writes with
   `scripts/generate-quadlet`, then the flake checks `quadlet-generated` and
   `quadlet-dryrun`; try them for real in `scripts/release-tests pod-vm`.
-- The NixOS module (`nix/nixos-native.nix`, `nixosModules.default`): check it
+- The NixOS module (`nix/store/nixos-native.nix` of jprupp/haskoin, `nixosModules.default`): check it
   with the NixOS test of `scripts/release-tests` (`scripts/release-tests list`).
 - The NixOS test driver, run by hand, keeps the machine's disk in
   `XDG_RUNTIME_DIR` (`/run/user`, RAM): set it and `TMPDIR` to a short folder

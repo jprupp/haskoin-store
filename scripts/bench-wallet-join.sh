@@ -4,7 +4,7 @@
 #
 #   scripts/bench-wallet-join.sh OUT.md [OPTIONS of wallet-join ...] [-- RTS flags]
 #
-# Build first: stack build --bench --no-run-benchmarks. OUT.md is the table of
+# Build first: stack build haskoin-store --bench --no-run-benchmarks. OUT.md is the table of
 # the result. The block files of the chain are kept in
 # ~/.cache/haskoin-work/bench-data and written on the first run. Set
 # VALKEY_MB to give Valkey another size (4096).
@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = "--" ]; then shift; rts=("$@"); break; fi
   args+=("$1"); shift
 done
-valkey=$(nix build .#valkey --no-link --print-out-paths 2>/dev/null)
+valkey=$(nix build "$(scripts/workspace-flake)#valkey" --no-link --print-out-paths 2>/dev/null)
 bin=$(stack path --dist-dir 2>/dev/null)/build/haskoin-store-bench/haskoin-store-bench
 scratch=$(mktemp -d)
 "$valkey/bin/valkey-server" --port 0 --unixsocket "$scratch/valkey.sock" --unixsocketperm 777 \

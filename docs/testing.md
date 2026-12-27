@@ -16,7 +16,7 @@ haskell-dev docs
 
 **At the code freeze before a release**, run the deep suite: the release build with Stack and
 `scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack tests, and no
-`nix build` or `nix flake check` (their check phase runs the whole suite again, slowly).
+`nix build` of the store (its check phase runs the whole suite again, slowly).
 
 Every tier, with its command and when it runs, is in the table [below](#every-tier-fastest-first). GitHub's CI runs
 one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packages.
@@ -51,7 +51,7 @@ The Nix check has no shares: it runs the whole suite in one process.
 | [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
 | [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | each push to a pull request, and to `master` |
 | [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | to see CI's verdict before a pull request |
-| [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix build`, `nix flake check` | Nix with flakes | to test a commit without Stack |
+| [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix build '.?submodules=1#haskoin-store'` | Nix with flakes | to test a commit without Stack |
 | [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | after a change to the mirror |
 | [Coverage](#coverage) | `scripts/coverage.sh` | as tier 2 | to see which lines the tests run |
 | [8. The release tests](#8-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | at the code freeze of a release |
@@ -129,14 +129,14 @@ Between releases, before each push to `master`, the maintainer runs, in this ord
 | The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
-No Stack tests and no `nix build` or `nix flake check` (their check phase runs the whole suite again) are
-part of it. A change to the flake or to the pins may add:
+No Stack tests and no `nix build` of the store (its check phase runs the whole suite again) are part of it. A change
+to the flake or to the pins may add:
 
 | Step | Command | What it proves |
 | --- | --- | --- |
 | Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more |
-| The pins | `scripts/check-nix-pins` | the flake pins the same commits of the owner's libraries as Stack, and the programs in the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
-| The flake | `nix flake check --no-build` | every output of the flake evaluates |
+| The pins | `scripts/check-nix-pins`, in jprupp/haskoin | the flake builds the packages of others as Stack does or says where not, and has the programs in the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
+| The flake | `nix flake check --no-build '.?submodules=1'`, in jprupp/haskoin | every output of the flake evaluates |
 
 **What it proves:** that a push is sound, nearly: CI uses Ubuntu's libraries and a 4-processor machine, where a test
 that depends on timing can behave otherwise. Nothing of a virtual machine.
@@ -147,7 +147,8 @@ that depends on timing can behave otherwise. Nothing of a virtual machine.
 pull request, each push to `master` and on demand, on Ubuntu 26.04 with the C libraries that Ubuntu packages, by the
 owner's decision: no Nix, no pod, no install is to be added to it. In order:
 
-1. `check-stack-paths`: `stack.yaml` names no folder outside the repository.
+1. A clone of [jprupp/haskoin](https://github.com/jprupp/haskoin), which has the `stack.yaml`, with the newest
+   `master` of every package and this commit of the store in place of its own.
 2. The libraries of Ubuntu: `libsecp256k1-dev pkg-config zlib1g-dev`.
 3. Stack's cache restored (below).
 4. The dependencies, the package with its suite, and the Haddock documentation, built with Stack, each a step of its
@@ -173,7 +174,7 @@ runner; without it, in a rootless Podman container, where the tests run Podman i
 
 ```sh
 ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" \
-  --docs ~/Source/haskoin-store
+  --docs ~/Source/haskoin/repos/haskoin-store
 ```
 
 Its README, in jprupp/tools, gives every option. One machine is kept for each kind of job, so its caches stay between
@@ -185,11 +186,11 @@ more programs installed than the workflow names.
 ## 7. The suite built by Nix
 
 ```sh
-nix build            # builds the store; its check phase runs the whole suite
-nix flake check      # every check of the flake, among them checks.haskoin-store
+nix build '.?submodules=1#haskoin-store'     # builds the store; its check phase runs the whole suite
 ```
 
-The check `checks.haskoin-store` builds the test program from the flake, with the same package set and flags as the
+Run it at the top of a clone of [jprupp/haskoin](https://github.com/jprupp/haskoin), whose flake builds the store
+([nix.md](nix.md)). It builds the test program from the flake, with the same package set and flags as the
 store it ships, and runs it in the check phase of the build, in one process: the examples run side
 by side (hspec's `--jobs`), the groups that share a node or a Redis one example at a time. No Stack. This is the slow
 way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
@@ -198,13 +199,14 @@ cases, and only the files that git tracks.
 
 **What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
 
-On x86-64 the flake also has the 16 checks of `nix/pod-checks.nix`: of the pod ([pod.md](pod.md)), the packages
+On x86-64 the flake also has the 16 checks of its `nix/store/pod-checks.nix`, each
+`nix build '.?submodules=1#checks.x86_64-linux.NAME'`: of the pod ([pod.md](pod.md)), the packages
 ([packages.md](packages.md)) and the native installer ([installing.md](installing.md)). Only `image-contents` needs
 the store and the image built; the others are quick without them:
 
 - `quadlet-generated`: the files of `quadlet/`, `packaging/quadlet/`, `coreos/` and `microos/` are those
-  that `nix/quadlet.nix` writes from `nix/networks` (`scripts/generate-quadlet` writes them again).
-- `native-generated`: the files of `native/` are those that `nix/native.nix` writes (the same script writes them
+  that `nix/store/quadlet.nix` writes from `packaging/networks` (`scripts/generate-quadlet` writes them again).
+- `native-generated`: the files of `native/` are those that `nix/store/native.nix` writes (the same script writes them
   again).
 - `packages-quadlet-dryrun`: Podman's Quadlet generator reads the units of the distribution packages, laid out as
   the packages and the administrator's drop-ins install them.
@@ -226,7 +228,7 @@ the store and the image built; the others are quick without them:
   `--dry-run`, Podman 5 and 6, the script piped and cut short, and that no password reaches the output; and
   the package path (`docs/packages.md`) against stubs of `apt-get`, `dnf`, `dpkg-query` and `rpm`: each target
   and not-target, `--pre-release`, no release yet, Fedora CoreOS and other image-based systems.
-  Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet`.
+  Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet packaging/networks packaging/quadlet`.
 - `install-native-shellcheck`: `scripts/install-native` and its tests pass shellcheck, with no line of 120
   characters or more.
 - `install-native-stubs`: `scripts/install-native.d/test` runs the native installer against stubs of `nix`,
@@ -272,8 +274,8 @@ scripts/coverage.sh            # build, run every test, report
 scripts/coverage.sh --report   # the report again, from the last run
 ```
 
-It builds the store with coverage in its own work folder, `.stack-work-cov`, runs the whole suite, and prints the
-share of each module that the tests ran. [coverage.md](coverage.md), "How to measure the tests", says more.
+It builds the store with coverage in its own work folder, `.stack-work/coverage-build`, runs the whole suite, and
+prints the share of each module that the tests ran. [coverage.md](coverage.md), "How to measure the tests", says more.
 
 ## 8. The tests before a release
 
@@ -342,10 +344,10 @@ is deleted at its end, unless `--keep`. The virtual machines run one at a time.
 A change to the packages ([packages.md](packages.md)), the install script or the Butane examples has fast checks of
 its own. None builds the store, and none belongs to the deep suite:
 
-- Flake checks, each `nix build .#checks.x86_64-linux.NAME`: `quadlet-generated` (the generated files are what
-  `nix/quadlet.nix` writes), `packages-quadlet-dryrun` (Quadlet reads the packaged units), `packaging-refresh` and
-  `packaging-shellcheck` (the package scripts, against stubs), `install-pod-stubs`, `install-pod-targets` and
-  `install-pod-shellcheck` (the install script), and `coreos-butane` (the Butane examples).
+- Flake checks, each `nix build '.?submodules=1#checks.x86_64-linux.NAME'`: `quadlet-generated` (the generated files
+  are what `nix/store/quadlet.nix` writes), `packages-quadlet-dryrun` (Quadlet reads the packaged units),
+  `packaging-refresh` and `packaging-shellcheck` (the package scripts, against stubs), `install-pod-stubs`,
+  `install-pod-targets` and `install-pod-shellcheck` (the install script), and `coreos-butane` (the Butane examples).
 - `packaging/check`, long, so run it as a job (`job run packaging-check -- packaging/check`, `job` of jprupp/tools):
   it builds the packages in containers with a stand-in image and tests `packages-build`, `packages-repo`,
   `packages-publish`, `packages-hooks` and, for each of the seven targets, `packages-install` (the repository added as

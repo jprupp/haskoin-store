@@ -2,16 +2,16 @@
 # Installs haskoin-store as services of this machine, with no containers (docs/installing.md); --help lists its flags:
 #   curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-native \
 #     | sudo bash -s -- --nix
-# --nix: the store, the node and Valkey from the flake, in Nix profiles. --store PATH: the store you built, the node
-# from its release archive (hash in native/versions), Valkey from the distribution. The units and settings are
-# native/NET/ of the version installed (nix/native.nix writes them). One block, closed on its last line: a download
-# cut short runs nothing.
+# --nix: the store, the node and Valkey from the flake of jprupp/haskoin, in Nix profiles. --store PATH: the store you
+# built, the node from its release archive (hash in native/versions), Valkey from the distribution. The units and
+# settings are native/NET/ of the version installed (scripts/generate-quadlet writes them). One block, closed on its
+# last line: a download cut short runs nothing.
 {
 usage() {
   cat >&2 << 'EOF'
 Usage: install-native --nix|--store PATH [FLAGS]   or: curl -fsSL URL | sudo bash -s -- [FLAGS]
 Installs haskoin-store as systemd services, one target for each network (docs/installing.md). Run it as root.
-  --nix                  the store, the node and Valkey from haskoin-store's flake (Nix installed if missing)
+  --nix                  the store, the node and Valkey from Nix (installed if missing, and git)
   --store PATH           the store you built; the node from its release archive, Valkey from the distribution
   --networks "btc bch"   btc bch btctest4 bchtest4 btcreg bchreg [btc]
   --version TAG          the release whose files and flake it takes [the latest release]
@@ -106,9 +106,9 @@ build() {
   local p=$root/nix/var/nix/profiles/${profile[$1]} old
   old=$(readlink "$p" 2> /dev/null || true) step="building $2 with Nix"
   act nix --extra-experimental-features 'nix-command flakes' build --no-link --profile "$p" \
-    --option extra-substituters "$(sed -n 's/^url  *//p' "$tmp/nix/nix-cache")" \
-    --option extra-trusted-public-keys "$(sed -n 's/^key  *//p' "$tmp/nix/nix-cache")" \
-    --option fallback true "github:jprupp/haskoin-store/$ver#$2"
+    --option extra-substituters "$(sed -n 's/^url  *//p' "$tmp/native/nix-cache")" \
+    --option extra-trusted-public-keys "$(sed -n 's/^key  *//p' "$tmp/native/nix-cache")" \
+    --option fallback true "$flake#$2"
   [ "$(readlink "$p" 2> /dev/null || true)" = "$old" ] || pch[$1]=yes
   # shellcheck disable=SC2046 # one path a word
   [ "$selinux" = no ] || [ "$dry" = yes ] || act restorecon -R $(nix --extra-experimental-features nix-command \
@@ -137,6 +137,7 @@ programs() {
     [ -n "${ored[$n]}" ] || own_valkey=yes; done
   if [ "$how" = nix ]; then
     getnix
+    command -v git > /dev/null || pkg git # Nix fetches the flake with it
     if [ "$selinux" = yes ]; then
       step="labelling /nix/store for SELinux"
       rule bin_t '/nix/store/[^/]+/s?bin(/.*)?'; rule lib_t '/nix/store/[^/]+/lib(/.*)?'
@@ -326,9 +327,12 @@ main() {
     [[ $latest =~ /releases/tag/([^/]+)$ ]] || die "haskoin-store has no release yet: give --version master"
     ver=${BASH_REMATCH[1]}
   fi
+  # the flake has haskoin-store as a submodule, and a tag for each of its releases
+  flake="git+https://github.com/jprupp/haskoin?submodules=1"
+  [ "$ver" = master ] || flake+="&ref=refs/tags/haskoin-store-$ver"
   step="downloading the files of $ver"
   fetch native/versions
-  fetch nix/nix-cache
+  fetch native/nix-cache
   for n in $nets; do
     for f in bitcoin.conf valkey.conf "haskoin-$n".target "haskoin-$n"-{store,node,valkey}.service; do
       fetch "native/$n/$f"; done

@@ -4,10 +4,10 @@ docs/pod.md, in a fresh virtual machine, from nothing to a deleted machine.
 pod-vm ubuntu: for one user (rootless) on Ubuntu 26.04. pod-vm fedora: for
 the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
 
-  1. The image of this checkout (nix build .#image, on the host) loaded into
+  1. The image of this checkout (the flake's image, built on the host) loaded into
      the machine's Podman and tagged ghcr.io/jprupp/haskoin-store:3, as a
      pull would leave it; nothing is pulled from a registry.
-  2. The Quadlet tarballs of btcreg and bchreg (nix build .#quadlet-tarballs)
+  2. The Quadlet tarballs of btcreg and bchreg (the flake's quadlet-tarballs)
      installed with podman quadlet install, as docs/installing.md says, and
      started; 101 blocks mined on each; both stores healthy at height 101;
      each node's P2P port and each store's HTTP port reached over IPv4 and
@@ -42,11 +42,11 @@ import shlex
 import subprocess
 import time
 
-from checks import Checks, log
+from checks import Checks, log, workspace_flake
 from vm import DISTROS, Distro, Machine
 
 NETS = ("btcreg", "bchreg")
-# (P2P, HTTP, chain of the node's programs) of each regtest, from nix/networks
+# (P2P, HTTP, chain of the node's programs) of each regtest, from packaging/networks
 PORTS = {"btcreg": (18444, 3004, "btc"), "bchreg": (18544, 3005, "bch")}
 # an address of nobody's on regtest, for both chains
 ADDRESS = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
@@ -105,8 +105,9 @@ class PodVm:
     def build(self):
         out = self.run / "in"
         out.mkdir(parents=True)
+        flake = workspace_flake(self.repo)
         for name in ("image", "quadlet-tarballs"):
-            subprocess.run(["nix", "build", f".#{name}", "--out-link", str(self.run / name)],
+            subprocess.run(["nix", "build", f"{flake}#{name}", "--out-link", str(self.run / name)],
                            cwd=self.repo, check=True)
         with open(out / "image.tar", "wb") as f:
             subprocess.run([str(self.run / "image")], stdout=f, check=True)

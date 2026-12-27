@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Write the Quadlet files of the pods from nix/networks, through
-# nix/quadlet.nix: the script's pods into quadlet/NET/, the units of the
+# Write the Quadlet files of the pods from packaging/networks, through
+# nix/store/quadlet.nix of jprupp/haskoin, of which this repository is a
+# submodule: the script's pods into quadlet/NET/, the units of the
 # distribution packages into packaging/quadlet/, the Butane examples of
 # Fedora CoreOS into coreos/, the Combustion scripts of openSUSE MicroOS into
-# microos/, and the files of scripts/install-native (nix/native.nix) into
+# microos/, and the files of scripts/install-native (nix/store/native.nix) into
 # native/. It removes any file there that it no longer writes. Run after a
 # change of any; commit the result. The flake's checks quadlet-generated and
 # native-generated fail while any folder differs.
 set -euo pipefail
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
+flake=$(scripts/workspace-flake)
 write() {
   # $1: the flake's package; $2: the folder of the repository
   local built
-  built=$(nix build --no-link --print-out-paths ".#$1")
+  built=$(nix build --no-link --print-out-paths "$flake#$1")
   rm -rf "$2"
   mkdir -p "$(dirname "$2")"
   cp -r "$built" "$2"

@@ -13,11 +13,11 @@ profile or program and keeps the data; on Fedora, no SELinux denial from the fir
 
 The branch is not on GitHub, so this computer serves the files that the installer fetches, from `git archive HEAD`:
 
-  - raw/local/ holds native/, nix/nix-cache and scripts/install-native, and the installer runs with --version local;
-  - src.tar.gz is the source of the flake. Two lines of the downloaded installer are changed with sed, and the run
-    stops if either finds nothing to change:
+  - raw/local/ holds native/ and scripts/install-native, and the installer runs with --version local;
+  - src.tar.gz (--nix) is the source of the workspace's flake with this checkout in it. Two lines of the
+    downloaded installer are changed with sed, and the run stops if either finds nothing to change:
       raw=https://raw.githubusercontent.com/jprupp/haskoin-store    ->  raw=http://10.0.2.2:PORT/raw
-      github:jprupp/haskoin-store/$ver#                              ->  tarball+http://10.0.2.2:PORT/src.tar.gz#
+      "$flake#                                                       ->  "tarball+http://10.0.2.2:PORT/src.tar.gz#
   Everything else, the node's archive from bitcoincore.org and the packages of the distribution, comes from where
   the installer takes it. The source of the flake is this commit's, so the binary cache has the store only when
   src/ is that of a commit whose build was published; otherwise it compiles (--allow-compile says that is fine:
@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from checks import Checks, log
+from checks import Checks, log, workspace_flake
 from package_bases import distro_of
 from vm import DISTROS, CommandFailed, Machine, die_with_parent, free_port
 
@@ -41,9 +41,9 @@ PORT = 3004
 HOURS = 3600
 GUEST = "10.0.2.2"
 RAW = "https://raw.githubusercontent.com/jprupp/haskoin-store"
-FLAKE = "github:jprupp/haskoin-store/$ver#"
+FLAKE = '"$flake#'
 UNITS = [f"haskoin-{NET}-{part}" for part in ("store", "valkey", "node")]
-# what the binary cache signs with (nix/nix-cache), and the profiles of the programs it must hold
+# what the binary cache signs with (native/nix-cache), and the profiles of the programs it must hold
 CACHE_KEY_NAME = "packages.haskoin.com-1"
 CACHE_URL = "https://packages.haskoin.com/nix"
 FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
@@ -106,7 +106,8 @@ class NativeVm:
     def installer(self, flags):
         """The doc's line: the installer from the server, run by root, with the two changes of the header."""
         flake = FLAKE.replace("$", "\\$")
-        seds = f"-e 's|raw={RAW}|raw={self.url}/raw|' -e 's|{flake}|tarball+{self.url}/src.tar.gz#|'"
+        seds = (f"-e 's|raw={RAW}|raw={self.url}/raw|' "
+                f"-e 's|{flake}|\"tarball+{self.url}/src.tar.gz#|'")
         return (f"curl -fsSL {self.url}/raw/local/scripts/install-native | sed {seds} "
                 f"| sudo bash -s -- --networks {NET} {flags}")
 
@@ -150,15 +151,19 @@ class NativeVm:
         site = self.work / "site"
         raw = site / "raw" / "local"
         raw.mkdir(parents=True)
-        archive = subprocess.Popen(["git", "-C", str(self.repo), "archive", "HEAD", "native", "nix/nix-cache",
+        archive = subprocess.Popen(["git", "-C", str(self.repo), "archive", "HEAD", "native",
                                     "scripts/install-native"], stdout=subprocess.PIPE)
         subprocess.run(["tar", "-C", str(raw), "-x"], stdin=archive.stdout, check=True)
         if archive.wait():
             raise RuntimeError("git archive failed")
-        subprocess.run(["git", "-C", str(self.repo), "archive", "--prefix=haskoin-store/", "-o",
-                        str(site / "src.tar.gz"), "HEAD"], check=True)
+        if self.how == "nix":
+            meta = subprocess.run(["nix", "flake", "metadata", "--json", workspace_flake(self.repo)], check=True,
+                                  stdout=subprocess.PIPE, text=True)
+            source = Path(json.loads(meta.stdout)["path"])
+            subprocess.run(["tar", "-C", str(source.parent), "--mode=u+w", "-czf", str(site / "src.tar.gz"),
+                            source.name], check=True)
         text = (raw / "scripts" / "install-native").read_text()
-        for old in (f"raw={RAW}", f"github:jprupp/haskoin-store/$ver#"):
+        for old in (f"raw={RAW}", FLAKE):
             if old not in text:
                 raise RuntimeError(f"install-native no longer has {old!r}: change native_vm.py with the script")
         self.server = subprocess.Popen(["python3", "-m", "http.server", str(self.port), "--bind", "127.0.0.1",
@@ -174,7 +179,7 @@ class NativeVm:
         self.vm.boot()
         # the changes of the header must find their text in the file that the machine fetches
         got = self.sh(f"curl -fsSL {self.url}/raw/local/scripts/install-native "
-                      "| grep -c 'raw=https://raw.githubusercontent.com\\|github:jprupp/haskoin-store/'", echo=False)
+                      f"| grep -c 'raw={RAW}\\|{FLAKE}'", echo=False)
         if int(got) < 2:
             raise RuntimeError("the machine cannot fetch the installer from this computer")
 

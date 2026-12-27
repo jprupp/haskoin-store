@@ -7,7 +7,7 @@
 #
 #   scripts/install-native.d/test scripts/install-native TREE
 #
-# TREE holds native/ and nix/nix-cache, which the stub curl serves as GitHub's files of any version; the nodes'
+# TREE holds native/, which the stub curl serves as GitHub's files of any version; the nodes'
 # archives are made here, with their hashes put in a copy of native/versions.
 #
 # It needs bash, coreutils, findutils, diffutils, gawk, sed, grep, gnutar, gzip and util-linux (setsid).
@@ -32,8 +32,8 @@ for t in bash sh env cat sed awk gawk grep diff mkdir rmdir chmod rm cp ln touch
 done
 
 # the archives of the nodes: a bitcoind and a bitcoin-cli that print the version, and the tree with their hashes
-mkdir -p "$top/archives" "$top/tree/nix" "$top/bad"
-cp -r "$tree/native" "$top/tree/" && cp "$tree/nix/nix-cache" "$top/tree/nix/" && chmod -R u+w "$top/tree"
+mkdir -p "$top/archives" "$top/tree" "$top/bad"
+cp -r "$tree/native" "$top/tree/" && chmod -R u+w "$top/tree"
 versions=$top/tree/native/versions
 field() { awk -v c="$1" -v f="$2" '$1 == c && $2 == f { print $3 }' "$versions"; }
 for c in btc bch; do
@@ -87,7 +87,7 @@ for t in bin_t lib_t etc_t usr_t; do check "rule $t" logged "^semanage fcontext 
 check "not the socket's rule" eval '! logged var_run_t'
 check "labels after each build" [ "$(grep -c '^restorecon -R .*/nix/store/' "$STUB_LOG")" = 3 ]
 check "three builds from the version" \
-  [ "$(grep -c '^nix build .*github:jprupp/haskoin-store/v3.0.0#' "$STUB_LOG")" = 3 ]
+  [ "$(grep -cF 'jprupp/haskoin?submodules=1&ref=refs/tags/haskoin-store-v3.0.0#' "$STUB_LOG")" = 3 ]
 check "the cache on the command line" logged \
   'extra-substituters https://packages.haskoin.com/nix --option extra-trusted-public-keys packages.haskoin.com-1:'
 check "the user" logged '^useradd --system --user-group --home-dir /var/lib/haskoin-store .* haskoin-store$'
@@ -141,7 +141,7 @@ check "remove: valkey.conf gone" [ ! -e "$R/etc/haskoin-store/btcreg-valkey.conf
 # 2. --nix on Debian with no SELinux, Nix missing: nix-setup-systemd, no rule, no label
 fresh N2-nix-debian
 os ID=debian VERSION_CODENAME=trixie
-rm "$T/bin/nix"
+rm "$T/bin/nix" "$T/bin/git"
 run --nix --networks "bchreg btcreg" --version master
 check "it runs" ok
 check "Nix from apt-get" logged '^apt-get install -y nix-setup-systemd$'
@@ -150,6 +150,8 @@ check "the two nodes" eval 'logged "#bitcoind$" && logged "#bitcoin-cash-node$"'
 check "BCHN's profile" eval 'unit haskoin-bchreg-node.service \
   | grep -q "^ExecStart=.*/haskoin-bitcoin-cash-node/bin/bitcoind "'
 check "one store build" [ "$(grep -c '#haskoin-store$' "$STUB_LOG")" = 1 ]
+check "git from apt-get" logged '^apt-get install -y git$'
+check "the flake of master" logged 'https://github.com/jprupp/haskoin[?]submodules=1#haskoin-store$'
 # 2b. removing one network keeps what the other needs
 run --remove --networks bchreg
 check "remove one: the store's profile stays" [ -L "$R/nix/var/nix/profiles/haskoin-store" ]
@@ -268,7 +270,7 @@ fresh V1-version
 run --nix --networks btcreg
 check "no release: refused" refused "give --version master"
 STUB_LATEST=v3.2.0 run --nix --networks btcreg
-check "the latest release" logged '#haskoin-store$' && check "its tag" logged 'haskoin-store/v3.2.0#haskoin-store$'
+check "the latest release" logged '#haskoin-store$' && check "its tag" logged '/haskoin-store-v3.2.0#haskoin-store$'
 
 # 11. what it refuses: not root, no --nix or --store, no terminal to ask, another processor
 fresh R1-refusals

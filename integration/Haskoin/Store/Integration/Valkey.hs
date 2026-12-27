@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- A Redis server for the integration tests: Valkey, the Redis-compatible
--- server, the program of the package's flake
+-- server, the program of the flake
 -- ("Haskoin.Store.Integration.Image"), as a plain process or in a container
 -- of testbed ("Testbed.Container"), as @Haskoin.Store.Services@ of the
 -- tests chooses.

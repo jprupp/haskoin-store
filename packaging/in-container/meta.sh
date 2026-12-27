@@ -4,10 +4,10 @@
 # and an .rpm of one package hold the same files (docs/packages.md).
 # Needs SRC, the source of the commit; TAG, the image's tag.
 
-# the networks of nix/networks, one per line
-networks() { awk '!/^#/ && NF { print $1 }' "$SRC/nix/networks"; }
+# the networks of packaging/networks, one per line
+networks() { awk '!/^#/ && NF { print $1 }' "$SRC/packaging/networks"; }
 # net_field NET N: the Nth word of the network's line
-net_field() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$SRC/nix/networks"; }
+net_field() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$SRC/packaging/networks"; }
 
 # packages: the 19 packages
 packages() {
