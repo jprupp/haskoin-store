@@ -94,7 +94,7 @@ section of the home.
 
 ## Notes for Claude
 
-`docs/claude/` holds the procedures and reference that `CLAUDE.md` sends
+`docs/claude/` holds the procedures and reference that `AGENTS.md` sends
 Claude to when a task needs them; they are written for Claude, not as
 pages of this set: [build-and-test.md](claude/build-and-test.md),
 [concurrency-rules.md](claude/concurrency-rules.md),
