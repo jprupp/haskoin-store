@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""The tests of haskoin-store that GitHub's CI does not run, to run on a
-developer's machine at the code freeze before a release.
+"""The tests of haskoin-store that `haskell-dev test` does not run, to run on
+a developer's machine at the code freeze before a release.
 
-GitHub's CI is one job: the whole test suite on Ubuntu 26.04 with the C
-libraries of its packages. Nothing of Nix or of the pod runs there. What a
-release must also pass is listed here, each test a sub-command that runs
-alone:
+`haskell-dev test` runs the suite. What a release must also pass, of Nix, the
+packages, the pod and the installers, is listed here, each test a sub-command
+that runs alone:
 
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
@@ -308,7 +307,7 @@ def expect_zero(status):
 
 
 def make_parser():
-    p = argparse.ArgumentParser(description="The tests of haskoin-store that GitHub's CI does not run.",
+    p = argparse.ArgumentParser(description="The tests of haskoin-store before a release.",
                                 epilog="docs/testing.md says more.")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="every test, what it proves and how long it takes").set_defaults(fn=cmd_list)

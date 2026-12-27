@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Publishes the pod's image and Quadlet tarballs of a release (docs/pod.md).
 # The maintainer runs it on his own machine, once the release's tests have
-# passed and its tag vVERSION is on GitHub: nothing builds or pushes images
-# in CI.
+# passed and its tag vVERSION is on GitHub.
 #
 #   scripts/publish-images
 #   scripts/publish-images --pre-release [COMMIT]

@@ -270,5 +270,4 @@ them, and exits 1 with a line for each problem:
 5. the hash of each node's archive in `native/versions`, against the list of its release.
 
 It needs `stack` and `nix`. Run it after any change of a pin on either side: a new nixpkgs or snapshot, a new
-extra-dep, a new node at a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the one job of CI has
-no Nix.
+extra-dep, a new node at a release (CLAUDE.md, "The nodes at a release").

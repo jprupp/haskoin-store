@@ -38,7 +38,7 @@ applies to every session.
   the bootstrap too: run `haskell-dev test Bootstrap`.
 - The web server's routes are the endpoint values of haskoin-client; a path,
   parameter or answer changes there, never here.
-- The rest (timings, Podman and CI traps, pod and NixOS tests, mirror
+- The rest (timings, Podman traps, pod and NixOS tests, mirror
   tests, headers of `cbits/`, Haddock traps): `docs/claude/build-and-test.md`.
 
 ## Design rules
@@ -105,7 +105,7 @@ now. Details: `docs/claude/release-and-style.md`.
   and the four words of `docs/README.md`. A new page goes in its table.
 - Every line of code and of configuration is shorter than 120 columns (forms
   and exceptions: `docs/claude/release-and-style.md`).
-- Multi-line scripts go in their own files, not in a workflow's `run:`
+- Multi-line scripts go in their own files, not in the `run:` of a workflow
   block.
 - Check with `haskell-dev docs`: no warnings about broken markup, nothing
   added to the comment check's report. Long lines:
@@ -113,7 +113,7 @@ now. Details: `docs/claude/release-and-style.md`.
 
 ## Reference
 
-- `docs/claude/build-and-test.md`: timings, test rules, Podman/CI traps,
+- `docs/claude/build-and-test.md`: timings, test rules, Podman traps,
   pod, NixOS and mirror tests. Read when running or writing tests.
 - `docs/claude/node-files.md`: node-file readers, the watch, test data.
   Read when touching `NodeFiles` or its tests.

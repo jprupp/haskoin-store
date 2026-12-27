@@ -3170,7 +3170,7 @@ stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- is cut at the timeout, which is how Warp lets go of a reader that is
 -- gone. Warp 3.4.21 and later wait for the socket to be writable before
 -- each send, which a Unix socket is while less than a quarter of its
--- buffer is taken, about 70 lines of events. CI's runs of this test that
+-- buffer is taken, about 70 lines of events. Runs of this test that
 -- read the line stream only at the end were cut after 70 lines.
 --
 -- The sign that the timeout has passed for both streams is a third

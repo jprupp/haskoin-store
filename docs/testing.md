@@ -15,11 +15,11 @@ haskell-dev docs
 ```
 
 **At the code freeze before a release**, run the deep suite: the release build with Stack and
-`scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack tests, and no
+`scripts/release-tests` (tiers 3, 5 and 7). Nothing of it runs between releases: no Stack tests, and no
 `nix build` of the store (its check phase runs the whole suite again, slowly).
 
-Every tier, with its command and when it runs, is in the table [below](#every-tier-fastest-first). GitHub's CI runs
-one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packages.
+Every tier, with its command and when it runs, is in the table [below](#every-tier-fastest-first). There is no CI
+on GitHub: everything runs on the maintainer's own computer, in containers and virtual machines where it needs them.
 
 ## Words used here
 
@@ -49,12 +49,11 @@ The Nix check has no shares: it runs the whole suite in one process.
 | [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | before a commit |
 | [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | at the code freeze of a release |
 | [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
-| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | each push to a pull request, and to `master` |
-| [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | to see CI's verdict before a pull request |
-| [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix build '.?submodules=1#haskoin-store'` | Nix with flakes | to test a commit without Stack |
+| [5. The suite on Ubuntu](#5-the-suite-on-ubuntu-in-a-virtual-machine-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | at the code freeze of a release |
+| [6. The suite built by Nix](#6-the-suite-built-by-nix) | `nix build '.?submodules=1#haskoin-store'` | Nix with flakes | to test a commit without Stack |
 | [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | after a change to the mirror |
 | [Coverage](#coverage) | `scripts/coverage.sh` | as tier 2 | to see which lines the tests run |
-| [8. The release tests](#8-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | at the code freeze of a release |
+| [7. The release tests](#7-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | at the code freeze of a release |
 | [The benchmarks](#the-benchmarks) | `scripts/bench-web.sh`, `stack bench` | Stack; wrk and a Redis for the web | at a release, and to time a change |
 
 ## 1. One spec or a few
@@ -97,7 +96,7 @@ work evenly. At the end it prints the failures, the count of examples, the secon
 **What it proves:** the whole suite passes on the development build: against real Bitcoin Core, Bitcoin Cash Node and
 Valkey in containers of [testbed](https://github.com/jprupp/testbed), reached through Unix sockets, never a
 node or a port of the machine. It does not prove that the code with optimisation passes (tier 3), nor that the store
-runs in a virtual machine (tier 8).
+runs in a virtual machine (tier 7).
 
 **Needs:** as tier 1. `--jobs N` runs fewer processes, to save memory.
 
@@ -109,16 +108,15 @@ haskell-dev test --stack --release
 
 The same suite, the same processes, on the build that is released: with Stack and optimisation, in its own work
 folder, `.stack-work-release`, so the development build stays as it is. A fault can show only with optimisation, and
-timings in tests are those of real use. This is part of the deep suite that runs at the code freeze of a release (tier
-8), not of the checks between releases.
+timings in tests are those of real use. This is part of the deep suite that runs at the code freeze of a release, not
+of the checks between releases.
 
 **What it proves:** the code as users run it passes the whole suite on this machine's libraries and Podman. Not
-Ubuntu's libraries (tier 5), nor a virtual machine (tier 8). The build from source with Stack is tried once, by CI on
-Ubuntu (tier 5); no virtual machine of tier 8 builds with Stack.
+Ubuntu's libraries (tier 5), nor an installation (tier 7). The build from source with Stack on a fresh system is tried
+in tier 5 only; no virtual machine of tier 7 builds with Stack.
 
 Do not run `stack build` or `stack test` in the same checkout as `haskell-dev`: with no source changed, Stack keeps
-the objects of the other flags ([development.md](development.md)). CI does not run `stack test`: it builds with
-`stack build --test --no-run-tests` and runs the built suite with `haskell-dev test --no-build` (tier 5).
+the objects of the other flags ([development.md](development.md)).
 
 ## 4. The gate before a push
 
@@ -129,48 +127,24 @@ Between releases, before each push to `master`, the maintainer runs, in this ord
 | The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
+Both first fail on an added line of 120 columns or more (`line-length` in `haskell-dev.toml`).
+
 No Stack tests and no `nix build` of the store (its check phase runs the whole suite again) are part of it. A change
 to the flake or to the pins may add:
 
 | Step | Command | What it proves |
 | --- | --- | --- |
-| Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more |
 | The pins | `scripts/check-nix-pins`, in jprupp/haskoin | the flake builds the packages of others as Stack does or says where not, and has the programs in the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
 | The flake | `nix flake check --no-build '.?submodules=1'`, in jprupp/haskoin | every output of the flake evaluates |
 
-**What it proves:** that a push is sound, nearly: CI uses Ubuntu's libraries and a 4-processor machine, where a test
-that depends on timing can behave otherwise. Nothing of a virtual machine.
+**What it proves:** that a push is sound on this machine. Nothing of Ubuntu's libraries or of a virtual machine.
 
-## 5. GitHub CI
+## 5. The suite on Ubuntu, in a virtual machine: ci-local
 
-`.github/workflows/ci.yml` calls the shared workflow of jprupp/tools, `haskell-stack.yml`. It runs one job, on each
-pull request, each push to `master` and on demand, on Ubuntu 26.04 with the C libraries that Ubuntu packages, by the
-owner's decision: no Nix, no pod, no install is to be added to it. In order:
-
-1. A clone of [jprupp/haskoin](https://github.com/jprupp/haskoin), which has the `stack.yaml`, with the newest
-   `master` of every package and this commit of the store in place of its own.
-2. The libraries of Ubuntu: `libsecp256k1-dev pkg-config zlib1g-dev`.
-3. Stack's cache restored (below).
-4. The dependencies, the package with its suite, and the Haddock documentation, built with Stack, each a step of its
-   own.
-5. The suite: `haskell-dev test --no-build`, one process for each of the runner's 4 processors.
-6. `haskell-dev docs`: Haddock again, in a work folder of its own (`.stack-work-docs`), then the check of comments. It
-   builds the store's documentation from nothing each time, since the cache does not hold that folder.
-
-The cache holds `~/.stack` and `.stack-work`, by a key of the release of Ubuntu and the hashes of `stack.yaml`,
-`stack.yaml.lock` and `package.yaml`. When the key matches, the dependencies are built already and only the changed
-modules compile. When it does not, the nearest older cache of the same Ubuntu is restored, and what changed is built
-again.
-
-**What it proves:** the whole suite passes on a fresh Ubuntu 26.04 against the libraries that Ubuntu packages, on a
-small machine, and the documentation builds. Not another system, not a virtual machine, not the pod.
-
-## 6. The CI job on your own computer: ci-local
-
-`ci-local` of [jprupp/tools](https://github.com/jprupp/tools) runs the jobs of the shared workflow on this machine, by
-the same commands (`stack-ci`), to see a branch pass or fail as CI would before any pull request exists. With `--vm`
-it runs them in a virtual machine of Ubuntu 26.04 made from Ubuntu's cloud image, the closer replica of GitHub's
-runner; without it, in a rootless Podman container, where the tests run Podman inside Podman.
+`ci-local` of [jprupp/tools](https://github.com/jprupp/tools) builds the store with Stack, runs the suite and builds
+the documentation on Ubuntu 26.04, with the C libraries that Ubuntu packages, on this machine. With `--vm` it does so
+in a virtual machine made from Ubuntu's cloud image; without it, in a rootless Podman container, where the tests run
+Podman inside Podman.
 
 ```sh
 ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" \
@@ -180,10 +154,10 @@ ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" \
 Its README, in jprupp/tools, gives every option. One machine is kept for each kind of job, so its caches stay between
 runs, in `~/.cache/ci-local`, with the logs; a lock lets one run at a time.
 
-**What it proves:** what tier 5 proves, before a push. It runs on this machine's processor, and a GitHub runner has
-more programs installed than the workflow names.
+**What it proves:** the whole suite passes on a fresh Ubuntu against the libraries that Ubuntu packages, and the store
+builds from source with Stack there. Not another system, not the pod.
 
-## 7. The suite built by Nix
+## 6. The suite built by Nix
 
 ```sh
 nix build '.?submodules=1#haskoin-store'     # builds the store; its check phase runs the whole suite
@@ -197,7 +171,7 @@ way, so it is not part of the gate between releases. [nix.md](nix.md) says what 
 builds and how it differs from `haskell-dev test`: nixpkgs' hspec and QuickCheck, so a seed gives other random
 cases, and only the files that git tracks.
 
-**What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
+**What it proves:** the suite passes on the build of Nix. Not the build of Stack (tiers 3 and 5).
 
 On x86-64 the flake also has the 16 checks of its `nix/store/pod-checks.nix`, each
 `nix build '.?submodules=1#checks.x86_64-linux.NAME'`: of the pod ([pod.md](pod.md)), the packages
@@ -277,9 +251,9 @@ scripts/coverage.sh --report   # the report again, from the last run
 It builds the store with coverage in its own work folder, `.stack-work/coverage-build`, runs the whole suite, and
 prints the share of each module that the tests ran. [coverage.md](coverage.md), "How to measure the tests", says more.
 
-## 8. The tests before a release
+## 7. The tests before a release
 
-GitHub's CI runs the suite only. A release is also tried in virtual machines of its own. `scripts/release-tests` is
+A release is also tried in virtual machines of its own. `scripts/release-tests` is
 the one script for what a developer runs on his own machine at the code freeze of a release. It is the deep suite:
 run it only then, never between releases. It holds, among others, a test of the NixOS module of the flake in a machine
 of NixOS, and the Podman pod in virtual machines:

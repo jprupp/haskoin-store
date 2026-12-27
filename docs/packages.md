@@ -386,4 +386,4 @@ packaging/publish --key KEY --site SITE --to ADDRESS --url https://packages.hask
 
 It goes to the `-pre` suites and `fedora-pre/` only. `packaging/publish --help` says what each option is.
 
-**Tests.** [testing.md](testing.md#8-the-tests-before-a-release) lists them.
+**Tests.** [testing.md](testing.md#7-the-tests-before-a-release) lists them.

@@ -13,6 +13,12 @@ builder = "nix"
 
 werror = true
 
+# `docs`, and `test` of every spec, fail on an added line that is not shorter
+line-length = 120
+
+# and warn of an added sleep or clock read in a test
+test-timing = true
+
 test-jobs = 12
 
 # The spec modules that take most of the time of the tests. Each of their

@@ -94,8 +94,8 @@ heap over time, and the types of closure that grew most.
 ## Dependencies and the package
 
 The store is built with the other packages of the project as they are beside it in `repos/`, so a change across
-several is tried at once. A change to the wire format is made in haskoin-client, merged there first, and then used
-here: CI builds the store with the newest `master` of the others. A new dependency goes in `package.yaml`, and in
+several is tried at once. A change to the wire format is made in haskoin-client, and merged with the store's in one
+step. A new dependency goes in `package.yaml`, and in
 jprupp/haskoin in `stack.yaml` if the snapshot lacks it and in `nix/hackage.nix` if nixpkgs does.
 
 ## Releasing
@@ -128,8 +128,7 @@ Pull requests are welcome.
   shorter than 120 columns.
 - Put scripts in files of their own rather than embedding them: Lua for
   Redis under `src/Haskoin/Store/Fleet/lua/` or `src/Haskoin/Store/XPub/lua/`,
-  shell under `scripts/`, called from CI rather than written into the
-  workflow.
+  shell under `scripts/`.
 - Catch any error with `catchAny`, `handleAny` or `tryAny` of
   `Haskoin.Store.Exception`, and clean up with its `bracket`, `finally` and
   `onException`, not with those of `Control.Exception`: a request that times

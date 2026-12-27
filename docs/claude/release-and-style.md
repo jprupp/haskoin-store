@@ -92,7 +92,7 @@ speed. The rules:
 ## Line length
 
 Every line of code must be shorter than 120 columns. This covers Haskell
-source, tests, `package.yaml`, CI workflows, scripts, and the
+source, tests, `package.yaml`, scripts, and the
 code examples in the documentation. Break long expressions, type signatures
 and import lists over several lines rather than letting them run on.
 
@@ -137,8 +137,7 @@ obvious, and no long chains of commands joined with `&&` or `;` on one line.
 Build the documentation with `haskell-dev docs` and make sure it has no
 warnings about broken markup. The command ends with a check of the comments:
 a change must add nothing to what that check reports. A real problem is
-fixed in the comment. CI builds the documentation
-too, with `stack haddock`, on Ubuntu 26.04 with its packaged libraries.
+fixed in the comment.
 
 List the lines of 120 columns or more with
 `git ls-files '*.hs' '*.yaml' '*.md' | xargs grep -n '.\{120,\}'`,

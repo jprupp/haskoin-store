@@ -18,7 +18,7 @@ Read this when you build, run or write tests.
   the benchmarks run with `stack bench`, as the README says.
 - Compare the timings of two test runs only back to back, the old binary
   beside, on a quiet machine: another suite at once doubles the run, and
-  the virtual machines of the local CI add half. `taskset` does not pin the
+  the virtual machines of `ci-local` add half. `taskset` does not pin the
   tests' containers: Podman gives them every processor.
 - A property runs 10 cases: the default of the suite is in `test/Main.hs`,
   and `--qc-max-success N` of the binary `spec` (not of `haskell-dev`)
@@ -53,10 +53,9 @@ Read this when you build, run or write tests.
 - A pod with a node: `nodeGroup` of `Integration.Node`, ready when the node's
   RPC answers. testbed's own readiness runs a `podman exec` per bridged
   socket at each poll, and Podman serialises the calls of the whole run.
-- A test of Podman that passes here and in `ci-local --vm` but fails on
-  GitHub: the runner has slirp4netns and pasta, and sets
-  `XDG_CONFIG_HOME` (Podman then makes a missing HOME); the VM has no
-  slirp4netns. The image of `ci-local` without `--vm` has both programs.
+- A test of Podman can pass on one computer and fail on another for its
+  network programs: the VM of `ci-local --vm` has no slirp4netns, and the
+  image of `ci-local` without `--vm` has slirp4netns and pasta.
   A child of the test program runs `podman info` while it builds the specs
   (`engineReady` of `Integration.Image`).
 - A change of the pod's Quadlet files: check what Quadlet writes with

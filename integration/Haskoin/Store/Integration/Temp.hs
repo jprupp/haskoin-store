@@ -66,8 +66,8 @@ withRamDir f = do
 -- | A temporary directory whose path is short enough for the Unix sockets
 -- below it: a socket path is at most 107 bytes, and the store's own sockets
 -- add some sixty to the directory it is given. The temporary directory of
--- the system is used when its path is short, as on a workstation. On a CI
--- runner @TMPDIR@ can be a long path of the runner's own, so then the
+-- the system is used when its path is short, as on a workstation. @TMPDIR@
+-- can also be a long path, such as a session's own, so then the
 -- directory is made under @$XDG_RUNTIME_DIR@ or else @/tmp@, whichever is
 -- there and short. It is removed afterwards like any other.
 withSocketDirectory :: String -> (FilePath -> IO a) -> IO a

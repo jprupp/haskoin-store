@@ -84,7 +84,7 @@ section of the home.
 | Installing: the Podman pod, the NixOS module, Stack | [installing.md](installing.md) |
 | The packages of Nix, the checks of the flake, the pins of Nix and Stack | [nix.md](nix.md) |
 | The NixOS module, `default.nix` | [nixos.md](nixos.md) |
-| Every way the repository is tested, the gate, CI, the tests before a release | [testing.md](testing.md) |
+| Every way the repository is tested, the gate, the tests before a release | [testing.md](testing.md) |
 | Installing from `.deb` and `.rpm` packages, and publishing them | [packages.md](packages.md) |
 | Running and adjusting a pod | [pod.md](pod.md) |
 | Options and environment variables | [configuration.md](configuration.md) |
