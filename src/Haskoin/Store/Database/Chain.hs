@@ -1049,13 +1049,17 @@ checkSlots c = return $ case Blocks.newest c.blocks of
 -- outputs it has: up to those of the next transaction, or all that are
 -- left of its block for the last one.
 outputsOf :: Chain n -> Placed -> IO (Word64, Word32)
-outputsOf c t = case Blocks.outputsAt c.blocks t.ref.height of
+outputsOf c t = case outputsOfBlock t.ref of
   Nothing -> throwIO (PlaceUnknown t.ref)
   Just (ofBlock, outputs) -> do
     let first = t.record.firstOutput
         !from = ofBlock + fromIntegral first
         !n = maybe outputs (.firstOutput) t.next - first
     return (from, n)
+  where
+    outputsOfBlock = \case
+      BlockRef {height} -> Blocks.outputsAt c.blocks height
+      MemRef {} -> Nothing
 
 -- | The input of a block that spends an output, if one does: the slot of
 -- the output in @spenders@, with the id of the spender from @txs@.
@@ -1209,7 +1213,9 @@ getBalances fan c as = do
 getUnspent :: (KnownNetwork n) => Chain n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))
 getUnspent c body p =
   findTx c p.hash >>= \case
-    Just t | t.ref.height /= 0 -> do
+    Nothing -> return Nothing
+    Just Placed {ref = BlockRef {height = 0}} -> return Nothing
+    Just t -> do
       (o, k) <- outputsOf c t
       if p.index >= k
         then return Nothing
@@ -1234,7 +1240,6 @@ getUnspent c body p =
                   | otherwise -> return Nothing
                 [] -> throwIO (userError ("The body of " <> show p.hash <> " has fewer outputs than txs says"))
             _ -> return Nothing
-    _ -> return Nothing
 
 -- | Batches of a stream, each read together: 32 at first, so that a short
 -- page reads little that it does not use, and then twice as many as before,

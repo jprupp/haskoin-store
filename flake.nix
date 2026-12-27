@@ -23,50 +23,50 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/1407a58cd317c52bef25ad8ac4071c9b725a32ba";
+      url = "github:jprupp/haskoin-core/404637d62a2041142754d22357c0299e4216b4b8";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/62c1c664fd84b9512ffbc453bbf3bb6c32258b52";
+      url = "github:jprupp/haskoin-client/e43907c05b0d51445818e50df815d4b0e4b20a68";
       flake = false;
     };
-    # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
+    # TEMPORARY: bytewise, from GitHub until it is on Hackage.
     bytewise = {
-      url = "github:jprupp/bytewise/fe45fa16a74f89222ec010f3986bed4ff486966f";
+      url = "github:jprupp/bytewise/cd07ecdc6c05714a00aa9627bf8fa719561c0c48";
       flake = false;
     };
     # TEMPORARY: sediment, the store's folder of flat files, from its master
     # until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/1441c037252107371a16f37535c4067c38062afe";
+      url = "github:jprupp/sediment/4c3c6db363973d2dca1a4ac6b1bcdbad777124be";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/037a8d709e2d33552dbf2177eae59708a44bea0a";
+      url = "github:jprupp/warpy/f689ee577f699272eba37474fb4be48b81acc625";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/aa664bf7245f86f7330151e3a92fbf671233e303";
+      url = "github:jprupp/warpy-server/bda9be2db2890c16a605c9efb9e99169a3050b5c";
       flake = false;
     };
     nqe = {
-      url = "github:jprupp/nqe/80693e2841a418e53fb3d4f4f0eefd552f6e70ce";
+      url = "github:jprupp/nqe/b00070bcac996fc817c2bc7590a5ff8a973adae3";
       flake = false;
     };
     statsd-rupp = {
-      url = "github:jprupp/statsd-rupp/91dad6c2a50d0ec780546388c97c4fcd9d2256e7";
+      url = "github:jprupp/statsd-rupp/f4b28c85d527bce2cb55f7e9665c9b969a277779";
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/d6d745585d3fd6656b06782eefde4122a318f812";
+      url = "github:jprupp/secp256k1-haskell/1a9ccad67f91fb8dd04171ad297a79c71558ad36";
       flake = false;
     };
     murmur3 = {
-      url = "github:jprupp/murmur3/da9625037629036d5673f15426356dda23fb75a1";
+      url = "github:jprupp/murmur3/3efcd8219160793aa229c207e7e624809df1a8da";
       flake = false;
     };
     testbed = {
-      url = "github:jprupp/testbed/67adc8558df858ab9eab8407c3f114215247fe83";
+      url = "github:jprupp/testbed/90997e00be94abf22e39493ec875cdff1e096160";
       flake = false;
     };
   };
@@ -132,9 +132,9 @@
         nqe = final.callCabal2nix "nqe" nqe { };
         murmur3 = final.callCabal2nix "murmur3" murmur3 { };
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
-        # Warp reads each connection into blocks that recv takes with
-        # malloc; vendor/README.md says what this copy changes.
-        recv = hl.dontCheck (final.callCabal2nix "recv" ./vendor/recv-0.1.3 { });
+        # recv 0.1.4 and later, which package.yaml requires: nixpkgs has 0.1.2
+        recv = hl.dontCheck (hackage "recv" "0.1.4"
+          "sha256-IdWyTARIC0o8jdPihho1RxRZmNNr1svrgJ7cSEOjDIE=");
         # time-manager 0.4 and later, which package.yaml requires: nixpkgs
         # has 0.3.2, whose timer edits queue up under load. Warp and its
         # chain below are the versions that accept 0.4 (network-run 0.6.0

@@ -330,7 +330,7 @@ measureA cfg net gap db chain w = do
   let withTxs' = [b.balance.address | b <- bals, b.balance.txs > 0]
   places <- mapM (positionsOf db) withTxs'
   let allPlaces = concat places
-      heights = Set.fromList [b.height | b@BlockRef {} <- allPlaces]
+      heights = Set.fromList [height | BlockRef {height} <- allPlaces]
   let usedAs = Q.usedAddresses bals
       withTxs = [b.balance.address | b <- bals, b.balance.txs > 0]
       withOuts = [b.balance.address | b <- bals, b.balance.utxo > 0]
@@ -360,7 +360,7 @@ measureA cfg net gap db chain w = do
         utxos = outs,
         scanned = length scanAddrs,
         historyRows = length allPlaces,
-        historyPlaces = Set.size (Set.fromList [(b.height, b.position) | b@BlockRef {} <- allPlaces]),
+        historyPlaces = Set.size (Set.fromList [(height, position) | BlockRef {height, position} <- allPlaces]),
         historyBlocks = Set.size heights,
         first = firstScan,
         samples = rows

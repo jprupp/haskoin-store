@@ -179,24 +179,24 @@ Otherwise Nix prints "ignoring untrusted flake configuration setting" and builds
 
 ## The flake
 
-nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4, the compiler of
-`stack.yaml`'s snapshot. The overlay replaces:
+nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4. Stack
+follows the newest nightly of Stackage, with GHC 9.14.2, so the two builds
+prove both ends of the bounds of `package.yaml`. The overlay replaces:
 
 | Package | Why |
 | --- | --- |
 | haskoin-core, haskoin-client, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
-| statsd-rupp, sediment, nqe, testbed, time-manager | the extra-deps of `stack.yaml`; nixpkgs has older or none |
-| warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds, and the snapshot's versions; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
-| http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | the snapshot's versions of the first two: nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it; Stack, which runs no test of a library, does not build it) |
-| recv 0.1.3 | the copy of `vendor/`, which `stack.yaml` builds too ([vendor/README.md](../vendor/README.md)) |
+| statsd-rupp, sediment, nqe, testbed, time-manager | nixpkgs has older or none |
+| warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
+| http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it) |
+| recv 0.1.4 | the store's lower bound: it takes its buffers in GHC's heap; nixpkgs has 0.1.2 |
 | warp, tls | without their tests (below) |
 
 Details:
 
 - Hackage packages come by the hash of their archive (`callHackageDirect`): nixpkgs' copy of the Hackage
   index is older than fast-logger 3.2.9.
-- A Hackage revision (a new `.cabal` that widens bounds) must be named with the hash of its `.cabal`, the
-  same that `stack.yaml.lock` records.
+- A Hackage revision (a new `.cabal` that widens bounds) must be named with the hash of its `.cabal`.
 - cabal2nix takes `libsecp256k1` for the old Haskell package `secp256k1`, which nixpkgs marks broken:
   secp256k1-haskell is given nixpkgs' C library by hand.
 - warp (its tests call `curl`, which its build lacks) and tls (randomised tests of session resumption) are
@@ -240,26 +240,24 @@ for, to try a change quickly.
 
 ## Pins in two places
 
-The commits of haskoin-core, haskoin-client, warpy, warpy-server and secp256k1-haskell are in `stack.yaml` and in
-`flake.nix` (and `flake.lock`); the versions and revisions of the extra-deps in `stack.yaml` and `flake.nix`;
-the versions of the programs of the tests in the flake and in `release` of `test/Haskoin/Store/Services.hs`.
-`scripts/check-nix-pins` compares them, and exits 1 with a line for each difference:
+Stack and Nix may build different versions of the packages of others: Stack follows the newest nightly, Nix
+the newest NixOS. The owner's libraries must be the same in both: their commits are in `stack.yaml` and in
+`flake.nix` (and `flake.lock`). The versions of the programs of the tests are in the flake and in `release` of
+`test/Haskoin/Store/Services.hs`. `scripts/check-nix-pins` compares them, and exits 1 with a line for each
+problem:
 
-1. the owner's five libraries: the version in `stack.yaml` against the
-   tag in the URL of `flake.nix` (`TAG_INPUTS` of the script);
-2. each Hackage version that `flake.nix` builds, against Stack's plan
-   (`stack ls dependencies`, with the lock file read only); one that
-   Stack does not build at all, such as network-run, is a note;
-3. each Hackage extra-dep of `stack.yaml`, against what Nix builds:
-   `flake.nix`'s version, or nixpkgs' own when `flake.nix` names none;
-4. each revision of Hackage that `flake.nix` applies, against the hash
-   of the `.cabal` in `stack.yaml.lock`;
-5. the versions of the flake's `test-programs` (Bitcoin Core, Bitcoin
-   Cash Node, Valkey), against `release` of `Haskoin.Store.Services`.
+1. the owner's libraries: the commit or the version in `stack.yaml` against `flake.nix`;
+2. each Hackage version that `flake.nix` builds, against Stack's plan: a difference is only a note;
+3. each Hackage extra-dep of `stack.yaml`, against what Nix builds: a difference is only a note;
+4. each revision of Hackage that `flake.nix` applies, against the hash of the `.cabal` in `stack.yaml.lock`,
+   when both build the same version;
+5. the versions of the flake's `test-programs` (Bitcoin Core, Bitcoin Cash Node, Valkey), against `release` of
+   `Haskoin.Store.Services`;
+6. the hash of each node's archive in `native/versions`, against the list of its release.
 
 It needs `stack` and `nix`. Run it after any change
 of a pin on either side: a new release of haskoin-core, haskoin-client, warpy,
 warpy-server, testbed or secp256k1-haskell (then `nix flake update
-haskoin-core` and the like after the tag in `flake.nix`), a new extra-dep, a new node at
+haskoin-core` and the like after the change in `flake.nix`), a new extra-dep, a new node at
 a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the
 one job of CI has no Nix.

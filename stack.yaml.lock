@@ -5,129 +5,150 @@
 
 packages:
 - completed:
-    commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
+    hackage: hedis-0.16.5@sha256:8b2bf538b36ec9c567fdf97b016277397ae0b26844f763c5be97edb6806b3436,9808
+    pantry-tree:
+      sha256: cced6c224adff091501ae202b4749ae346c7bda6682c67218fa3d85ee14d8b07
+      size: 2986
+  original:
+    hackage: hedis-0.16.5
+- completed:
+    hackage: errors-2.3.0@sha256:541d4ecafde6556b70877ecf28402a21d0fbd50fa12390f38e122f0c9bd24e52,1399
+    pantry-tree:
+      sha256: 37ae172fcd1bf438f89182187dfb289aa93876c7a6df21d3878ef979d61ca5d1
+      size: 504
+  original:
+    hackage: errors-2.3.0
+- completed:
+    hackage: transformers-compat-0.7.2@sha256:044fb9955f63ee138fcebedfdcbe54afe741f2d5892a2d0bdf3a8052bd342643,5601
+    pantry-tree:
+      sha256: f49610c6a2faf82111e5d4222576f4afbcfa904bf56665232c5aa077dfc7578f
+      size: 1724
+  original:
+    hackage: transformers-compat-0.7.2
+- completed:
+    commit: 404637d62a2041142754d22357c0299e4216b4b8
     git: https://github.com/jprupp/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: 114470d4619e3a5efe03cd59186ce2505c7f387c16458897cdc99571d29c3cf6
+      sha256: dcdcb233a40078cf2852bc008fb39b4977b4a7ed77eaffc0decae143cd2e89c5
       size: 15845
     version: 5.0.0
   original:
-    commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
+    commit: 404637d62a2041142754d22357c0299e4216b4b8
     git: https://github.com/jprupp/haskoin-core
 - completed:
-    commit: 62c1c664fd84b9512ffbc453bbf3bb6c32258b52
+    commit: e43907c05b0d51445818e50df815d4b0e4b20a68
     git: https://github.com/jprupp/haskoin-client
     name: haskoin-client
     pantry-tree:
-      sha256: 999c9dbd6fd9a77a0588bf96f6e9e30118525a865e4b76b016891466ec3dae05
-      size: 4425
+      sha256: d64dee59653f8c6f0e4b00fb220e3ff14b828432024f0e075404c3c17349c2cc
+      size: 4481
     version: 1.0.0
   original:
-    commit: 62c1c664fd84b9512ffbc453bbf3bb6c32258b52
+    commit: e43907c05b0d51445818e50df815d4b0e4b20a68
     git: https://github.com/jprupp/haskoin-client
 - completed:
-    commit: fe45fa16a74f89222ec010f3986bed4ff486966f
+    commit: cd07ecdc6c05714a00aa9627bf8fa719561c0c48
     git: https://github.com/jprupp/bytewise
     name: bytewise
     pantry-tree:
-      sha256: 73cb7bc173849413bb1210cb74380a3eb2569eed358d654e4e4d1db753eb7965
+      sha256: 14659624331c4133e3a1c437c64a998be96d27ced32b47446226e005d4892b61
       size: 1145
     version: 0.1.0
   original:
-    commit: fe45fa16a74f89222ec010f3986bed4ff486966f
+    commit: cd07ecdc6c05714a00aa9627bf8fa719561c0c48
     git: https://github.com/jprupp/bytewise
 - completed:
-    commit: 1441c037252107371a16f37535c4067c38062afe
+    commit: 4c3c6db363973d2dca1a4ac6b1bcdbad777124be
     git: https://github.com/jprupp/sediment
     name: sediment
     pantry-tree:
-      sha256: 369a4034552152df0fcf38ec6b4da5fdacd8d645ecff9db3cd9703118516b886
-      size: 5923
+      sha256: 1b7f4aa78b82396f6027d38b5ff1c80fac6691b8c58ce7fe4064bf10300010d9
+      size: 5978
     version: 0.1.0
   original:
-    commit: 1441c037252107371a16f37535c4067c38062afe
+    commit: 4c3c6db363973d2dca1a4ac6b1bcdbad777124be
     git: https://github.com/jprupp/sediment
 - completed:
-    commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
+    commit: f689ee577f699272eba37474fb4be48b81acc625
     git: https://github.com/jprupp/warpy
     name: warpy
     pantry-tree:
-      sha256: e389460e33745d50b7a39c589473b7cecb9f737fa3b912955909a1e94798088c
+      sha256: bdc51f467d4f18bf50daa35f41b5b4ec0b9961c4ff3a9338bfd917ffb5cc5b87
       size: 3452
     version: 0.2.0
   original:
-    commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
+    commit: f689ee577f699272eba37474fb4be48b81acc625
     git: https://github.com/jprupp/warpy
 - completed:
-    commit: aa664bf7245f86f7330151e3a92fbf671233e303
+    commit: bda9be2db2890c16a605c9efb9e99169a3050b5c
     git: https://github.com/jprupp/warpy-server
     name: warpy-server
     pantry-tree:
-      sha256: 91431a43eb0198c39d84371b730d78e8f58fc9beb0f770dc369a7216a8953637
-      size: 2670
+      sha256: fce253ab4f02decb15ba94184dcdab82e9171c13c2aea46e2896cf00dd719f35
+      size: 2737
     version: 0.2.0
   original:
-    commit: aa664bf7245f86f7330151e3a92fbf671233e303
+    commit: bda9be2db2890c16a605c9efb9e99169a3050b5c
     git: https://github.com/jprupp/warpy-server
 - completed:
-    commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
+    commit: b00070bcac996fc817c2bc7590a5ff8a973adae3
     git: https://github.com/jprupp/nqe
     name: nqe
     pantry-tree:
-      sha256: 39fb986ddd1f46a148c46325fb38df7a5e3bee2f0d6b71ff7a5c690b437c33fa
+      sha256: 04f743a4bc4c79e2eacf143e36811e0f949b22bea046223ac7bf19d39ab3ba05
       size: 1154
     version: 0.7.2
   original:
-    commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
+    commit: b00070bcac996fc817c2bc7590a5ff8a973adae3
     git: https://github.com/jprupp/nqe
 - completed:
-    commit: 91dad6c2a50d0ec780546388c97c4fcd9d2256e7
+    commit: f4b28c85d527bce2cb55f7e9665c9b969a277779
     git: https://github.com/jprupp/statsd-rupp
     name: statsd-rupp
     pantry-tree:
-      sha256: 8bd03073dc1005fb77cf849eb7e46f211a108cd4e6a7e50d7c7acf6813505b69
+      sha256: 47bfecab211c6cb16e0f1b4efb97e0ee906bcc6c19a23dc9f66c2670748a8ead
       size: 889
     version: 0.8.0
   original:
-    commit: 91dad6c2a50d0ec780546388c97c4fcd9d2256e7
+    commit: f4b28c85d527bce2cb55f7e9665c9b969a277779
     git: https://github.com/jprupp/statsd-rupp
 - completed:
-    commit: d6d745585d3fd6656b06782eefde4122a318f812
+    commit: 1a9ccad67f91fb8dd04171ad297a79c71558ad36
     git: https://github.com/jprupp/secp256k1-haskell
     name: secp256k1-haskell
     pantry-tree:
-      sha256: 8010e1dae9c52f59fe760f7f9676f173ec4ce122f6ed5c0e8f24f5fc242985c2
+      sha256: 57c288d43c2d66d9d7f1d73c4fa1971fe0b66675f814087ebbc351c062b37790
       size: 2527
     version: 3.3.0
   original:
-    commit: d6d745585d3fd6656b06782eefde4122a318f812
+    commit: 1a9ccad67f91fb8dd04171ad297a79c71558ad36
     git: https://github.com/jprupp/secp256k1-haskell
 - completed:
-    commit: da9625037629036d5673f15426356dda23fb75a1
+    commit: 3efcd8219160793aa229c207e7e624809df1a8da
     git: https://github.com/jprupp/murmur3
     name: murmur3
     pantry-tree:
-      sha256: 112e2d5b09271a69bd36e26ff0bc0f3c78505e6b3455f64774bd2cad0afd60a5
+      sha256: 04971074d6c9a84a93ff8e695995470f33e3402df4bf5c74a1b5e8d82b347a59
       size: 793
     version: 1.0.8
   original:
-    commit: da9625037629036d5673f15426356dda23fb75a1
+    commit: 3efcd8219160793aa229c207e7e624809df1a8da
     git: https://github.com/jprupp/murmur3
 - completed:
-    commit: 67adc8558df858ab9eab8407c3f114215247fe83
+    commit: 90997e00be94abf22e39493ec875cdff1e096160
     git: https://github.com/jprupp/testbed
     name: testbed
     pantry-tree:
-      sha256: c12086635e8c3cdbf283608c5f1057d97ad237e49640a74cdfdf71dcc1908a51
+      sha256: bfcaae03f3be048516fc9b1b17f1d6cef151606e4b3689bfdfa1fd716de3fbda
       size: 1937
     version: 0.3.1
   original:
-    commit: 67adc8558df858ab9eab8407c3f114215247fe83
+    commit: 90997e00be94abf22e39493ec875cdff1e096160
     git: https://github.com/jprupp/testbed
 snapshots:
 - completed:
-    sha256: cf86d5a01ea6dca9f1d2350e5cfa944ab23a94e0b84fd02e6368861b24c42172
-    size: 850117
-    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/12/18.yaml
-  original: nightly-2026-12-18
+    sha256: 3bc8c23e8f97673eeee4bde6df07a2e7ab4afca00e4c75a653dff4194554a21c
+    size: 657607
+    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/12/26.yaml
+  original: nightly-2026-12-26

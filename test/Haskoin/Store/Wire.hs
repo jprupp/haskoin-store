@@ -107,12 +107,12 @@ import Network.Wai
     strictRequestBody,
   )
 import Network.Wai.Handler.Warp (runSettingsSocket)
-import Network.Wai.Handler.WebSockets (isWebSocketsReq)
 import Network.Wai.Internal (ResponseReceived (..))
 import Numeric.Natural (Natural)
 import System.Timeout (timeout)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Request qualified as Warpy
+import Warpy.Server.Upgrade (isWebSocketsReq)
 
 -------------------------------------------------------------------------------
 -- Recording

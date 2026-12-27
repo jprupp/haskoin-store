@@ -135,7 +135,7 @@ part of it. A change to the flake or to the pins may add:
 | Step | Command | What it proves |
 | --- | --- | --- |
 | Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more |
-| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, and the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
+| The pins | `scripts/check-nix-pins` | the flake pins the same commits of the owner's libraries as Stack, and the programs in the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
 | The flake | `nix flake check --no-build` | every output of the flake evaluates |
 
 **What it proves:** that a push is sound, nearly: CI uses Ubuntu's libraries and a 4-processor machine, where a test

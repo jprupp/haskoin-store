@@ -14,6 +14,7 @@ import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Records
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Samples (withSamples)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -24,7 +25,7 @@ spec = describe "The blocks in memory" $ do
   it "are the same when the blocks come one by one" $
     checks (foldl (\b h -> more [h] b) Blocks.noBlocks [0 .. 1099]) [0 .. 1099]
   it "forget the blocks above a height, and take others there, found by hash in a table from before, or in a new one" $
-    property . withMaxSuccess 10 $
+    property . withSamples 10 $
       forAll ((,,) <$> choose (1, 2000) <*> choose (0, 2000) <*> choose (1, 700)) $ \(n, kept, new) -> do
         let left = min n kept
             others = [10000 + fromIntegral left .. 9999 + fromIntegral (left + new)]
@@ -38,7 +39,7 @@ spec = describe "The blocks in memory" $ do
     checks blocks [0 .. 5100]
     map (Blocks.heightOf blocks . hashOf) [6000 .. 6999] `shouldSatisfy` all (== Nothing)
   it "find the block of a tx number among blocks of any number of transactions, in any chunk" $
-    property . withMaxSuccess 10 . forAll (counts 2500) $ \ks ->
+    property . withSamples 10 . forAll (counts 2500) $ \ks ->
       forM_ [id, Blocks.indexed] $ \tables ->
         findsNumbers (tables (moreOf ks Blocks.noBlocks)) ks
   it "find it by their marks when many blocks have one transaction and the rest thousands, and in blocks added since" $
@@ -52,7 +53,7 @@ spec = describe "The blocks in memory" $ do
         findsNumbers (moreOf since blocks) (ks <> since)
         findsNumbers (Blocks.indexed (moreOf (since <> since) blocks)) (ks <> since <> since)
   it "find it after blocks were forgotten on each side of the start of a chunk, and others taken there" $
-    property . withMaxSuccess 5 $
+    property . withSamples 5 $
       forAll ((,) <$> counts 2500 <*> counts 1100) $ \(ks, others) ->
         -- the marks are of the first blocks, of none, or of the first 2,000
         -- and not of the rest
@@ -73,7 +74,7 @@ spec = describe "The blocks in memory" $ do
                 findsNumbers taken (take kept ks <> others)
                 findsNumbers (Blocks.indexed taken) (take kept ks <> others)
   it "give the places of numbers in any order, close together and far apart" $
-    property . withMaxSuccess 10 . forAll (counts 700) $ \ks ->
+    property . withSamples 10 . forAll (counts 700) $ \ks ->
       -- one number in so many, from all of them to a few in the whole chain
       forAll (choose (1, 20000)) $ \apart -> do
         let blocks = Blocks.indexed (moreOf ks Blocks.noBlocks)
@@ -90,7 +91,7 @@ spec = describe "The blocks in memory" $ do
       `shouldBe` Right (VU.fromList [(2, 2), (2, 0), (1, 0), (0, 1), (0, 0)])
     Blocks.placesOf Blocks.noBlocks (VU.fromList [0]) `shouldBe` Left 0
   it "give of each block what its whole record has" $
-    property . withMaxSuccess 10 $
+    property . withSamples 10 $
       forAll (vectorOf 300 anyRecord) $ \records -> do
         let blocks = either error id (Blocks.append (BS.concat (map encodeBlockRecord records)) Blocks.noBlocks)
             wanted r =
