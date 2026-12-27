@@ -1,4 +1,30 @@
 <meta name="color-scheme" content="light dark">
+<script>
+/* Shows the dark colours below in Samsung Internet. On a dark phone that
+   browser recolours the page and tells it "light", unless the page has its
+   undocumented tag "samsung-darkmode"; but with the tag it says "dark" by day
+   too. So the tag is added only when the browser is seen recolouring: a white
+   picture reads back grey. Other browsers do nothing here. */
+(function () {
+  if (!/SamsungBrowser/.test(navigator.userAgent)) return;
+  function tagged() { return document.querySelector('meta[name="samsung-darkmode"]'); }
+  function check() {
+    if (tagged()) return;
+    var i = new Image();
+    i.onload = function () {
+      var c = document.createElement('canvas'), g = c.getContext('2d'), m; c.width = c.height = 1;
+      try { g.drawImage(i, 0, 0); if (g.getImageData(0, 0, 1, 1).data[0] > 240) return; } catch (e) { return; }
+      if (tagged()) return;
+      m = document.createElement('meta'); m.name = 'samsung-darkmode'; m.content = 'pcs'; document.head.appendChild(m);
+    };
+    i.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="4" height="4"%3E' +
+      '%3Crect width="4" height="4" fill="%23fff"/%3E%3C/svg%3E';
+  }
+  check();
+  ['load', 'pageshow'].forEach(function (e) { addEventListener(e, check); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+})();
+</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E
 %3Crect x='2' y='2' width='28' height='28' rx='7' fill='%231748bc'/%3E
 %3Cpath d='M11 9v14M21 9v14M11 16h10'

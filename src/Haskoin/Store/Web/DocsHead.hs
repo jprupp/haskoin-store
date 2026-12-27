@@ -17,9 +17,10 @@ import Data.Text (Text)
 import Data.Text.Encoding (decodeASCII)
 
 -- | What the store adds to the head of the page: its icon, a stylesheet
--- over that of Swagger UI, for light and for dark, and the font of the
--- headings. All of it is in the page itself, so the page is never seen
--- without it, and asks no other server for it.
+-- over that of Swagger UI, for light and for dark, a script that lets
+-- Samsung Internet show the dark one, and the font of the headings.
+-- All of it is in the page itself, so the page is never seen without it, and
+-- asks no other server for it.
 docsHead :: Text
 docsHead =
   decodeASCII $

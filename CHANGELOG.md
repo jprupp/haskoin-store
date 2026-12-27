@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   is gone, and answers 404.
 - **The page of the API's reference follows the light or dark setting of the
   reader's system**, in the colours of the Haskoin web site, and fits a phone.
-  All that it loads still comes from the server.
+  A dark phone shows the dark colours in Samsung Internet too, which would
+  recolour the light ones. All that it loads still comes from the server.
 - **The database is a folder of flat files, not RocksDB: build it again.**
   The store keeps its chain in a folder that the library
   [sediment](https://github.com/jprupp/sediment) writes: files that are
