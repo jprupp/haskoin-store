@@ -297,21 +297,23 @@ keeperRestored conn keys t n = insist conn (D.sayRestored (D.poolKeys keys.prefi
 -- | The counts that say whether the pool is short of what a reorganisation
 -- or a restart took out of it
 -- ('Haskoin.Store.Fleet.Pool.Decide.shortByReorganisation'), as Redis has them now:
--- one @MGET@ of four keys, one round trip. A count that is absent is
+-- with the word of the counter of versions that they count under: one @MGET@
+-- of five keys, one round trip and one moment. A count that is absent is
 -- nothing, and that of refills says by it that no keeper filled this pool.
 -- A count that is no whole number is an error.
 fleetShortfall :: Connection -> FleetKeys -> IO D.Shortfall
 fleetShortfall conn keys =
   run conn (R.mget (fmap (keys.prefix <>) names)) >>= \case
-    [reorganisations, restored, restarts, refilled] ->
+    [reorganisations, restored, restarts, refilled, word] ->
       D.Shortfall
         <$> counted "fleet:reorganisations" reorganisations
         <*> counted "fleet:restored" restored
         <*> counted "fleet:restarts" restarts
         <*> counted "fleet:refilled" refilled
-    got -> fail ("Redis answered " <> show (length got) <> " values to a read of four")
+        <*> pure word
+    got -> fail ("Redis answered " <> show (length got) <> " values to a read of five")
   where
-    names = "fleet:reorganisations" :| ["fleet:restored", "fleet:restarts", "fleet:refilled"]
+    names = "fleet:reorganisations" :| ["fleet:restored", "fleet:restarts", "fleet:refilled", "pool:epoch"]
 
 -- | The count that a key of Redis holds, nothing for a key that is not
 -- there, and an error for bytes that are no whole number.

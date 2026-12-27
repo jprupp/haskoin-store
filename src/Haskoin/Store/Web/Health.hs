@@ -63,7 +63,7 @@ import Haskoin.Store.Database.Stats (folderStats)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
-import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
+import Haskoin.Store.Fleet.Pool.Decide (generationOf, shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
 import Haskoin.Store.Web.Config (Feeds (..), OwnBest (..), WebConfig (..))
@@ -169,8 +169,8 @@ data HealthInputs = HealthInputs
     -- the news of the pool, or Redis
     restoring :: !Bool,
     -- | how the store stands with its fleet: its turns as a member, the
-    -- mirror, and the restarts of the pool, from the same source as
-    -- @restoring@
+    -- mirror, and the restarts and the generation of the pool, from the
+    -- same source as @restoring@
     fleet :: !(Maybe FleetHealth),
     -- | the prices: each request to the price service
     pricing :: !(Maybe PriceHealth)
@@ -223,14 +223,14 @@ gatherHealth cfg feeds priced = reportOf cfg <$> (healthInputs cfg feeds priced 
 -- fresh, at most one second old, else from Redis
 -- ('Haskoin.Store.Fleet.Member.memberShortfall'). A Redis that cannot be
 -- read then, or does not answer in time, cannot say that the pool is whole:
--- it counts as short both ways. A store with no fleet has no pool, and
--- nothing to restore or rebuild.
+-- it counts as short both ways, and its generation is not known. A store with
+-- no fleet has no pool, and nothing to restore or rebuild.
 healthInputs :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> Int64 -> IO HealthInputs
 healthInputs cfg feeds priced now = do
-  (restoring, restarted) <- case cfg.store.fleet of
-    Nothing -> return (False, False)
+  (restoring, restarted, generation) <- case cfg.store.fleet of
+    Nothing -> return (False, False, Nothing)
     Just m ->
-      either (const (True, True)) (\c -> (shortByReorganisation c, shortByRestart c))
+      either (const (True, True, Nothing)) (\c -> (shortByReorganisation c, shortByRestart c, generationOf c))
         <$> tryAny (memberShortfall m)
   let moment = do
         newestBlock <- newestStep (readerFolder cfg.store.db)
@@ -240,7 +240,7 @@ healthInputs cfg feeds priced now = do
         mirror <- h.mempool
         pending <- h.pending
         newest <- readTVar feeds.newestTx
-        fleet <- traverse (fleetHealth mirror restarted) cfg.store.fleet
+        fleet <- traverse (fleetHealth mirror restarted generation) cfg.store.fleet
         pricing <- traverse readTVar priced
         return ((.hash) <$> newestBlock, \own -> HealthInputs {..})
   (newestBlock, inputsWith) <- atomically moment
@@ -358,13 +358,14 @@ ownBest net db = do
 -- | How the store stands with its fleet: whether its shared mempool fills
 -- again after it was emptied, as the keeper's mirror says
 -- (@refilling@ of t'MirrorHealth') or as Redis says when the check is made
--- (the second argument: 'shortByRestart'), whether this store keeps it, and
+-- (the second argument: 'shortByRestart'), the generation of that mempool
+-- (the third: 'generationOf'), whether this store keeps it, and
 -- whether this store's node is in conflict with the keeper's next block
 -- or behind it ('Haskoin.Store.Fleet.ailment'). A store that is either
 -- does not answer for its fleet: its member still takes its turns, and
 -- votes.
-fleetHealth :: MirrorHealth -> Bool -> Member n -> STM FleetHealth
-fleetHealth mirror restarted m = do
+fleetHealth :: MirrorHealth -> Bool -> Maybe Text -> Member n -> STM FleetHealth
+fleetHealth mirror restarted generation m = do
   let rebuilding = mirror.refilling || restarted
   keeper <- memberKeeping m
   ailment <- memberAilment m
@@ -373,7 +374,8 @@ fleetHealth mirror restarted m = do
       { rebuilding,
         keeper,
         conflict = ailment == Just F.InConflict,
-        behind = ailment == Just F.Lagging
+        behind = ailment == Just F.Lagging,
+        generation
       }
 
 -- | The most transactions of the node's mempool that the mirror asked for

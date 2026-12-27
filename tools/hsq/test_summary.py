@@ -25,7 +25,8 @@ HEALTHY = {
         check_of("blocks", {"headers": 900, "blocks": 900, "lag": 0, "max-lag": 3, "age": 60, "max-age": 14400}),
         check_of("mempool", {"synced": True, "primed": True, "dirty": False, "known": 0, "held": 0,
                              "pending": 3, "max-pending": 10000, "age": 5, "max-age": 1800}),
-        check_of("fleet", {"rebuilding": False, "keeper": True, "conflict": False, "behind": False}),
+        check_of("fleet", {"rebuilding": False, "keeper": True, "conflict": False, "behind": False,
+                           "generation": "5d1f0c8e27ab9346"}),
     ],
 }
 

@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   It does not cover files that are changed in place (arrays, slots, the
   undo list). A running store checks a file before it merges it with
   others, and stops with 78 if it is damaged.
+- **`generation` in the check `fleet` of `/health`**: another word each time that
+  a reorganisation or a restart takes transactions out of the shared mempool,
+  the same from every store of a fleet. A client that reads the mempool in
+  several requests compares it before and after, and knows whether some were
+  missing meanwhile ([docs/mempool-mirror.md](docs/mempool-mirror.md#to-read-the-mempool-in-several-requests)).
 - **A count of lost messages of the mempool**, the StatsD counter
   `store.mempool_lost`: each gap in the node's ZeroMQ messages that the
   mempool mirror hears, which makes it read the node's whole mempool again.

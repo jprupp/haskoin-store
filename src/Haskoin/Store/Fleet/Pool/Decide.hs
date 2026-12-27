@@ -41,6 +41,7 @@ module Haskoin.Store.Fleet.Pool.Decide
     say,
     sayRestored,
     Shortfall (..),
+    generationOf,
     shortByReorganisation,
     shortByRestart,
     prove,
@@ -54,9 +55,12 @@ import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Short (fromShort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
+import Data.Text (Text)
+import Haskoin.Crypto.Hash (sha256)
 import Haskoin.Store.Fleet
   ( Ballot (..),
     Held (..),
@@ -76,6 +80,7 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Pool.News (News (..), Told (..), newsFields, newsKeep)
 import Haskoin.Store.Fleet.Pool.News qualified as N
 import Haskoin.Store.Fleet.Pool.Types
+import Haskoin.Util.Helpers (encodeHex)
 
 -- | The keys of the pool and of what goes with it, under the prefix of a
 -- fleet, each with the kind of what it holds. A family is the start of a
@@ -560,7 +565,11 @@ data Shortfall = Shortfall
     restarts :: !(Maybe Integer),
     -- | how many of them the pool was filled again after, if a keeper ever
     -- said so in this Redis (@fleet:refilled@)
-    refilled :: !(Maybe Integer)
+    refilled :: !(Maybe Integer),
+    -- | the word of the counter of versions (@pool:epoch@), nothing for a
+    -- pool that was never written: a Redis that lost its data counts from
+    -- nothing again, under another word
+    word :: !(Maybe ByteString)
   }
   deriving (Eq, Show)
 
@@ -576,6 +585,23 @@ shortByReorganisation c = c.reorganisations > c.restored
 -- in this Redis, which is new or lost its data.
 shortByRestart :: Shortfall -> Bool
 shortByRestart c = maybe True (\r -> c.restarts > Just r) c.refilled
+
+-- | A word that is another one after each step that took transactions out of
+-- the pool that the node may still hold: a move of the tip that abandoned
+-- blocks, a restart, or the loss of the data of Redis. Such a step counts
+-- itself as it takes them out ('advance'), and a count never goes down under
+-- one word, so two equal generations have no such step between them. Nothing
+-- for a pool that was never written.
+--
+-- It is made of what Redis holds alone, so every store of the fleet gives the
+-- same one: the first 8 bytes of a hash, in hexadecimal. A hash, because
+-- the word begins with the name of a store, and @\/health@ is public.
+generationOf :: Shortfall -> Maybe Text
+generationOf c = name <$> c.word
+  where
+    name w = encodeHex (B.take 8 (fromShort (hashed w).get))
+    hashed w = sha256 (C.unwords [count c.reorganisations, count c.restarts, w])
+    count = maybe "-" (C.pack . show)
 
 -- | The keeper replaces the double-spend proofs of the pool by these, under
 -- its tenure: each proof by its id, and the id of the proof of each

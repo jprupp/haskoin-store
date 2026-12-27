@@ -94,7 +94,7 @@ PoolView
   , txs       -- IntSet: hashes of the ids that may be in the pool at the version
   , spent     -- IntSet: hashes of the ids whose outputs the pool may spend at the version
   , fetched   -- how many members the sets held after the last whole read
-  , shortfall -- the four counts that say whether the pool is short
+  , shortfall -- the four counts that say whether the pool is short, and `pool:epoch`
   , heard     -- monotonic time at which the reads of Redis whose replies this view applied were sent
   , synced    -- whether the listener has read the pool whole since it last lost the news
   }
@@ -118,7 +118,7 @@ So the sets never need an entry taken out to stay right. Only their size needs i
    Each piece is a short command, so Redis is never held for long.
 3. Then the listener reads `pool:news` from *L*, sent after the scans ended, up to 1,000 entries at a
    time, until a reply is empty. The first entry must have the number that the `MULTI` read plus one.
-4. Last, it reads the four counts of the shortfall. Only then is the view `synced`.
+4. Last, it reads the four counts of the shortfall, with the word that they count under (`pool:epoch`). Only then is the view `synced`.
 
 ### Then
 

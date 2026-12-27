@@ -131,6 +131,7 @@ store whose pool is not synced is healthy, and its check `mempool` passes.
 | `keeper` | This store keeps the pool of the fleet: it writes the shared mempool and moves the fleet tip ([fleet-mempool.md](fleet-mempool.md)) |
 | `conflict` | Fails the check. The store's node follows another chain than the block that the keeper holds next, with at least as much work |
 | `behind` | Fails the check. The store's newest block is two blocks or more below that block: a catch-up rather than one import |
+| `generation` | Another word each time that a reorganisation, a restart of the pool or the loss of Redis's data takes transactions out of the shared mempool, the same from every store of the fleet. `null` if Redis cannot be read, or no store ever wrote to the pool. Decides nothing: a client that reads the mempool in several requests compares it before and after ([mempool-mirror.md](mempool-mirror.md#to-read-the-mempool-in-several-requests)) |
 
 A store that fails either does not answer for its fleet, so a balancer sends its requests elsewhere; it goes on
 following its node and voting ([one-fleet.md](one-fleet.md), "Health").
@@ -177,7 +178,8 @@ way to continue a string. A healthy store, the keeper of its fleet (200):
               "age": 0, "max-age": 1800}},
     {"type": "fleet", "ok": true, "degraded": false,
      "text": "The store is the keeper of its fleet: it writes the shared mempool and moves the fleet tip.",
-     "data": {"rebuilding": false, "keeper": true, "conflict": false, "behind": false}},
+     "data": {"rebuilding": false, "keeper": true, "conflict": false, "behind": false,
+              "generation": "5d1f0c8e27ab9346"}},
     {"type": "prices", "ok": true, "degraded": false,
      "text": "The ticker of prices has not been asked since the store started. The history of prices has not been asked since the store started.",
      "data": {"ticker": {"asked": false}, "history": {"asked": false}}}

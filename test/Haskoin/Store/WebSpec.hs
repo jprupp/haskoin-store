@@ -177,7 +177,15 @@ well =
       node = up,
       blocks = blocksAged 60 14400,
       mempool = poolOf True,
-      fleet = Just FleetHealth {rebuilding = False, keeper = True, conflict = False, behind = False},
+      fleet =
+        Just
+          FleetHealth
+            { rebuilding = False,
+              keeper = True,
+              conflict = False,
+              behind = False,
+              generation = Nothing
+            },
       prices = Nothing
     }
 
@@ -651,7 +659,14 @@ spec = do
     -- from the part that the keeper put back: degraded, and healthy
     it "is degraded while the fleet's shared mempool fills again, and stays healthy" $ do
       let HealthReport {fleet = _, ..} = well
-          refill = FleetHealth {rebuilding = True, keeper = False, conflict = False, behind = False}
+          refill =
+            FleetHealth
+              { rebuilding = True,
+                keeper = False,
+                conflict = False,
+                behind = False,
+                generation = Nothing
+              }
           filling = reportHealth HealthReport {fleet = Just refill, ..}
           fleet = checkOf "fleet" filling
       filling.ok `shouldBe` True
@@ -663,7 +678,14 @@ spec = do
     it "fails a store whose node is in conflict with the keeper's next block, or behind it" $ do
       let HealthReport {fleet = _, ..} = well
           astray f = reportHealth HealthReport {fleet = Just f, ..}
-          fleetOf c b = FleetHealth {rebuilding = False, keeper = False, conflict = c, behind = b}
+          fleetOf c b =
+            FleetHealth
+              { rebuilding = False,
+                keeper = False,
+                conflict = c,
+                behind = b,
+                generation = Nothing
+              }
       forM_ [("conflict", fleetOf True False), ("behind", fleetOf False True)] $ \(name, f) -> do
         (astray f).ok `shouldBe` False
         (checkOf "fleet" (astray f) >>= dataField name) `shouldBe` Just (Bool True)

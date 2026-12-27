@@ -6,11 +6,15 @@ import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (void)
+import Data.List (nub)
+import Data.Maybe (isJust)
+import Data.Text qualified as T
 import Database.Redis qualified as Redis
 import Haskoin.Store.Coalesce (coalesced)
 import Haskoin.Store.Fleet.CacheSpec (Bed (..), withBed)
 import Haskoin.Store.Fleet.Member (Member (..), memberShortfall)
-import Haskoin.Store.Fleet.Pool.Decide (Shortfall)
+import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), generationOf)
+import Haskoin.Store.Fleet.Pool.Decide qualified as Pool (Shortfall (..))
 import Haskoin.Store.Fleet.Redis (fleetShortfall)
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -38,6 +42,43 @@ spec =
           short <- fleetShortfall bed.a.redis bed.a.keys
           putMVar answer short
           wait earlier `shouldReturn` short
+    describe "the generation of the pool" $ do
+      it "is another one after a reorganisation, a restart or a loss of the data of Redis" $ \_ -> do
+        let steps =
+              [ filled,
+                filled {reorganisations = Just 1},
+                filled {Pool.restarts = Just 1},
+                filled {reorganisations = Just 1, Pool.restarts = Just 1},
+                filled {reorganisations = Just 11},
+                filled {Pool.word = Just "store-a:2"}
+              ]
+            generations = map generationOf steps
+        generations `shouldSatisfy` all isJust
+        nub generations `shouldBe` generations
+      it "stays when the keeper has made up for what was taken out" $ \_ ->
+        generationOf filled {restored = Just 1, refilled = Just 1} `shouldBe` generationOf filled
+      it "is 16 digits that do not tell the name of a store, and nothing for a pool never written" $ \_ -> do
+        T.length <$> generationOf filled `shouldBe` Just 16
+        generationOf filled `shouldSatisfy` maybe False (T.all (`elem` ("0123456789abcdef" :: String)))
+        generationOf filled {Pool.word = Nothing} `shouldBe` Nothing
+      it "is the same from two stores of a fleet" $ \r ->
+        withBed r $ \bed -> do
+          void . Redis.runRedis bed.conn $ Redis.set (bed.prefix <> "pool:epoch") "store-a:1"
+          a <- generationOf <$> memberShortfall bed.a
+          b <- generationOf <$> memberShortfall bed.b
+          a `shouldBe` generationOf filled {restored = Nothing, refilled = Nothing}
+          b `shouldBe` a
+
+-- | The counts of a pool that a keeper filled, with no move and no restart.
+filled :: Shortfall
+filled =
+  Shortfall
+    { reorganisations = Nothing,
+      restored = Nothing,
+      restarts = Nothing,
+      refilled = Just 0,
+      word = Just "store-a:1"
+    }
 
 -- | The question ends with an error, and does not wait without end.
 unanswered :: IO Shortfall -> Expectation

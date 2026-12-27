@@ -129,13 +129,22 @@ spec = sequential . aroundAll withRedis $ do
     it "follows whether the pool is short, by Redis and by the news of the pool" $ withStand $ \s -> do
       let count = set s.bed
           view short = writeIORef s.bed.a.viewing.current noView {synced = True, shortfall = short}
-          whole = Shortfall {reorganisations = Nothing, restored = Nothing, restarts = Nothing, refilled = Just 0}
+          whole =
+            Shortfall
+              { reorganisations = Nothing,
+                restored = Nothing,
+                restarts = Nothing,
+                refilled = Just 0,
+                word = Just "a:1"
+              }
       changes s "a reorganisation" (count "fleet:reorganisations" "1")
       changes s "its transactions back" (count "fleet:restored" "1")
       changes s "a restart" (count "fleet:restarts" "1")
       changes s "news that the pool is whole" (view whole)
       changes s "news of a reorganisation" (view whole {reorganisations = Just 1})
       changes s "news of a restart" (view whole {Pool.restarts = Just 1})
+      -- a Redis that lost its data, with every count as it was
+      changes s "news of another word" (view whole {Pool.word = Just "a:2"})
 
 -- | A store whose every input of @\/health@ the test sets, and its answers
 -- at a second.

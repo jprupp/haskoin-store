@@ -27,7 +27,7 @@
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/e43907c05b0d51445818e50df815d4b0e4b20a68";
+      url = "github:jprupp/haskoin-client/13779d0ba4968d54b90b4c7e3ca743be87680a1d";
       flake = false;
     };
     # TEMPORARY: bytewise, from GitHub until it is on Hackage.

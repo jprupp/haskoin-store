@@ -85,8 +85,8 @@ page adds:
   so nothing in Redis reads a token prefix ([cashtokens.md](cashtokens.md)).
 - **Counters** next to the tip: moves of the tip (`fleet:moves`), restarts of the pool (`fleet:restarts`), moves
   that abandoned blocks (`fleet:reorganisations`), and how many of the last two the keeper's mirror has made up for
-  (`fleet:restored`, `fleet:refilled`, under its tenure). `/health` reads them: `restoring` and `rebuilding`
-  ([mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)).
+  (`fleet:restored`, `fleet:refilled`, under its tenure). `/health` reads them: `restoring`, `rebuilding`
+  and `generation` ([mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)).
 - **A stream of events** (`fleet:events`): what entered, what left, which blocks the tip went through, written in
   the step that publishes them.
 - **The keeping**: the keeper's tenure (`fleet:tenure`, `fleet:tenure-ends`), each store's lease, recent blocks and

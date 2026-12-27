@@ -118,7 +118,7 @@ import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
-import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
+import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), generationOf, shortByReorganisation)
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Node
@@ -603,6 +603,10 @@ reorganisesInView bed = withRamDir $ \dir -> do
   withMemberWeb id id watched dir $ \store server -> do
     converges bed server 120
     member <- maybe (fail "The store has no fleet") return store.fleet
+    -- the store may answer from a view of the pool up to a second old, which
+    -- may be from before the first write of this pool
+    written <- holdsWithin 60 (isJust . generationOf <$> memberShortfall member)
+    unless written $ expectationFailure "The store gives no generation of a pool with transactions"
     earlier <- memberShortfall member
     shortByReorganisation earlier `shouldBe` False
     stop <- newTVarIO False
@@ -647,9 +651,13 @@ reorganisesInView bed = withRamDir $ \dir -> do
     -- the move counted itself: the pool was short from then until the
     -- keeper took in a reading made after it
     later.reorganisations `shouldSatisfy` (> earlier.reorganisations)
+    generationOf earlier `shouldSatisfy` isJust
+    generationOf later `shouldSatisfy` isJust
+    generationOf later `shouldNotBe` generationOf earlier
     (code, health) <- getJSON server "/health"
     code `shouldBe` 200
     checkData "mempool" "restoring" health `shouldBe` Just (Bool False)
+    checkData "fleet" "generation" health `shouldBe` (String <$> generationOf later)
   where
     -- what is wrong with the pool at the pin of a request, against the view
     -- of the fleet tip that it answers from
@@ -687,6 +695,7 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     let filling = (.refilling) <$> store.nodeHealth.mempool
     atomically filling `shouldReturn` False
     seen <- async (atomically (filling >>= check))
+    (_, first) <- getJSON server "/health"
     flush bed
     -- the counts of the emptied Redis say so before any keeper fills it
     says server True
@@ -701,6 +710,12 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     timeout 60000000 (atomically (filled >>= check))
       >>= maybe (expectationFailure "The store still says that the pool fills again") return
     says server False
+    -- a client that read before the loss and after it knows
+    (_, second) <- getJSON server "/health"
+    let generation = checkData "fleet" "generation"
+    generation first `shouldSatisfy` (`notElem` [Nothing, Just Null])
+    generation second `shouldSatisfy` (`notElem` [Nothing, Just Null])
+    generation second `shouldNotBe` generation first
   where
     -- Wait until @\/health@ says this of the refill; the store is healthy
     -- at every look. The answer takes the counts from the store's view of

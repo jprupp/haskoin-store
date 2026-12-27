@@ -347,9 +347,7 @@ the keeper writes the count it noted as restored (`fleet:restored`, under its te
 with `fleet:restarts` and `fleet:refilled`, and makes the check `fleet` say `rebuilding`. A store whose view of the
 pool in memory is fresh answers `/health` from the counts in that view, at most one second old
 ([design/pool-view-cache.md](design/pool-view-cache.md)). Any other reads them from Redis for that answer, and a Redis
-that cannot be read then, or does not answer within two seconds, makes both flags `true`. A client that must not miss
-a transaction should check `/health` before it reads the pool, and again a second or more after: a move can come
-between the check and the read, and the answer can be that old.
+that cannot be read then, or does not answer within two seconds, makes both flags `true`.
 
 Why that is exact: the count is noted before the node is asked, and the node reorganised before the store moved,
 so a reading noted with count `n` was made after every move up to `n`. A sweep notes nothing. A second
@@ -357,6 +355,33 @@ reorganisation during the reading counts again, and the next reading restores th
 the store's tip restores nothing until a reading on the tip is taken in; and a Redis that lost its data lost the
 counts, the pool and the tenure, so `rebuilding` is `true` until a keeper fills the pool again (`sayRestoredBy` of
 `Haskoin.Store.Mirror.Run`).
+
+### To read the mempool in several requests
+
+A wallet that asks whether a payment is still in the mempool needs more than `restoring` and `rebuilding`: a move
+of the tip can take the payment out between its first look at `/health` and its read, and be made up for before its
+second look. So the check `fleet` also gives the `generation` of the pool, another word after each such step. The
+client does this:
+
+1. It asks for `/health`, and waits for more than a second.
+2. It reads what it needs, and waits for more than a second again.
+3. It asks for `/health` again. The reading is good if `generation` is not `null` and is the same in both answers, and
+   neither says `restoring` or `rebuilding`. If not, it starts again.
+
+Both waits are needed because each store may answer from a view of the pool up to one second old, and a balancer may
+send each request to another store. Without the first, the reads could come from a view older than the first look;
+without the second, the second look could be older than the reads.
+
+The generation is a hash of `fleet:reorganisations`, `fleet:restarts` and the word of the pool's versions
+(`pool:epoch`), read in one command (`generationOf` of `Haskoin.Store.Fleet.Pool.Decide`). The step that takes the
+transactions out writes the counts, so no reader sees one without the other. The word is there for a Redis that lost
+its data, which counts from nothing again. The hash hides the name of the store that the word holds. All of it comes
+from Redis, so every store of the fleet gives the same generation, and a change of keeper that keeps the pool does not
+change it.
+
+It does not cover a transaction that leaves the mempool by itself: the node drops it, or another transaction takes its
+place. So a payment that is not in the pool is not seen now; it is dead only once a confirmed transaction spends the
+same coins.
 
 ### The fetch
 

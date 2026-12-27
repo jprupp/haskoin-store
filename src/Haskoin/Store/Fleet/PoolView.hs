@@ -83,7 +83,8 @@ data PoolView = PoolView
     spent :: !IntSet,
     -- | how many members the sets held after the last whole read
     fetched :: !Int,
-    -- | the counts that say whether the pool is short
+    -- | the counts that say whether the pool is short, and the word that
+    -- they were read with
     shortfall :: !Shortfall,
     -- | when the reads of Redis that this view applied were sent, by the
     -- monotonic clock, in nanoseconds
@@ -106,7 +107,7 @@ noView =
       txs = IntSet.empty,
       spent = IntSet.empty,
       fetched = 0,
-      shortfall = Shortfall Nothing Nothing Nothing Nothing,
+      shortfall = Shortfall Nothing Nothing Nothing Nothing Nothing,
       heard = 0,
       synced = False
     }
@@ -219,7 +220,8 @@ listen conn prefix tsize say w = forever $ do
     Right () -> return ()
   where
     n = poolNames prefix
-    shortKeys = map (prefix <>) ["fleet:reorganisations", "fleet:restored", "fleet:restarts", "fleet:refilled"]
+    shortKeys =
+      map (prefix <>) ["fleet:reorganisations", "fleet:restored", "fleet:restarts", "fleet:refilled"] <> [n.epoch]
     -- read the pool whole
     start = do
       sent <- getMonotonicTimeNSec
@@ -268,11 +270,12 @@ listen conn prefix tsize say w = forever $ do
         Left e -> throwIO (userError e)
     shortNow = redis (cmd ("MGET" : shortKeys)) >>= shortOf
     shortOf = \case
-      MultiBulk (Just [a, b, c, d]) -> return (Shortfall (count a) (count b) (count c) (count d))
-      _ -> throwIO (userError "A read of the shortfall that did not answer four")
-    count r = case bulk r of
+      MultiBulk (Just [a, b, c, d, e]) -> return (Shortfall (count a) (count b) (count c) (count d) (present e))
+      _ -> throwIO (userError "A read of the shortfall that did not answer five")
+    present r = case bulk r of
       "" -> Nothing
-      b -> Just (number b)
+      b -> Just b
+    count = fmap number . present
     -- each loop: the state of the pool, the count of the news and the
     -- shortfall, then the news. The view after the news counted then must
     -- be that state: a keeper that wrote without news (one of an older
