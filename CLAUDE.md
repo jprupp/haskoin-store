@@ -41,6 +41,27 @@ applies to every session.
 - The rest (timings, Podman and CI traps, pod and NixOS tests, mirror
   tests, headers of `cbits/`, Haddock traps): `docs/claude/build-and-test.md`.
 
+## Design rules
+
+- The node is the judge. Never turn away a mempool transaction that the
+  store's own node accepted.
+- The store never starts a node, Valkey or a container of its own.
+- Redis is required. The mempool lives only there, written only by the
+  keeper; a fleet of one store works the same way.
+- What a request reads (chain, mempool, cached xpubs) is an immutable view,
+  named by its version and written once. Dropping it is fine; replacing it
+  under a reader is not. The state of a fleet only moves forward.
+- No defence against broken disks or a corrupt database, and no check of
+  mined blocks. The exception is a checksum of a file that never changes,
+  read on merges and by a command only.
+- Keep old parameters and the Blockchain.info endpoints as clients know them.
+  What is new and unused may still change.
+- The wallet-wide `n_tx` of the Blockchain.info endpoints counts the
+  transactions of the answer. Never read a whole history for a count.
+- A new health condition is a check or a `data` field of `/health`
+  (`docs/monitoring.md`), never a new field at the root. Yes or no is a
+  boolean, named by one word.
+
 ## The files of a node
 
 `Haskoin.Store.NodeFiles` reads the node's block and undo files and checks
