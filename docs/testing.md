@@ -51,7 +51,7 @@ The Nix check has no shares: it runs the whole suite in one process.
 | [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
 | [5. The suite on Ubuntu](#5-the-suite-on-ubuntu-in-a-virtual-machine-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | at the code freeze of a release |
 | [6. The suite built by Nix](#6-the-suite-built-by-nix) | `nix build '.?submodules=1#haskoin-store'` | Nix with flakes | to test a commit without Stack |
-| [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | after a change to the mirror |
+| [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | Stack | after a change to the mirror |
 | [Coverage](#coverage) | `scripts/coverage.sh` | as tier 2 | to see which lines the tests run |
 | [7. The release tests](#7-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | at the code freeze of a release |
 | [The benchmarks](#the-benchmarks) | `scripts/bench-web.sh`, `stack bench` | Stack; wrk and a Redis for the web | at a release, and to time a change |
@@ -292,8 +292,9 @@ of NixOS, and the Podman pod in virtual machines:
   in a fresh machine, on btcreg: healthy at 101 blocks, a reboot, the script again (unchanged), `--remove`; Fedora:
   no AVC. The script and the flake come from this checkout (`--version local`). `--nix` fails if Nix compiled the
   store or the node instead of downloading them signed from the binary cache (`--allow-compile` makes that a note;
-  the cache has a commit only once it is published, [nix.md](nix.md)). `--store` installs a binary that Stack built on
-  this computer (`--binary DIR` to give one).
+  the cache has a commit only once it is published, [nix.md](nix.md)). `--store` installs a binary that Stack builds
+  in a container of the same distribution, since a binary runs only with a C library as new as the one it was built
+  with (`--binary DIR` to give one).
 - `outside-vm fedora`: the setup recipe of an outside Valkey and node ([fleet.md](fleet.md)) typed as written on
   Fedora 45; `install-pod --outside` for btcreg (node and Valkey) and bchreg (the Valkey), the node's new block
   files read after the store started, `--no-outside`, `--remove`. It prints which address `host.containers.internal`

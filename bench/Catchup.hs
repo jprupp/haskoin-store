@@ -39,6 +39,7 @@
 -- unless given. Run it on the release build.
 module Catchup (catchupBench) where
 
+import BenchStore (openAsStore)
 import Control.Concurrent (getNumCapabilities)
 import Control.Monad (foldM, forM_, unless, void, when)
 import Data.Bits (shiftR, xor)
@@ -52,12 +53,10 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
-import Haskoin.Store.BlockFiles (openNodeReader, readBlockBytes)
+import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Database.BlockIndex (readerFolder)
-import Haskoin.Store.Database.Folder (putLayerBack, storeOptions)
 import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockAt, importBlockTimed, initBest)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
@@ -68,7 +67,6 @@ import Haskoin.Store.Integration.BlockWriter
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.Shared (Fetched (..), checkBytes, describeFetched, fetchBlock, refresh, startsSeen)
@@ -160,7 +158,7 @@ run plan dir = do
   hFlush stdout
   createDirectory funded
   t3 <- getMonotonicTime
-  open funded folder $ \db -> do
+  openAsStore net funded folder $ \db -> do
     initBest db >>= either (fail . show) return
     forM_ funding $ \w -> importOne db folder w
   t4 <- getMonotonicTime
@@ -175,17 +173,6 @@ run plan dir = do
     importOne db folder w = do
       blk <- readAt db folder w
       importBlockAt db blk w.node w.places >>= either (fail . show) (void . return)
-
--- | Open a database as a store does, with the node's files for its reads.
-open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
-open dir folder f =
-  withStoreReader net False 32 dir storeOptions Nothing $ \db0 -> do
-    reader <- openNodeReader net folder >>= either (fail . show) return
-    -- the newest blocks, which are not in the tables yet, as at a start
-    void (putLayerBack quiet (readerFolder db0))
-    f db0 {blockFiles = Just reader}
-  where
-    quiet = Logger {level = LevelError, source = "", priorities = False, push = const (return ())}
 
 -- | A block read at the place where it was written, and checked as the
 -- follower checks what it reads.
@@ -208,7 +195,7 @@ data Sums = Sums
 
 -- | Import the heavy blocks into a database, as a run says.
 measure :: Plan -> FilePath -> FilePath -> FilePath -> String -> [Written] -> IO ()
-measure _ dir folder index how measured = open dir folder $ \db -> do
+measure _ dir folder index how measured = openAsStore net dir folder $ \db -> do
   (group, fetcher) <- case how of
     "f" -> do
       shared <- startShared net dir SharedFolder {blocks = folder, index} db

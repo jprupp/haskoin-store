@@ -34,6 +34,7 @@
 -- unless given.
 module Import (importBench) where
 
+import BenchStore (openAsStore)
 import Control.Concurrent (getNumCapabilities)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
@@ -44,13 +45,11 @@ import Data.Bytewise (encode, putBE, runPut)
 import Data.HashSet qualified as HashSet
 import Data.Word (Word64)
 import Haskoin
-import Haskoin.Store.BlockFiles (openNodeReader)
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Cores (stopwatch)
-import Haskoin.Store.Database.Folder (storeOptions)
 import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockTimed, initBest)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Integration.BlockWriter (ChainWriter, maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -114,7 +113,7 @@ run plan dir = do
       (insideOf blocks)
   putStrLn ""
   hFlush stdout
-  ((spread, chained), best) <- open base folder $ \db -> do
+  ((spread, chained), best) <- openAsStore net base folder $ \db -> do
     a <- mapM (measure writer db) empty
     b <- mapM (measure writer db) emptyChained
     ((a, b),) <$> Q.getBestBlock db
@@ -153,13 +152,6 @@ report title times = do
     mean f = 1000 * sum (map f times) / fromIntegral (max 1 (length times))
     line :: String -> (BlockTimes -> Double) -> IO ()
     line name f = printf "  %-40s %10.1f\n" name (mean f)
-
--- | Open a database as a store does, with the node's files for its reads.
-open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
-open dir folder f =
-  withStoreReader net False 32 dir storeOptions Nothing $ \db -> do
-    reader <- openNodeReader net folder >>= either (fail . show) return
-    f db {blockFiles = Just reader}
 
 -- | Write a block to the node's files, import it, and say how long each
 -- stage of the import took.
@@ -237,7 +229,7 @@ spendable plan =
 -- blocks of the funding transactions. Gives the header and height of the
 -- last block.
 build :: ChainWriter -> FilePath -> Plan -> FilePath -> IO (BlockHeader, BlockHeight)
-build writer folder plan dir = open dir folder $ \db -> do
+build writer folder plan dir = openAsStore net dir folder $ \db -> do
   initBest db >>= either (fail . show) return
   let first = mine net.genesisHeader 1 []
       go parent [] = return parent

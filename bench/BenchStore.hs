@@ -15,6 +15,7 @@
 module BenchStore
   ( benchStore,
     benchStoreWith,
+    openAsStore,
     storeConfig,
     webConfig,
     quiet,
@@ -24,7 +25,7 @@ module BenchStore
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, writeTVar)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import Data.Int (Int64)
 import Data.List.NonEmpty qualified as NonEmpty
@@ -34,7 +35,10 @@ import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
 import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store
+import Haskoin.Store.BlockFiles (openNodeReader)
 import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Database.BlockIndex (readerFolder)
+import Haskoin.Store.Database.Folder (putLayerBack, storeOptions)
 import Haskoin.Store.Database.Logic (importBlockAt, initBest)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet (Held (..))
@@ -49,6 +53,17 @@ import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Startup (connectRedis)
 import NQE (publish, withPublisher)
 import System.FilePath ((</>))
+
+-- | Open a database as a store does when it starts, for a benchmark that
+-- imports into it with no server: with the newest blocks of the last run,
+-- which are not in the tables yet, put back, and with the node's block files,
+-- in the second folder, for its reads.
+openAsStore :: Network n -> FilePath -> FilePath -> (DatabaseReader n -> IO a) -> IO a
+openAsStore net dir folder f =
+  withStoreReader net False 32 dir storeOptions Nothing $ \db -> do
+    reader <- openNodeReader net folder >>= either (fail . show) return
+    void (putLayerBack quiet (readerFolder db))
+    f db {blockFiles = Just reader}
 
 -- | A link to a node that is not there, for the member of the fleet
 -- ('storeMember'): the benchmark has none, and its member hears from

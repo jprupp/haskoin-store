@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# in-container/build-store: haskoin-store built by Stack, inside a container of
+# the distribution that will run it. build_binary of native_vm.py starts it:
+# /src is the checkout of jprupp/haskoin, /stack-root what Stack keeps between
+# runs, /out where the program goes, and $GHCUP the GHCup of this computer.
+#
+#   build-store JOBS
+set -euo pipefail
+jobs=${1:?}
+
+# the C libraries that the programs link, and what GHC and Stack call
+if command -v apt-get > /dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -q
+  apt-get install -y --no-install-recommends \
+    ca-certificates g++ gcc git libc6-dev libgmp-dev libsecp256k1-dev libtinfo6 make perl pkg-config zlib1g-dev
+else
+  dnf install -y \
+    findutils gcc gcc-c++ git-core gmp-devel libsecp256k1-devel make ncurses-libs perl pkgconf-pkg-config zlib-devel
+fi
+
+# Stack asks this hook where a GHC is: the one of GHCup, where GHCup has it.
+# When the hook fails, Stack downloads its own into /stack-root.
+export STACK_ROOT=/stack-root
+mkdir -p "$STACK_ROOT/hooks"
+cat > "$STACK_ROOT/hooks/ghc-install.sh" << 'EOF'
+#!/bin/sh
+ghc=$GHCUP/ghc/$HOOK_GHC_VERSION/bin/ghc
+test -x "$ghc" && printf %s "$ghc"
+EOF
+chmod +x "$STACK_ROOT/hooks/ghc-install.sh"
+
+# a work folder of its own: that of the checkout is of another system
+cd /src/repos/haskoin-store
+"$GHCUP/bin/stack" --allow-different-user --work-dir .stack-work-container --jobs "$jobs" \
+  build --copy-bins --local-bin-path /out haskoin-store:exe:haskoin-store
+ldd /out/haskoin-store

@@ -3,8 +3,9 @@ machine, on the network btcreg, with SELinux enforcing where the distribution ha
 which typed the nine hand-written steps of the Nix recipe (spec installer-simplify, § 3 and "Tests").
 
     native-vm fedora|ubuntu|debian --nix      the programs from the binary cache, built by Nix
-    native-vm fedora|ubuntu|debian --store    a haskoin-store that Stack built on this computer, the node's release
-                                              archive, and the distribution's Valkey (--binary PATH skips the build)
+    native-vm fedora|ubuntu|debian --store    a haskoin-store that Stack built in a container of the same distribution,
+                                              the node's release archive, and the distribution's Valkey (--binary PATH
+                                              skips the build)
 
 In order: the installer; (--nix) the store and the node came from the binary cache; 101 blocks on btcreg with the
 command that the installer prints, and /health with "ok": true at height 101; a reboot, the three services back;
@@ -32,7 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from checks import Checks, log, workspace_flake
+from checks import Checks, log, workspace, workspace_flake
 from package_bases import distro_of
 from vm import DISTROS, CommandFailed, Machine, die_with_parent, free_port
 
@@ -48,6 +49,12 @@ CACHE_KEY_NAME = "packages.haskoin.com-1"
 CACHE_URL = "https://packages.haskoin.com/nix"
 FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
 AVC = "sudo ausearch -m avc -ts {since} 2>&1 || true"
+# where the binary of --store is built: the releases of the machines
+BUILD_IMAGES = {
+    "fedora": "docker.io/library/fedora:45",
+    "ubuntu": "docker.io/library/ubuntu:26.04",
+    "debian": "docker.io/library/debian:trixie",
+}
 # the libraries of a Stack-built haskoin-store that the distribution provides at run time
 STORE_LIBS = {
     "fedora": "libsecp256k1 gmp",
@@ -63,11 +70,23 @@ def target(name):
     return DISTROS[name]
 
 
-def build_binary(repo, out):
-    """haskoin-store built with Stack in the checkout, copied to out; the build of the freeze (Fedora 45 here)."""
-    log(f"\n== stack build of {repo} (hours when the snapshot is not built)")
-    subprocess.run(["stack", "build", "--copy-bins", "--local-bin-path", str(out), "haskoin-store:exe:haskoin-store"],
-                   cwd=repo, check=True)
+def build_binary(repo, name, out, cache, cpus, memory):
+    """haskoin-store built by Stack in a container of the distribution NAME, in the folder OUT: a binary runs only with
+    a C library as new as the one it was linked with, and with the same libsecp256k1. The container has the checkout
+    under an overlay, so that it writes nothing there; its GHC is the one of GHCup here. The snapshot stays in CACHE.
+    The container has no more processors and memory (GB) than the machine that comes after it."""
+    root = workspace(repo)
+    stack_root = cache / f"stack-{name}"
+    stack_root.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    ghcup = Path.home() / ".ghcup"
+    log(f"\n== stack build of {repo} on {name} (an hour or more when the snapshot is not built)")
+    script = Path(__file__).resolve().parent / "in-container" / "build-store"
+    subprocess.run(["podman", "run", "--rm", "--init", "--security-opt", "label=disable",
+                    f"--cpus={cpus}", f"--memory={memory}g",
+                    "-v", f"{root}:/src:O", "-v", f"{ghcup}:{ghcup}:ro", "-v", f"{stack_root}:/stack-root",
+                    "-v", f"{out}:/out", "-v", f"{script}:/build-store:ro", "-e", f"GHCUP={ghcup}",
+                    BUILD_IMAGES[name], "bash", "/build-store", str(cpus)], check=True)
     return out / "haskoin-store"
 
 
@@ -78,6 +97,9 @@ class NativeVm:
         self.how = how
         self.repo = Path(repo)
         self.keep = keep
+        self.cache = Path(cache)
+        self.cpus = cpus
+        self.memory = memory
         self.binary = Path(binary) if binary else None
         self.allow_compile = allow_compile
         run = cache / "runs" / f"native-{distro}-{how}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -157,9 +179,10 @@ class NativeVm:
         if archive.wait():
             raise RuntimeError("git archive failed")
         if self.how == "nix":
-            meta = subprocess.run(["nix", "flake", "metadata", "--json", workspace_flake(self.repo)], check=True,
-                                  stdout=subprocess.PIPE, text=True)
-            source = Path(json.loads(meta.stdout)["path"])
+            # prefetch, not metadata: a newer Nix names the path of the source there without copying it to the store
+            fetched = subprocess.run(["nix", "flake", "prefetch", "--json", workspace_flake(self.repo)], check=True,
+                                     stdout=subprocess.PIPE, text=True)
+            source = Path(json.loads(fetched.stdout)["storePath"])
             subprocess.run(["tar", "-C", str(source.parent), "--mode=u+w", "-czf", str(site / "src.tar.gz"),
                             source.name], check=True)
         text = (raw / "scripts" / "install-native").read_text()
@@ -172,7 +195,7 @@ class NativeVm:
         log(f"  serving {self.repo} HEAD at {self.url}")
 
     def stack(self):
-        self.binary = build_binary(self.repo, self.work / "bin")
+        self.binary = build_binary(self.repo, self.name, self.work / "bin", self.cache, self.cpus, self.memory)
 
     def machine(self):
         self.vm.make()

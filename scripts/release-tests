@@ -102,7 +102,7 @@ TESTS = [
          "tests expect (scripts/check-nix-pins of jprupp/haskoin)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
-         "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
+         "(scripts/check-mirror.sh longer; needs Stack)"),
     Test("shuffled-listings", "run", "10 min",
          "no test, and nothing in the store that these tests run, relies on the order in which a file system lists "
          "a folder: the specs that use folders, without those that need containers, once for each of 40 orders "
@@ -359,8 +359,8 @@ def make_parser():
     how = q.add_mutually_exclusive_group(required=True)
     how.add_argument("--nix", dest="how", action="store_const", const="nix", help="the Nix profiles")
     how.add_argument("--store", dest="how", action="store_const", const="store",
-                     help="a store binary built by Stack on this computer")
-    q.add_argument("--binary", help="--store: the folder of a haskoin-store binary (default: stack build here)")
+                     help="a store binary built by Stack in a container of the distribution")
+    q.add_argument("--binary", help="--store: the folder of a haskoin-store binary (default: built in a container)")
     q.add_argument("--allow-compile", action="store_true",
                    help="a note, not a failure, when Nix compiled the store or the node")
     vm_options(q)

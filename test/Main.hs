@@ -14,13 +14,19 @@
 -- Nix check gives @--jobs@ (@testFlags@ of its flake). A group that shares a node, a
 -- Redis or a store for its examples (@aroundAll@) is @sequential@, which
 -- hspec runs one example at a time, in the order of the listing.
+--
+-- The limit of open files is raised first, as the program does: the
+-- databases that the examples open hold more than a thousand files together,
+-- and 1,024 is the usual limit of a shell, which a build that root starts
+-- with Nix gets too.
 module Main (main) where
 
+import Haskoin.Store.Settled.Build.Machine (raiseOpenFiles)
 import Spec (spec)
 import Test.Hspec (parallel)
 import Test.Hspec.Runner (Config (..), defaultConfig, hspecWith)
 
 main :: IO ()
-main = hspecWith config (parallel spec)
+main = raiseOpenFiles >> hspecWith config (parallel spec)
   where
     config = defaultConfig {configQuickCheckMaxSuccess = Just 10, configConcurrentJobs = Just 1}

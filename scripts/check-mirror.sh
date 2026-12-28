@@ -11,14 +11,15 @@
 #   scripts/check-mirror.sh longer 1  the larger world of that number
 #
 # The program is built in .stack-work/mirror-model, with a heap of 4 GB at
-# most.
+# most, by the GHC that Stack builds the store with.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/.stack-work/mirror-model"
 mkdir -p "$out"
+cd "$root"
 
-ghc-9.12.4 -O1 -Wall -rtsopts "-with-rtsopts=-M4g" \
+stack ghc -- -O1 -Wall -rtsopts "-with-rtsopts=-M4g" \
   -XGHC2024 -XDuplicateRecordFields -XNoFieldSelectors -XOverloadedRecordDot -XOverloadedStrings \
   -outputdir "$out/o" -i"$root/src" -i"$root/test" -o "$out/model" \
   "$root/scripts/mirror-model/Main.hs" \
