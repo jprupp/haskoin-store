@@ -77,9 +77,8 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Member qualified as FM
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Valkey (redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import Haskoin.Store.Startup (connectRedis)
 import Haskoin.Store.XPub.Tree (layerId, treeKey)
 import Network.HTTP.Client qualified as H
@@ -88,9 +87,8 @@ import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Testbed.Container (withContainer)
 import Text.Printf (printf)
-import XPubLoad (chunksOf, nanos, valkey)
+import XPubLoad (chunksOf, nanos)
 
 -------------------------------------------------------------------------------
 -- Settings
@@ -432,9 +430,9 @@ xpubBigBench args = do
     chain.outputCount
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-big-" $ \dir ->
-    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net dir (Just (redisURL secret.password pod)) quiet
-      redis <- connectRedis (redisURL secret.password pod)
+    withValkeyOf cfg.valkeyMB $ \valkey -> do
+      let scfg = storeConfig net dir (Just valkey.url) quiet
+      redis <- connectRedis valkey.url
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-big: the store has no fleet member") return store.fleet
         atomically (setHealthy m True)

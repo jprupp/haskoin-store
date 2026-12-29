@@ -11,7 +11,7 @@
 # on GitHub.
 #
 # From the commit of the checkout, which must have no change and be the
-# release's tag:
+# release's tag, a signed one (git verify-tag):
 #
 #   1. the image is copied to ghcr.io/jprupp/haskoin-store
 #      with the tags VERSION, 3 and latest (VERSION from package.yaml; 3 is
@@ -81,6 +81,7 @@ else
   commit=$(git -C "$here" rev-parse HEAD)
   [ "$(git -C "$here" rev-parse -q --verify "refs/tags/v$version^{commit}" || true)" = "$commit" ] \
     || die "HEAD is not the release's tag v$version"
+  git -C "$here" verify-tag "v$version" 2> /dev/null || die "the tag v$version has no signature that checks here"
 fi
 
 flake=$("$here/scripts/workspace-flake" "$commit")

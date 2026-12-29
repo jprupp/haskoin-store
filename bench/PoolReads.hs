@@ -3,7 +3,7 @@
 --
 -- > haskoin-store-bench pool-reads [ROUNDS [BATCH]]
 --
--- This fills a Valkey of the tests, in a container of Podman, with a pool
+-- This fills a Valkey of the tests with a pool
 -- of 100,000 made-up transactions, with the writes of the keeper
 -- ("Haskoin.Store.Fleet.Pool.Write"), in batches of
 -- BATCH ('Haskoin.Store.Fleet.Pool.Write.batchSize'), each published. Each
@@ -56,11 +56,9 @@ import Haskoin.Store.Fleet.Pool.Write
     writeAll,
   )
 import Haskoin.Store.Fleet.Redis (fleetKeys, newPin, poolFolds, poolRead)
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
-import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Random (mkStdGen, uniformByteString, uniformR)
-import Testbed.Container (ContainerSpec (..), withContainer)
 import Text.Printf (printf)
 
 poolReadsBench :: [String] -> IO ()
@@ -69,20 +67,15 @@ poolReadsBench args = do
         [] -> (200, batchSize)
         [r] -> (r, batchSize)
         r : b : _ -> (r, b)
-  -- the container of the tests may hold 256 MiB, and the pool takes more;
-  -- within that limit the kernel takes the rest from swap, and kills the
-  -- server when swap is full
-  withSecret $ \secret -> withContainer (redisContainer secret) {memory = Just "2g"} $ \p -> do
-    conn <- R.checkedConnect (either error id (redisConnectInfo (redisURL secret.password p)))
+  withValkeyOf 4096 $ \valkey -> do
+    conn <- R.checkedConnect (either error id (redisConnectInfo valkey.url))
     let prefix = "bench:"
         n = poolNames prefix
         keys = fleetKeys prefix 32
         tenure = Tenure "keeper"
         (txs, ordinary) = made 100000
-    -- the Valkey of the tests holds 128 MB of data at most; every command of a
-    -- millisecond or more goes to the slow log, for the longest that one
-    -- held Redis
-    redis conn ["CONFIG", "SET", "maxmemory", "4gb"]
+    -- every command of a millisecond or more goes to the slow log, for the
+    -- longest that one held Redis
     redis conn ["CONFIG", "SET", "slowlog-log-slower-than", "1000"]
     redis conn ["CONFIG", "SET", "slowlog-max-len", "10000"]
     redis conn ["MSET", prefix <> "fleet:tenure", tenure.word, prefix <> "fleet:tip", "tip"]

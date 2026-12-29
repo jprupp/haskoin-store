@@ -8,7 +8,7 @@
 --
 -- What the mirror of a node's mempool assumes of the node
 -- (@docs\/mempool-mirror.md@, "What is assumed"), checked against Bitcoin
--- Core and Bitcoin Cash Node in Podman: what it publishes over ZeroMQ, and
+-- Core and Bitcoin Cash Node: what it publishes over ZeroMQ, and
 -- what its RPC answers.
 --
 -- The model checker of the mirror ("Haskoin.Store.Mirror.Model") takes

@@ -81,16 +81,14 @@ import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCount)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Valkey (redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Testbed.Container (withContainer)
 import Text.Printf (printf)
-import XPubLoad (Wallet (..), blocksOfBy, chunksOf, mix64, nanos, perBlock, perTx, valkey, walletOf)
+import XPubLoad (Wallet (..), blocksOfBy, chunksOf, mix64, nanos, perBlock, perTx, walletOf)
 
 -------------------------------------------------------------------------------
 -- Settings
@@ -443,8 +441,8 @@ xpubDepthBench args = do
     ntx
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-depth-" $ \dir ->
-    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net dir (Just (redisURL secret.password pod)) quiet
+    withValkeyOf cfg.valkeyMB $ \valkey -> do
+      let scfg = storeConfig net dir (Just valkey.url) quiet
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-depth: the store has no fleet member") return store.fleet
         -- no web server says that the store is well: the member takes no turn

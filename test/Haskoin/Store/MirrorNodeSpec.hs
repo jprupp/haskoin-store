@@ -8,7 +8,7 @@
 --
 -- The mirror of a node's mempool in a store that follows the node
 -- ("Haskoin.Store.Mirror.Run", @docs\/mempool-mirror.md@), against real
--- nodes in Podman: the store's pool is the node's mempool once the node is
+-- nodes: the store's pool is the node's mempool once the node is
 -- quiet, on Bitcoin Core at once, on Bitcoin Cash Node after the next
 -- block for what the node let go silently, through each of the events
 -- that the machine is checked against in its model: replacement,
@@ -18,8 +18,8 @@
 -- node in "Haskoin.Store.MempoolSpec", which are not repeated here.
 --
 -- The transactions are those of "Haskoin.Store.MempoolSpec": chains that
--- spend outputs that anyone can spend. Each test is a group with a pod of
--- its own.
+-- spend outputs that anyone can spend. Each test is a group with a node
+-- of its own.
 module Haskoin.Store.MirrorNodeSpec (spec) where
 
 import Control.Concurrent.Async (race_, wait, withAsync)
@@ -127,7 +127,7 @@ spec = do
       it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
     describe "The mirror of the mempool of Bitcoin Core, when the node evicts for room" $
       it "lets go of what the node evicted, at once" $
-        withNodeBedOf False small BitcoinCore evicted
+        withNodeBedOf small BitcoinCore evicted
     describe "The mirror of the mempool of Bitcoin Core, when a reorganisation passes the limits of a chain" $
       it "lets go of the descendants that the node dropped" (mirrored BitcoinCore overLimit)
     describe "The mirror of the mempool of Bitcoin Cash Node, with a double-spend proof" $

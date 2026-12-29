@@ -15,15 +15,15 @@
 -- The program is where the builder of the test suite put it ('programPath'):
 -- beside it for Stack, in the folder of the package's programs for Cabal.
 -- A suite run without it fails these tests.
-module Haskoin.Store.CommandLineSpec (spec, programPath) where
+module Haskoin.Store.CommandLineSpec (spec, runStore, storeWith) where
 
+import Data.ByteString.Char8 qualified as C
 import Data.List (isInfixOf)
-import System.Directory (doesFileExist)
-import System.Environment (getEnvironment, getExecutablePath)
+import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
-import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.Hspec
+import Testbed (Workspace, command, run, withWorkspace)
 
 spec :: Spec
 spec = do
@@ -33,12 +33,12 @@ spec = do
           unwords (words err) `shouldSatisfy` (why `isInfixOf`)
     -- refused before the store looks for anything ("Haskoin.Store.Resolve")
     it "refuses a network that it does not know, and lists those it does" $
-      withProgram $ \run ->
-        refused "--net nowhere: unknown network; use one of btc, bch" =<< run [] ["--net", "nowhere"]
+      withWorkspace $ \w ->
+        refused "--net nowhere: unknown network; use one of btc, bch" =<< runStore w [] ["--net", "nowhere"]
   describe "The help" $
     it "says what each option of the start does, with its variable" $
-      withProgram $ \run -> do
-        (code, out, _) <- run [] ["--help"]
+      withWorkspace $ \w -> do
+        (code, out, _) <- runStore w [] ["--help"]
         code `shouldBe` ExitSuccess
         let text = unwords (words out)
         mapM_
@@ -49,8 +49,8 @@ spec = do
           ]
   describe "The node's block files, --node-blocks or NODE_BLOCKS" $
     it "are in the help, with the variable and what the store does with them" $
-      withProgram $ \run -> do
-        (code, out, _) <- run [] ["--help"]
+      withWorkspace $ \w -> do
+        (code, out, _) <- runStore w [] ["--help"]
         code `shouldBe` ExitSuccess
         let text = unwords (words out)
         text `shouldSatisfy` ("--node-blocks DIR" `isInfixOf`)
@@ -61,8 +61,8 @@ spec = do
 
   describe "The limit of the age of the best block, --block-timeout or BLOCK_TIMEOUT" $ do
     it "is in the help, with the variable and the limit that the chain gives without it" $
-      withProgram $ \run -> do
-        (code, out, _) <- run [] ["--help"]
+      withWorkspace $ \w -> do
+        (code, out, _) <- runStore w [] ["--help"]
         code `shouldBe` ExitSuccess
         let text = unwords (words out)
         mapM_
@@ -74,54 +74,50 @@ spec = do
             "-1 means no limit on any network"
           ]
     it "is a number of seconds, as an option and as a variable, and is refused otherwise" $
-      withProgram $ \run -> do
-        (code, _, _) <- run [] ["--block-timeout", "600", "--version"]
+      withWorkspace $ \w -> do
+        (code, _, _) <- runStore w [] ["--block-timeout", "600", "--version"]
         code `shouldBe` ExitSuccess
-        (code', _, _) <- run [("BLOCK_TIMEOUT", "600")] ["--version"]
+        (code', _, _) <- runStore w [("BLOCK_TIMEOUT", "600")] ["--version"]
         code' `shouldBe` ExitSuccess
-        (bad, _, err) <- run [] ["--block-timeout", "soon", "--version"]
+        (bad, _, err) <- runStore w [] ["--block-timeout", "soon", "--version"]
         bad `shouldBe` ExitFailure 1
         err `shouldSatisfy` ("option --block-timeout: cannot read a block timeout from \"soon\"" `isInfixOf`)
-        (bad', _, err') <- run [("BLOCK_TIMEOUT", "soon")] ["--version"]
+        (bad', _, err') <- runStore w [("BLOCK_TIMEOUT", "soon")] ["--version"]
         bad' `shouldBe` ExitFailure 1
         err' `shouldSatisfy` ("The environment variable BLOCK_TIMEOUT cannot be read" `isInfixOf`)
     it "is -1 for no limit, as an option and as a variable, and any other negative is refused" $
-      withProgram $ \run -> do
-        (code, _, _) <- run [] ["--block-timeout", "-1", "--version"]
+      withWorkspace $ \w -> do
+        (code, _, _) <- runStore w [] ["--block-timeout", "-1", "--version"]
         code `shouldBe` ExitSuccess
-        (code', _, _) <- run [] ["--block-timeout=-1", "--version"]
+        (code', _, _) <- runStore w [] ["--block-timeout=-1", "--version"]
         code' `shouldBe` ExitSuccess
-        (code'', _, _) <- run [("BLOCK_TIMEOUT", "-1")] ["--version"]
+        (code'', _, _) <- runStore w [("BLOCK_TIMEOUT", "-1")] ["--version"]
         code'' `shouldBe` ExitSuccess
-        (bad, _, err) <- run [] ["--block-timeout", "-2", "--version"]
+        (bad, _, err) <- runStore w [] ["--block-timeout", "-2", "--version"]
         bad `shouldBe` ExitFailure 1
         err `shouldSatisfy` ("other negative numbers are refused" `isInfixOf`)
-        (bad', _, err') <- run [("BLOCK_TIMEOUT", "-2")] ["--version"]
+        (bad', _, err') <- runStore w [("BLOCK_TIMEOUT", "-2")] ["--version"]
         bad' `shouldBe` ExitFailure 1
         err' `shouldSatisfy` ("The environment variable BLOCK_TIMEOUT cannot be read" `isInfixOf`)
 
--- | Run an action with a way to run the program: with variables added to
--- the environment of the tests, less any of the program's that the
--- action does not set, and arguments. Gives how it ended, what it wrote
--- and what it wrote as errors.
-withProgram ::
-  (([(String, String)] -> [String] -> IO (ExitCode, String, String)) -> Expectation) ->
-  Expectation
-withProgram action = do
+-- | Run the program in a workspace until it ends, with variables and
+-- arguments ('storeWith'). Gives how it ended, what it wrote and what it
+-- wrote as errors.
+runStore :: Workspace -> [(String, String)] -> [String] -> IO (ExitCode, String, String)
+runStore w vars args = do
+  (code, out, err) <- (\line -> run w (command "env") line "") =<< storeWith vars args
+  pure (code, C.unpack out, C.unpack err)
+
+-- | The arguments with which @env@ runs the program: with the environment
+-- of the tests and these variables, less any of the program's that are not
+-- among them.
+storeWith :: [(String, String)] -> [String] -> IO [String]
+storeWith vars args = do
   program <- programPath
-  built <- doesFileExist program
-  if not built
-    then expectationFailure ("The program is not built at " <> program)
-    else do
-      let theirs =
-            [ "NET",
-              "NODE_RPC",
-              "NODE_BLOCKS",
-              "REDIS_URL"
-            ]
-      outer <- filter ((`notElem` theirs) . fst) <$> getEnvironment
-      action $ \vars args ->
-        readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""
+  pure (concatMap (\name -> ["-u", name]) theirs <> given <> [program] <> args)
+  where
+    given = [name <> "=" <> value | (name, value) <- vars]
+    theirs = ["NET", "NODE_RPC", "NODE_BLOCKS", "REDIS_URL"]
 
 -- | Where the program is, from where the test suite is: it may not be
 -- built. Stack puts the two side by side, @...\/build\/spec\/spec@ and

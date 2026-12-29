@@ -17,7 +17,7 @@ import Haskoin.Store.Fleet.Atomic.Keys qualified as K
 import Haskoin.Store.Fleet.Atomic.Redis
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types (Lease (..), Tenure (..))
-import Haskoin.Store.Services (Valkey (..), withValkey)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)

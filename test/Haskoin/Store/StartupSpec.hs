@@ -21,8 +21,8 @@ import Data.Either (isLeft)
 import Data.Text qualified as T
 import Database.Redis qualified as R
 import Haskoin.Store.Database.Folder (FolderFailure (..))
+import Haskoin.Store.OwnProcess (inProcessOfItsOwn)
 import Haskoin.Store.Prepare (DatabaseRefused (..))
-import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Startup
   ( StartupError (..),
     evictionProblem,

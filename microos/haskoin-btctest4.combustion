@@ -3,9 +3,9 @@
 # Written by scripts/generate-quadlet from packaging/networks: do not edit.
 # haskoin-store's pod for Bitcoin testnet4, on openSUSE MicroOS
 # (docs/installing.md): the Quadlet files that scripts/install-pod writes
-# in system mode, and Podman's daily update of the image. Save it as
-# combustion/script on a drive labelled combustion, or give it to the
-# virtual machine by fw_cfg (Combustion's documentation).
+# in system mode. Save it as combustion/script on a drive labelled
+# combustion, or give it to the virtual machine by fw_cfg (Combustion's
+# documentation).
 # The pod starts at the first boot. Users, SSH keys, disks and update
 # hours are yours to add. The script can take over later (--rpc-user,
 # --outside, --remove): it keeps these files, or replaces them where
@@ -164,4 +164,3 @@ PublishPort=127.0.0.1:48332:48332
 [Install]
 WantedBy=default.target
 HASKOIN_EOF
-systemctl enable podman-auto-update.timer

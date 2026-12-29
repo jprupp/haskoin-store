@@ -3,8 +3,8 @@
 --
 -- > haskoin-store-bench pool-block core|bchn TXS BLOCKS RATE [BLOCK_TXS]
 --
--- A pod of Podman holds a regtest node (Bitcoin Core or Bitcoin Cash Node)
--- and a Valkey; one store follows the node and keeps the pool, as in
+-- It runs a regtest node (Bitcoin Core or Bitcoin Cash Node) and a Valkey;
+-- one store follows the node and keeps the pool, as in
 -- production, with the clocks of production. The node's mempool is
 -- filled with TXS transactions, in chains of 24 that spend outputs that
 -- anyone can spend, and the bench waits until the store's pool holds
@@ -32,14 +32,13 @@
 -- node's command line, such as @-zmqpubsequencehwm=100000@.
 --
 -- To measure as on a server of four processors, run it under
--- @taskset -c 0-3@ with @+RTS -N4@, and pin the containers of the pod to
--- the same processors once they run (@taskset -apc 0-3@ on each of their
--- processes): rootless Podman may not have the controller that would
--- limit them itself.
+-- @taskset -c 0-3@ with @+RTS -N4@: the node and the Valkey then have the
+-- same processors. Those that Podman runs do not: pin them once they run
+-- (@taskset -apc 0-3@ on each of their processes).
 --
--- The node is given 6 GiB and a mempool of 2 GB: 100,000 of these
--- transactions take about 60 MB of it. Measure on the release build
--- (@stack build --bench@), never on the build of @haskell-dev@.
+-- The node is given a mempool of 2 GB: 100,000 of these transactions take
+-- about 60 MB of it. Measure on the release build (@stack build --bench@),
+-- never on the build of @haskell-dev@.
 module PoolBlock (poolBlockBench) where
 
 import Control.Concurrent (threadDelay)
@@ -85,9 +84,8 @@ import Haskoin.Store.Fleet.Member (Member (..), memberTip, setHealthy)
 import Haskoin.Store.Fleet.Redis (newPin, poolIds)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withTempDirectory)
-import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager (Store (..), withStore)
 import Haskoin.Store.Manager.Config (StoreConfig (..), defaultClocks)
@@ -97,7 +95,6 @@ import System.Directory (getCurrentDirectory)
 import System.Environment (lookupEnv)
 import System.IO (BufferMode (..), IOMode (..), hFlush, hSetBuffering, stdout, withFile)
 import System.Log.FastLogger (fromLogStr)
-import Testbed.Container (ContainerSpec (..), withGroup)
 import Text.Printf (hPrintf, printf)
 
 poolBlockBench :: [String] -> IO ()
@@ -126,10 +123,10 @@ poolBlockBench args = do
             }
     load <- maybe 0 read <$> lookupEnv "BENCH_LOAD"
     extra <- maybe [] words <$> lookupEnv "BENCH_NODE_ARGS"
-    withSecret $ \secret -> withSecret $ \redisSecret ->
-      withGroup (nodeGroup "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
-        node <- nodeOf kind secret.password p
-        waitRpc node
+    -- room for a pool of 100,000 transactions, which the 128 MiB of the
+    -- Valkey of the tests do not hold
+    withValkeyOf 2048 $ \valkey ->
+      withNode kind (bigNode kind blockTxs <> extra) $ \node -> do
         ensureWallet node
         miner <- getNewAddress node
         void (generateTo node 200 miner)
@@ -145,7 +142,7 @@ poolBlockBench args = do
                   { folder = dir,
                     keep = defaultKeep,
                     net,
-                    redis = Just (redisURL redisSecret.password p),
+                    redis = Just valkey.url,
                     gap = 32,
                     maxAddresses = 0,
                     xpubCache = True,
@@ -255,31 +252,15 @@ readers store miner load served = when (load > 0) $ do
       atomicModifyIORef' served (\(n, ts) -> ((n + 1, (t1 - t0) : ts), ()))
       threadDelay (max 0 (1000000 `div` load - fromIntegral ((t1 - t0) `div` 1000)))
 
--- | The node of the bench: a mempool and a memory of production size, and
--- blocks of so many transactions at most, and the options given in
--- @BENCH_NODE_ARGS@ after them.
-bigNode :: Secret -> NodeKind -> Int -> [String] -> ContainerSpec
-bigNode secret kind blockTxs extra = c {memory = Just "6g", command = map widen c.command <> limit <> extra}
+-- | The options of the node of the bench: a mempool and a cache of production
+-- size, and blocks of so many transactions at most.
+bigNode :: NodeKind -> Int -> [String]
+bigNode kind blockTxs = ["-maxmempool=2000", "-dbcache=300", limit]
   where
-    c = nodeContainer secret kind
-    widen = \case
-      "-maxmempool=16" -> "-maxmempool=2000"
-      "-dbcache=16" -> "-dbcache=300"
-      a -> a
     -- a transaction of 'chainOf' is 116 bytes, of weight 464
     limit = case kind of
-      BitcoinCore -> ["-blockmaxweight=" <> show (blockTxs * 464 + 4000)]
-      BitcoinCashNode -> ["-blockmaxsize=" <> show (blockTxs * 116 + 1000)]
-
--- | The Valkey of the bench: room for a pool of 100,000 transactions,
--- which the 128 MiB of the tests' do not hold.
-bigValkey :: Secret -> ContainerSpec
-bigValkey secret = c {memory = Just "3g", command = map widen c.command}
-  where
-    c = redisContainer secret
-    widen = \case
-      "128mb" -> "2gb"
-      a -> a
+      BitcoinCore -> "-blockmaxweight=" <> show (blockTxs * 464 + 4000)
+      BitcoinCashNode -> "-blockmaxsize=" <> show (blockTxs * 116 + 1000)
 
 -- | Wait until the store's pool holds as many transactions as the node's
 -- mempool, twice in a row a second apart.

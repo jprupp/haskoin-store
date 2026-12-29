@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- That the shared mempool of a store converges to the mempool of its node,
--- against a real node in Podman: what @docs\/mempool-mirror.md@ guarantees
+-- against a real node: what @docs\/mempool-mirror.md@ guarantees
 -- as a test, in the situations of a busy node.
 --
 -- The nodes are regtest nodes whose mempool is filled the way a busy
@@ -19,7 +19,7 @@
 -- of @OP_TRUE@, so that the tests make thousands of them without a wallet
 -- and without signing. Both nodes take them as standard.
 --
--- A test is a group with a pod of its own, so that they run at the same
+-- A test has a node and a Valkey of its own, so that they run at the same
 -- time, each in a process (@haskell-dev.toml@).
 module Haskoin.Store.MempoolSpec
   ( spec,
@@ -123,8 +123,7 @@ import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Valkey (redisContainer)
-import Haskoin.Store.Integration.Valkey qualified as Valkey
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkey)
 import Haskoin.Store.IntegrationSpec
   ( Server,
     arr,
@@ -139,24 +138,11 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
-import Haskoin.Store.Services
-  ( Backend (..),
-    Secret (..),
-    Valkey (..),
-    backend,
-    nodeOfRunning,
-    withNodeProcess,
-    withSecret,
-    withValkey,
-  )
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
-import System.Posix.Signals (sigCONT, sigSTOP)
 import System.Timeout (timeout)
 import Test.Hspec
-import Testbed.Container (ContainerSpec (..), Group, containerName, engine, withGroup)
-import Testbed.Process (restartProcess, signalProcess)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -217,7 +203,7 @@ spec = do
         withNodeBed BitcoinCore nodeStops
     onCore "A store that follows its node, when the node is stopped and started again" $
       it "follows it again, with nothing asking for its health" $
-        withNodeBedDurable BitcoinCore nodeRestarts
+        withNodeBed BitcoinCore nodeRestarts
     onCore "A store that follows its node, from no chain at all"
       $ it
         "has more than 2,500 blocks, then the mempool, said in sync, what the node finds and takes next, \
@@ -313,11 +299,10 @@ farBehind occupied bed = withRamDir $ \dir -> do
           strict w = w {maxLaggingBlocks = allowed}
           watched =
             Bed
-              { control = bed.control,
-                node = bed.node,
+              { node = bed.node,
                 net = bed.net,
                 miner = bed.miner,
-                redisURL = bed.redisURL,
+                valkey = bed.valkey,
                 logger = watching,
                 logTail = bed.logTail,
                 mirrors = bed.mirrors
@@ -516,11 +501,10 @@ deeperThanLag bed = withRamDir $ \dir -> do
       strict w = w {maxLaggingBlocks = 3}
       watched =
         Bed
-          { control = bed.control,
-            node = bed.node,
+          { node = bed.node,
             net = bed.net,
             miner = bed.miner,
-            redisURL = bed.redisURL,
+            valkey = bed.valkey,
             logger = watching,
             logTail = bed.logTail,
             mirrors = bed.mirrors
@@ -591,11 +575,10 @@ reorganisesInView bed = withRamDir $ \dir -> do
           Logger
       watched =
         Bed
-          { control = bed.control,
-            node = bed.node,
+          { node = bed.node,
             net = bed.net,
             miner = bed.miner,
-            redisURL = bed.redisURL,
+            valkey = bed.valkey,
             logger = watching,
             logTail = bed.logTail,
             mirrors = bed.mirrors
@@ -1045,8 +1028,8 @@ nodeStops bed = withRamDir $ \dir -> do
   withMemberWeb quick id bed dir $ \_ server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
-    bed.control.freezesNode
-    flip finally (bed.control.thawsNode) $ do
+    freezeNode bed.node
+    flip finally (thawNode bed.node) $ do
       frozen <- getPOSIXTime
       -- the first request asks for the look, and a later one sees it
       -- fail; a minute bounds a link that never gives up
@@ -1084,10 +1067,10 @@ redisFrozen bed = withRamDir $ \dir -> do
         runner <- maybe (fail "The store has no mirror") return store.mirror
         keeps <- timeout 120000000 (atomically (runnerKeeps runner >>= check))
         when (isNothing keeps) $ expectationFailure "The store did not take the keeping of the pool"
-        bed.control.freezesRedis
+        bed.valkey.freeze
         atomically (putTMVar frozen ())
   withAsync member $ \stopping ->
-    flip finally (bed.control.thawsRedis) $ do
+    flip finally bed.valkey.thaw $ do
       -- the store froze its Redis, or ended before it could
       atomically ((Left <$> waitCatchSTM stopping) `orElse` (Right <$> readTMVar frozen)) >>= \case
         Left (Left e) -> throwIO e
@@ -1132,11 +1115,10 @@ nodeRestarts bed = withRamDir $ \dir -> do
           Logger
       watched =
         Bed
-          { control = bed.control,
-            node = bed.node,
+          { node = bed.node,
             net = bed.net,
             miner = bed.miner,
-            redisURL = bed.redisURL,
+            valkey = bed.valkey,
             logger = watching,
             logTail = bed.logTail,
             mirrors = bed.mirrors
@@ -1151,10 +1133,9 @@ nodeRestarts bed = withRamDir $ \dir -> do
     unchecked <- newTVarIO []
     withAsync (watch store checked unchecked False Nothing) $ \watcher -> do
       link watcher
-      bed.control.restartsNode
+      restartNode bed.node
       -- no wallet is needed from here: the transactions are signed by none,
       -- and the blocks are paid to an address of before
-      waitRpc bed.node
       submit bed (map (chainOf 4) later)
       void (generateTo bed.node 1 bed.miner)
       settles bed server 90
@@ -1531,17 +1512,15 @@ submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (
 -- The bed of a test
 -------------------------------------------------------------------------------
 
--- | A node with 150 blocks, and a Valkey, in a pod: what a store needs,
+-- | A node with 150 blocks, and a Valkey: what a store needs,
 -- without the store. The stores of the bed follow the node, by its RPC
 -- and its ZeroMQ socket.
 data Bed (n :: Net) = Bed
-  { -- | what the tests do to the node and the Redis of the bed
-    control :: !Control,
-    node :: !Node,
+  { node :: !Node,
     net :: !(Network n),
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
-    redisURL :: !String,
+    valkey :: !Valkey,
     logger :: !Logger,
     -- | the last lines of the log of the stores of the bed
     logTail :: !(IO [String]),
@@ -1550,135 +1529,27 @@ data Bed (n :: Net) = Bed
     mirrors :: !(IORef [(Unique, Runner n)])
   }
 
--- | What the tests do to the node and the Redis of a bed, whichever way
--- they run (in the containers of a pod, or as plain processes).
-data Control = Control
-  { -- | stop the node where it is, so that it answers nothing (@SIGSTOP@)
-    freezesNode :: IO (),
-    -- | let it go on (@SIGCONT@)
-    thawsNode :: IO (),
-    -- | stop the node and start it again with its data, and wait until it
-    -- is ready
-    restartsNode :: IO (),
-    freezesRedis :: IO (),
-    thawsRedis :: IO ()
-  }
-
--- | A bed on the services of the suite, in whichever way they run
--- ("Haskoin.Store.Services"): a node and a Valkey, each a plain process of
--- the flake's program or a container of a pod.
+-- | A bed for the action, with a node and a Valkey of its own.
 withNodeBed :: NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
-withNodeBed = withNodeBedOf False []
+withNodeBed = withNodeBedOf []
 
--- | 'withNodeBed' on a node whose chain, wallet and mempool are kept
--- when it is stopped and started again, as a node of a server does: a plain
--- process always keeps them, in its folder, and a container of a pod does
--- not, unless it is asked to ('durable').
-withNodeBedDurable :: NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
-withNodeBedDurable = withNodeBedOf True []
-
--- | The bed with its node given more options, and kept in a container or not.
-withNodeBedOf :: Bool -> [String] -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
-withNodeBedOf kept extra kind go =
-  backend >>= \case
-    Processes -> withProcesses extra kind go
-    Containers ->
-      withBedOf
-        (\secret -> withOptions (if kept then durable secret kind else nodeContainer secret kind))
-        kind
-        go
-  where
-    withOptions c = c {command = c.command <> extra}
-
--- | The container of a node whose chain is kept in the container, and not
--- in a tmpfs, which is lost when the container stops.
-durable :: Secret -> NodeKind -> ContainerSpec
-durable secret kind = c {tmpfs = [], command = map kept c.command}
-  where
-    c = nodeContainer secret kind
-    kept a = if a == "-datadir=/chain" then "-datadir=/tmp" else a
-
--- | A bed on plain processes: a Valkey on a Unix socket and a node on a
--- port of the loopback interface, each in a folder of its own that is
--- removed afterwards ("Haskoin.Store.Services").
-withProcesses :: [String] -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
-withProcesses extra kind go =
-  withValkey $ \redis -> withSecret $ \secret ->
-    withNodeProcess kind secret extra $ \running -> do
-      let node = nodeOfRunning kind secret.password running
-      waitRpc node
-      ensureWallet node
-      miner <- getNewAddress node
-      void $ generateTo node 150 miner
-      withTestLog $ \logger logTail -> case nodeNetwork kind of
-        SomeNetwork net ->
-          newIORef [] >>= \mirrors ->
-            go
-              Bed
-                { control =
-                    Control
-                      { freezesNode = signalProcess running sigSTOP,
-                        thawsNode = signalProcess running sigCONT,
-                        restartsNode = restartProcess running,
-                        freezesRedis = redis.freeze,
-                        thawsRedis = redis.thaw
-                      },
-                  node,
-                  net,
-                  miner,
-                  redisURL = redis.url,
-                  logger,
-                  logTail,
-                  mirrors
-                }
-
--- | A bed with the container of the node given (from the password that
--- the bed makes for the node), for a node that is started with other
--- options.
-withBedOf ::
-  (Secret -> ContainerSpec) ->
-  NodeKind ->
-  (forall n. (KnownNetwork n) => Bed n -> IO ()) ->
-  IO ()
-withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret ->
-  withGroup (nodeGroup "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
-    node <- nodeOf kind secret.password p
-    waitRpc node
+-- | The bed with its node given more options.
+withNodeBedOf :: [String] -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
+withNodeBedOf extra kind go =
+  withValkey $ \valkey -> withNode kind extra $ \node -> do
     ensureWallet node
     miner <- getNewAddress node
     void $ generateTo node 150 miner
     withTestLog $ \logger logTail -> case nodeNetwork kind of
-      SomeNetwork net ->
-        newIORef [] >>= \mirrors ->
-          go
-            Bed
-              { control =
-                  Control
-                    { freezesNode = freezeNode p 0 kind,
-                      thawsNode = thawNode p 0 kind,
-                      restartsNode =
-                        void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
-                      freezesRedis = signalRedis redisSecret p "STOP",
-                      thawsRedis = signalRedis redisSecret p "CONT"
-                    },
-                node,
-                net,
-                miner,
-                redisURL = Valkey.redisURL redisSecret.password p,
-                logger,
-                logTail,
-                mirrors
-              }
-
--- | Send a signal to the Valkey container of a pod.
-signalRedis :: Secret -> Group -> String -> IO ()
-signalRedis secret p sig = void (engine ["kill", "--signal", sig, containerName p (redisContainer secret).name])
+      SomeNetwork net -> do
+        mirrors <- newIORef []
+        go Bed {node, net, miner, valkey, logger, logTail, mirrors}
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.
 flush :: Bed n -> IO ()
 flush bed = do
-  conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
+  conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.valkey.url))
   void (Redis.runRedis conn Redis.flushall)
   Redis.disconnect conn
 
@@ -1709,7 +1580,7 @@ withMemberWeb ::
 withMemberWeb change changeWeb bed dir f =
   -- following the node, by its RPC and its ZeroMQ socket, and reading its
   -- block files where they are
-  withStore (change (storeConfig bed.net bed.logger dir bed.redisURL bed.node)) $ \store ->
+  withStore (change (storeConfig bed.net bed.logger dir bed.valkey.url bed.node)) $ \store ->
     listening $ \(sock, server) ->
       withAsync (runWebSocket (changeWeb (nodeWeb bed.node (webConfig bed.logger store))) sock) $ \running ->
         link running >> known store (f store server)

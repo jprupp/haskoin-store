@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures of the store: build, restart, answers and timing.
 
-Four commands. None has a default for a host, port, folder or network, and
+Five commands. None has a default for a host, port, folder or network, and
 none writes to a node or to a store that it did not start. Python 3 standard
 library only.
 
@@ -12,16 +12,20 @@ library only.
   measure.py compare  GET a list of routes from two running stores and print
                       only the answers that differ, byte by byte
   measure.py timing   time the routes against two (or more) base URLs
+  measure.py load     load one or more base URLs with many connections (needs wrk)
 
 Each command prints a short summary and writes the details (JSON) to the
 file given by --details.
 
-Routes file (for compare and timing): one path per line, '#' starts a
-comment. A path may hold {height} {hash} {txid} {address} {xpub}; each is
-filled from inputs that the command samples from the first base URL, half
-from recent blocks and half from old ones ({xpub} from --xpub, which cannot
-be sampled). A route with a placeholder that has no value is skipped, and
-the summary says so.
+Routes file (for compare, timing and load): one path per line, '#' starts a
+comment. A path may hold {height} {hash} {txid} {address} {addresses}
+{actives} {xpub}; they are filled from inputs that the command samples from
+the first base URL, half from recent blocks and half from old ones.
+{addresses} is every sampled address, separated by commas, and {actives} the
+same separated by '|'. {xpub} comes from --xpub, which cannot be sampled. A
+route with a placeholder that has no value is skipped, and the summary says
+so. An address given with --address also fills {address}, as a route of its
+own, to measure addresses larger than a sample finds.
 
 Only GET requests are sent. The cookie of a node is read from a file and goes
 into the store's command line only; it is never printed or logged.
@@ -32,12 +36,15 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -330,7 +337,7 @@ def cmd_restart(a):
 
 # --------------------------------------------------- sampling, routes
 
-PLACEHOLDER = re.compile(r"\{(height|hash|txid|address|xpub)\}")
+PLACEHOLDER = re.compile(r"\{(height|hash|txid|addresses|actives|address|xpub)\}")
 
 
 def load_routes(path):
@@ -373,32 +380,39 @@ def sample_inputs(base, n, seed, timeout):
     return best, out
 
 
-def expand(routes, samples, xpubs):
-    """(route text, path, label) for every route and sample. Returns also the
-    routes skipped for a placeholder without a value."""
+def expand(routes, samples, xpubs, addresses=()):
+    """(route text, path, label) for every route and input. Returns also the
+    routes skipped for a placeholder without a value. A route filled with a
+    given address has " (given)" after its text, to be reported on its own."""
+    found = [s["address"] for s in samples if s.get("address")]
+    every = {"addresses": ",".join(found), "actives": "%7C".join(found)} if found else {}
     jobs, skipped = [], []
+
+    def fill(route, values):
+        return PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), route)
+
     for r in routes:
         names = set(PLACEHOLDER.findall(r))
+        before = len(jobs)
+        inputs = [dict(every, xpub=x, label="xpub") for x in xpubs] or [every]
         if not names:
             jobs.append((r, r, "fixed"))
-            continue
-        if "xpub" in names and not xpubs:
-            skipped.append(r)
-            continue
-        added = False
-        if names == {"xpub"}:
-            for x in xpubs:
-                jobs.append((r, r.replace("{xpub}", x), "xpub"))
-                added = True
+        elif names <= {"xpub", "addresses", "actives"}:
+            for v in inputs if "xpub" in names else [every]:
+                if names <= v.keys():
+                    jobs.append((r, fill(r, v), v.get("label", "sampled")))
         else:
             for s in samples:
-                if any(n != "xpub" and s.get(n) is None for n in names):
-                    continue
-                path = PLACEHOLDER.sub(
-                    lambda m: str(xpubs[0] if m.group(1) == "xpub" else s[m.group(1)]), r)
-                jobs.append((r, path, s["label"]))
-                added = True
-        if not added:
+                v = dict(inputs[0], **{k: x for k, x in s.items() if x is not None})
+                if names <= v.keys():
+                    jobs.append((r, fill(r, v), s["label"]))
+            if "address" in names and samples:
+                for a in addresses:
+                    v = dict(inputs[0], **{k: x for k, x in samples[0].items() if x is not None})
+                    v["address"] = a
+                    if names <= v.keys():
+                        jobs.append((r + " (given)", fill(r, v), "given"))
+        if len(jobs) == before:
             skipped.append(r)
     return jobs, skipped
 
@@ -409,6 +423,8 @@ def common_sampling(p):
                    help="number of blocks to take inputs from (half recent, half old)")
     p.add_argument("--seed", type=int, required=True, help="seed of the sampling")
     p.add_argument("--xpub", action="append", default=[], help="an xpub for {xpub}; repeatable")
+    p.add_argument("--address", action="append", default=[],
+                   help="one more address for {address}, reported on its own; repeatable")
     p.add_argument("--request-timeout", type=float, required=True)
     p.add_argument("--details", required=True, help="new JSON file for the details")
 
@@ -436,7 +452,7 @@ def cmd_compare(a):
     if best_a != best_b and not a.allow_height_gap:
         die("the stores are at heights %d and %d; wait, or pass --allow-height-gap "
             "(routes near the tip will then differ)" % (best_a, best_b))
-    jobs, skipped = expand(routes, samples, a.xpub)
+    jobs, skipped = expand(routes, samples, a.xpub, a.address)
     ign = re.compile(a.ignore.encode()) if a.ignore else None
 
     def one(job):
@@ -487,7 +503,7 @@ def cmd_timing(a):
         die("timing takes two or more --base URLs")
     routes = load_routes(a.routes)
     best, samples = sample_inputs(bases[0], a.samples, a.seed, a.request_timeout)
-    jobs, skipped = expand(routes, samples, a.xpub)
+    jobs, skipped = expand(routes, samples, a.xpub, a.address)
     by_route = {}
     for route, path, _ in jobs:
         by_route.setdefault(route, []).append(path)
@@ -535,6 +551,94 @@ def cmd_timing(a):
     return 0
 
 
+# ------------------------------------------------------------- load
+
+# Each thread of wrk walks the list of paths from its own place in it. The
+# percentiles are wrk's, over all the requests of the run.
+LOAD_SCRIPT = """
+local count = 0
+function setup(thread)
+  thread:set("first", count)
+  count = count + 1
+end
+function init(args)
+  paths = {}
+  for line in io.lines(args[1]) do paths[#paths + 1] = line end
+  next_path = first * 7
+end
+function request()
+  next_path = next_path + 1
+  return wrk.format("GET", paths[next_path % #paths + 1])
+end
+function done(summary, latency)
+  local e = summary.errors
+  io.write(string.format(
+    'RESULT {"requests":%d,"seconds":%.6f,"non2xx":%d,"socket_errors":%d,' ..
+    '"p50_ms":%.3f,"p90_ms":%.3f,"p99_ms":%.3f,"max_ms":%.3f}\\n',
+    summary.requests, summary.duration / 1e6, e.status,
+    e.connect + e.read + e.write + e.timeout,
+    latency:percentile(50) / 1000, latency:percentile(90) / 1000,
+    latency:percentile(99) / 1000, latency.max / 1000))
+end
+"""
+
+
+def run_wrk(a, base, paths, conns, seconds, folder):
+    """The figures of one run of wrk over the paths."""
+    u = urllib.parse.urlsplit(base)
+    (folder / "paths").write_text("".join(u.path + p + "\n" for p in paths))
+    (folder / "load.lua").write_text(LOAD_SCRIPT)
+    cmd = [a.wrk, "-t", str(min(a.threads, conns)), "-c", str(conns), "-d", "%ds" % seconds,
+           "--timeout", "%ds" % a.request_timeout, "-s", str(folder / "load.lua"),
+           "%s://%s/" % (u.scheme, u.netloc), "--", str(folder / "paths")]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    lines = [l for l in p.stdout.splitlines() if l.startswith("RESULT ")]
+    if p.returncode != 0 or not lines:
+        die("wrk failed (status %d): %s" % (p.returncode, p.stderr.strip() or p.stdout.strip()))
+    r = json.loads(lines[-1][len("RESULT "):])
+    r["requests_per_second"] = r["requests"] / r["seconds"] if r["seconds"] else 0.0
+    return r
+
+
+def cmd_load(a):
+    if not shutil.which(a.wrk):
+        die("no program %s; give --wrk" % a.wrk)
+    bases = [u.rstrip("/") for u in a.base]
+    routes = load_routes(a.routes)
+    best, samples = sample_inputs(bases[0], a.samples, a.seed, a.request_timeout)
+    jobs, skipped = expand(routes, samples, a.xpub, a.address)
+    sets = {}
+    for route, path, _ in jobs:
+        sets.setdefault(route if a.per_route else "all routes", []).append(path)
+    rng = random.Random(a.seed)
+    for paths in sets.values():
+        rng.shuffle(paths)
+    runs = []
+    with tempfile.TemporaryDirectory() as d:
+        for round_ in range(a.rounds):
+            # the other way round every second time, so that no base always goes first
+            for base in bases if round_ % 2 == 0 else bases[::-1]:
+                for name, paths in sets.items():
+                    if a.warmup:
+                        run_wrk(a, base, paths, a.connections[0], a.warmup, Path(d))
+                    for c in a.connections:
+                        r = run_wrk(a, base, paths, c, a.duration, Path(d))
+                        r.update(base=base, routes=name, connections=c, round=round_ + 1)
+                        runs.append(r)
+                        print("round %d base %d  c=%-4d %9.1f req/s  p50 %8.1f  p99 %8.1f ms  "
+                              "non-2xx/3xx %d  socket errors %d  %s" % (
+                                  round_ + 1, bases.index(base) + 1, c, r["requests_per_second"],
+                                  r["p50_ms"], r["p99_ms"], r["non2xx"], r["socket_errors"], name),
+                              flush=True)
+    write_details(a.details, {"command": "load", "bases": bases, "best": best, "samples": samples,
+                              "skipped_routes": skipped, "seconds": a.duration, "runs": runs})
+    for i, b in enumerate(bases):
+        print("base %d = %s" % (i + 1, b))
+    for r in skipped:
+        print("skipped (no input): " + r)
+    return 0
+
+
 # -------------------------------------------------------------- main
 
 def main():
@@ -567,6 +671,18 @@ def main():
     t.add_argument("--warmup", type=int, required=True)
     t.add_argument("--concurrency", type=int, required=True)
     t.set_defaults(fn=cmd_timing)
+
+    w = sub.add_parser("load", help="load base URLs with many connections")
+    w.add_argument("--base", action="append", required=True, help="base URL, once or more")
+    common_sampling(w)
+    w.add_argument("--connections", type=int, action="append", required=True, help="repeatable")
+    w.add_argument("--duration", type=int, required=True, help="seconds of each run")
+    w.add_argument("--warmup", type=int, required=True, help="seconds of load before the runs, not counted")
+    w.add_argument("--rounds", type=int, default=1, help="times over the bases, the order turned each time")
+    w.add_argument("--threads", type=int, required=True, help="threads of wrk")
+    w.add_argument("--per-route", action="store_true", help="load each route alone, not all together")
+    w.add_argument("--wrk", default="wrk", help="the wrk program")
+    w.set_defaults(fn=cmd_load)
 
     a = ap.parse_args()
     if a.cmd in ("build", "restart") and a.extra and a.extra[0] == "--":

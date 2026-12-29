@@ -178,7 +178,3 @@ storage:
 
           [Install]
           WantedBy=default.target
-systemd:
-  units:
-    - name: podman-auto-update.timer
-      enabled: true

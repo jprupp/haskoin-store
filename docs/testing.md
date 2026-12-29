@@ -25,7 +25,7 @@ on GitHub: everything runs on the maintainer's own computer, in containers and v
 
 | Word | What it means here |
 | --- | --- |
-| **the suite** | The test program of the package, `spec`: hspec examples in `test/`. Most start Bitcoin Core, Bitcoin Cash Node or Valkey in containers. |
+| **the suite** | The test program of the package, `spec`: hspec examples in `test/`. Most start Bitcoin Core, Bitcoin Cash Node or Valkey. |
 | **a spec** | One module of the suite, such as `Haskoin.Store.Fleet.RedisSpec`. Its tests are grouped by `describe`. |
 | **a share** | The part of the suite that one process runs: a spec module, or one group of a slow one. `haskell-dev` runs `test-jobs` processes at once (`haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
 | **Valkey**, **Redis** | Redis is a database kept in memory, which the stores of a fleet share. Valkey is a free fork of it, the one that the tests and the pod run. |
@@ -33,7 +33,7 @@ on GitHub: everything runs on the maintainer's own computer, in containers and v
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd. A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
 | **the development build** | The build of `haskell-dev build` and `haskell-dev test`: Cabal in the Nix development shell, without optimisation. |
 | **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --stack --release` in `.stack-work-release`. |
-| **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl, curl and coreutils): the flake's `legacyPackages.SYSTEM.test-programs`. On Podman the tests run them in containers of `docker.io/nixos/nix`, fetched into testbed's Nix volume the first time; they build nothing. |
+| **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey, openssl and curl. [testbed](https://github.com/jprupp/testbed) runs the one that a variable names (`HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN`, `HASKOIN_TEST_VALKEY`), or that is on the `PATH` (openssl, curl). Otherwise it gets the flake's with Podman: the first time it downloads them, or builds what the binary cache lacks. |
 | **the gate** | What the maintainer runs before each push to `master` ([below](#4-the-gate-before-a-push)). |
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
@@ -45,7 +45,7 @@ The Nix check has no shares: it runs the whole suite in one process.
 
 | Tier | Command | Needs | When |
 | --- | --- | --- | --- |
-| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run containers | while editing |
+| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run other programs | while editing |
 | [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | before a commit |
 | [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | at the code freeze of a release |
 | [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
@@ -76,7 +76,8 @@ with hspec's usual output.
 the code with optimisation, which is what users run.
 
 **Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless Podman for the specs that start a node or
-Valkey; without it, those tests fail, never skip.
+Valkey; without it, those tests fail. (Run by itself, the test program leaves them pending; `haskell-dev` sets
+`TESTBED_NO_SKIP=1`.)
 
 To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Web.Paging/"
 --times`. `--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each
@@ -93,10 +94,9 @@ It builds the development build, then runs every spec in 12 processes at once. T
 in `slow-specs` of `haskell-dev.toml`: each of their groups is a share of its own, so that the processes share the
 work evenly. At the end it prints the failures, the count of examples, the seconds of the run and the longest share.
 
-**What it proves:** the whole suite passes on the development build: against real Bitcoin Core, Bitcoin Cash Node and
-Valkey in containers of [testbed](https://github.com/jprupp/testbed), reached through Unix sockets, never a
-node or a port of the machine. It does not prove that the code with optimisation passes (tier 3), nor that the store
-runs in a virtual machine (tier 7).
+**What it proves:** the whole suite passes on the development build: against real Bitcoin Core, Bitcoin Cash Node
+and Valkey, reached through Unix sockets, never a node that the machine runs already. It does not prove that the
+code with optimisation passes (tier 3), nor that the store runs in a virtual machine (tier 7).
 
 **Needs:** as tier 1. `--jobs N` runs fewer processes, to save memory.
 
@@ -134,7 +134,7 @@ to the flake or to the pins may add:
 
 | Step | Command | What it proves |
 | --- | --- | --- |
-| The pins | `scripts/check-nix-pins`, in jprupp/haskoin | the flake builds the packages of others as Stack does or says where not, and has the programs in the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
+| The pins | `scripts/check-nix-pins`, in jprupp/haskoin | the flake builds the packages of others as Stack does or says where not, and has the programs in the versions of the commit that the tests name ([nix.md](nix.md), "Pins in two places") |
 | The flake | `nix flake check --no-build '.?submodules=1'`, in jprupp/haskoin | every output of the flake evaluates |
 
 **What it proves:** that a push is sound on this machine. Nothing of Ubuntu's libraries or of a virtual machine.
@@ -258,11 +258,11 @@ the one script for what a developer runs on his own machine at the code freeze o
 run it only then, never between releases. It holds, among others, a test of the NixOS module of the flake in a machine
 of NixOS, and the Podman pod in virtual machines:
 
-- `shuffled-listings`: the specs that use folders, without those that need containers, once for each of 40 orders in
-  which a folder is listed. A file system may list a folder in any order, and each has its own: a test, or code, that
-  relies on one passes on one machine and fails on another. A small C library, loaded into the test program only, sorts
-  each listing by a hash of the order's number and the names; order 0 gives folders before files. A failure names its
-  order, which is the same in every run. `--orders N` runs more or fewer.
+- `shuffled-listings`: the specs that use folders, without those that need a node or Valkey, once for each of 40
+  orders in which a folder is listed. A file system may list a folder in any order, and each has its own: a test, or
+  code, that relies on one passes on one machine and fails on another. A small C library, loaded into the test
+  program only, sorts each listing by a hash of the order's number and the names; order 0 gives folders before
+  files. A failure names its order, which is the same in every run. `--orders N` runs more or fewer.
 - `pod-vm ubuntu`: btcreg and bchreg for one user (rootless) on Ubuntu 26.04, from the image and tarballs of the
   checkout: installed by `podman quadlet install`, healthy at 101 blocks, P2P and HTTP over IPv4 and IPv6, back
   after a reboot with lingering, `podman auto-update` to a second image,
@@ -323,11 +323,10 @@ its own. None builds the store, and none belongs to the deep suite:
   are what `nix/store/quadlet.nix` writes), `packages-quadlet-dryrun` (Quadlet reads the packaged units),
   `packaging-refresh` and `packaging-shellcheck` (the package scripts, against stubs), `install-pod-stubs`,
   `install-pod-targets` and `install-pod-shellcheck` (the install script), and `coreos-butane` (the Butane examples).
-- `packaging/check`, long, so run it as a job (`job run packaging-check -- packaging/check`, `job` of jprupp/tools):
-  it builds the packages in containers with a stand-in image and tests `packages-build`, `packages-repo`,
-  `packages-publish`, `packages-hooks` and, for each of the seven targets, `packages-install` (the repository added as
-  the recipe says, install, upgrade, removal, purge). Throwaway keys only. At a release, the hook before the tag runs
-  all of these but `packages-install`, which is for the freeze.
+- `packaging/check`, which takes long: it builds the packages in containers with a stand-in image and tests
+  `packages-build`, `packages-repo`, `packages-publish`, `packages-hooks` and, for each of the seven targets,
+  `packages-install` (the repository added as the recipe says, install, upgrade, removal, purge). Throwaway keys only.
+  At a release, the hook before the tag runs all of these but `packages-install`, which is for the freeze.
 
 ### What is not covered
 

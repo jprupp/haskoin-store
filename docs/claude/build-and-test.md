@@ -19,7 +19,7 @@ Read this when you build, run or write tests.
 - Compare the timings of two test runs only back to back, the old binary
   beside, on a quiet machine: another suite at once doubles the run, and
   the virtual machines of `ci-local` add half. `taskset` does not pin the
-  tests' containers: Podman gives them every processor.
+  tests' nodes: Podman gives them every processor.
 - A property runs 10 cases: the default of the suite is in `test/Main.hs`,
   and `--qc-max-success N` of the binary `spec` (not of `haskell-dev`)
   raises it for one run. A count above it needs a comment that says what
@@ -41,8 +41,8 @@ Read this when you build, run or write tests.
   node, a Valkey, a store, a launcher) is `sequential`. A group that shares
   read-only data (`beforeAll` of block files and the like) needs no mark. An
   example outside a shared group starts what it needs itself. A test that
-  measures or changes the whole process (its live heap, its capabilities, its
-  signals) is `inProcessOfItsOwn` of `Haskoin.Store.Services`, which runs it
+  measures or changes the whole process (its capabilities, its
+  signals) is `inProcessOfItsOwn` of `Haskoin.Store.OwnProcess`, which runs it
   in a child process. State shared by tests changes atomically
   (`atomicModifyIORef'`).
 - To know that a store's pool will not change while its node stays as it
@@ -50,14 +50,11 @@ Read this when you build, run or write tests.
   `MempoolSpec`), never a timer: it cannot see a message still inside the
   ZeroMQ socket, so `settles` keeps the old two-second look once for each
   kind of event. A test that reads it registers its store in `bed.mirrors`.
-- A pod with a node: `nodeGroup` of `Integration.Node`, ready when the node's
-  RPC answers. testbed's own readiness runs a `podman exec` per bridged
-  socket at each poll, and Podman serialises the calls of the whole run.
-- A test of Podman can pass on one computer and fail on another for its
-  network programs: the VM of `ci-local --vm` has no slirp4netns, and the
-  image of `ci-local` without `--vm` has slirp4netns and pasta.
-  A child of the test program runs `podman info` while it builds the specs
-  (`engineReady` of `Integration.Image`).
+- A node: `withNode` of `Integration.Node`, ready when the node prints
+  "Done loading", after which its RPC answers. A Valkey: `withValkey` of
+  `Integration.Valkey`. Another program: a line in `Integration.Programs`,
+  with its package in `nix/default.nix` of jprupp/haskoin, then `run` or
+  `start` of testbed.
 - A change of the pod's Quadlet files: check what Quadlet writes with
   `scripts/generate-quadlet`, then the flake checks `quadlet-generated` and
   `quadlet-dryrun`; try them for real in `scripts/release-tests pod-vm`.
@@ -68,24 +65,22 @@ Read this when you build, run or write tests.
   on disk (its sockets must stay under 108 characters), as `nixos_vm.py` does.
 - Tests name no address or port of the machine, but those whose subject is
   a port (`RedisChoiceSpec`, `StartSpec`): they take a free port of
-  `127.0.0.1` from the kernel. Otherwise a node, Valkey
-  or any other program runs in a container of testbed, reached through
-  a Unix socket of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
-  program such as openssl or curl, of the machine. A web server of the tests
+  `127.0.0.1` from testbed (`freePort`). Otherwise a node or Valkey is
+  reached through a Unix socket in its workspace. A node of the machine is
+  never used, even with its `bitcoind` on the `PATH`: the two nodes have that
+  same name, so only their variables are looked at. A web server of the tests
   listens on a Unix socket (`listening` in `IntegrationSpec`). What an honest
-  node does is tested against a real one, not a mock. SELinux lets the tests connect to a socket that a
-  container made, not a container connect to one that the tests made: such
-  a container runs with `--security-opt label=disable` (`tlsTest`).
+  node does is tested against a real one, not a mock.
 - A new test against a real node runs on Bitcoin Core, and on both nodes
   only for a row of "What differs by node" in docs/coverage.md, which names
   the test that keeps each difference: add the row with a new difference.
-  Each environment of `IntegrationSpec` costs a pod start.
+  Each environment of `IntegrationSpec` costs the start of a node.
 - A node that a test starts never listens for peers nor maps a port:
   Bitcoin Core asks the router to open its peer port (NAT-PMP, PCP) when it
   listens. Its options are `quietNetwork` of `Integration.Node`, for every node
   and `bitcoin.conf`.
 - The nodes of the tests run with `-checkmempool=0 -checkblockindex=0`
-  (`nodeContainerAt`). A node of a test started without them, on
+  (`withNode`). A node of a test started without them, on
   regtest, checks its whole mempool after each transaction: Bitcoin
   Core then takes a dozen transactions a second once it has thousands.
   The nodes of the tests have a mempool of 16 MB: about 10,000 of
@@ -94,7 +89,7 @@ Read this when you build, run or write tests.
 - `Haskoin.Store.MempoolSpec`, `Haskoin.Store.MirrorNodeSpec` and
   `Haskoin.Store.NodeAxiomsSpec` are the tests of the mirror of the node's
   mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end
-  with its node's mempool, and what the mirror assumes of a node. Each test is a group with a pod of its
+  with its node's mempool, and what the mirror assumes of a node. Each test is a group with a node of its
   own. They read `/mempool?limit=1000000`: the default page is 100, and a
   larger one is cut down to `maxListItems`, 200,000.
 - A failure of the random runs of `MirrorSpec`: replay its script and
@@ -112,11 +107,9 @@ Read this when you build, run or write tests.
   let the store call those lists only (`storeAccess` of
   `Integration.Node`): a method left out fails with HTTP 403, and
   `Node.RpcSpec` fails on a list that differs from the code.
-- `StartSpec` runs "the user's node" in a group of testbed containers
-  (`withUserNodeWith`): its data directory, `bitcoin.conf` and ZeroMQ
-  sockets at the same paths inside as outside, `rpcbind=0.0.0.0` and
-  `rpcallowip` in `[regtest]`, and the port that Podman published appended
-  as `rpcport`, or the store cannot reach it. Each example has its own home
+- `StartSpec` runs "the user's node" (`withUserNodeWith`): its data directory,
+  `bitcoin.conf` and ZeroMQ sockets in a workspace of testbed, and its RPC on
+  a free port of `127.0.0.1`. Each example has its own home
   (`Environment`), so the machine's node and Redis are never found.
 - A regtest node with its genesis block alone is in its initial block
   download: a store started with an empty database waits for it

@@ -10,8 +10,7 @@
 # ("packages-install trixie"; with none named, packages-install runs once for
 # each of the seven targets); with no name, all of them. The work folder
 # (default ~/.cache/haskoin-work/packaging-check) keeps
-# the packages that packages-build made, for the tests after it. Long: run
-# it as a job (scripts/job run packaging-check -- packaging/check).
+# the packages that packages-build made, for the tests after it. It takes long.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")

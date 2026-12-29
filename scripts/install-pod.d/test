@@ -106,13 +106,13 @@ check "status" ok
 check "the commands of section 7" [ "$(changes)" = "podman pull -q ghcr.io/jprupp/haskoin-store:3
 podman quadlet install --application haskoin-btcreg DIR/btcreg
 systemctl --user daemon-reload
-systemctl --user enable --now podman-auto-update.timer
 systemctl --user start haskoin-btcreg-pod
 loginctl enable-linger" ]
 check "files fetched from the image's commit" grep -q "$raw/btcreg/haskoin-btcreg.pod" "$STUB_LOG"
 check "seven files in the application's folder" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 7 ]
 check "no drop-in" [ -z "$(find "$Q" -path '*.d/*')" ]
 check "no secret" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
+check "how to update said" grep -q 'To update the pods: podman auto-update' "$T/out"
 check "the regtest hint" grep -q 'podman exec haskoin-btcreg-node bitcoin-cli-btc .*' "$T/out"
 check "its 101 blocks" grep -q 'generatetoaddress 101 ' "$T/out"
 

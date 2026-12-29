@@ -1,4 +1,5 @@
-# Routes of scripts/bench-web.sh, with inputs to sample. See measure.py.
+# Every endpoint that measure.py can fill with inputs. See measure.py.
+# Left out: tokens, events, double-spend proofs and the routes that need a time or a key.
 /health
 /block/best?notx=true
 /block/latest?notx=true
@@ -20,3 +21,37 @@
 /xpub/{xpub}/transactions?limit=100
 /xpub/{xpub}/transactions/full?limit=50
 /xpub/{xpub}/unspent?limit=100
+/block/best/raw
+/block/height/{height}/raw
+/blocks?blocks={hash}&notx=true
+/block/heights?heights={height}&notx=true
+/transactions?txids={txid}
+/transactions/raw?txids={txid}
+/transaction/{txid}/after/{height}
+/address/balances?addresses={addresses}
+/address/transactions?addresses={addresses}&limit=100
+/address/transactions/full?addresses={addresses}&limit=100
+/address/unspent?addresses={addresses}&limit=100
+/xpub/{xpub}/balances
+/mempool?limit=100
+/blockchain/multiaddr?active={address}&n=50
+/blockchain/multiaddr?active={actives}&n=50
+/blockchain/multiaddr?active={xpub}&n=50
+/blockchain/unspent?active={actives}&limit=250
+/blockchain/unspent?active={xpub}&limit=250
+/blockchain/balance?active={actives}
+/blockchain/balance?active={xpub}
+/blockchain/address/{address}
+/blockchain/rawtx/{txid}
+/blockchain/rawblock/{hash}
+/blockchain/block-height/{height}?format=json
+/blockchain/latestblock
+/blockchain/unconfirmed-transactions?format=json
+/blockchain/export-history?active={actives}&start=01/01/2025&end=01/01/2026
+/blockchain/q/getblockcount
+/blockchain/q/latesthash
+/blockchain/q/txfee/{txid}
+/blockchain/q/addressbalance/{address}
+/blockchain/q/getreceivedbyaddress/{address}
+/blockchain/q/getsentbyaddress/{address}
+/blockchain/q/addressfirstseen/{address}

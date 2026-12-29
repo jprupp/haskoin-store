@@ -60,7 +60,7 @@ For a full install on a machine with Nix but not NixOS, see
 | `packages.bitcoind` | Bitcoin Core, built from source ("The nodes") |
 | `packages.bitcoin-cash-node` | Bitcoin Cash Node, built from source |
 | `packages.valkey` | nixpkgs' Valkey |
-| `packages.openssl`, `curl`, `coreutils` | The tools that the tests need beside the three programs above, for the tests that run in Podman |
+| `packages.openssl`, `curl` | The tools that the tests need beside the three programs above, for the tests that run in Podman |
 | `lib.x86_64-linux.imageOf COMMIT` | The image of the pod with that commit of this repository in its label. A flake does not know the commits of its submodules, so `scripts/publish-images` gives it; `packages.image` says `unknown` |
 | `checks.haskoin-store` | The store built with its test suite run in the check phase ("Running the tests") |
 | `devShells.haskoin-store` | GHC with the dependencies of the store and its tests, `cabal-install`, `hpack`, and the three programs of the tests |
@@ -109,11 +109,13 @@ by hspec's own means: `testFlags` of `nix/packages.nix` gives `--jobs=12` and th
 (`+RTS -maxN12 -M8g`), and the examples run side by side. The groups that share a node or a Redis run one example at a
 time, and the tests that measure the whole process run in a child process of their own. `haskell-dev test` does not do
 this: it splits the suite into processes, one example at a time in each. The sandbox has no network and no Podman, so
-the tests start Bitcoin Core, Bitcoin Cash Node and Valkey as plain processes, when three variables name the programs
-by their full paths: `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`. The flake sets all three
-to its own programs, and its development shell sets them too. With none set, the tests start the programs in the
-machine's rootless Podman, as under Stack; with only some set, they stop at once, saying which are missing. The
-passwords of the nodes and of Valkey are in files that only the user can read, never on a command line.
+[testbed](https://github.com/jprupp/testbed) starts the programs of the flake as plain processes. Three variables name
+Bitcoin Core, Bitcoin Cash Node and Valkey by their full paths: `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and
+`HASKOIN_TEST_VALKEY`; openssl and curl are on the `PATH`. The flake sets all of this, and its development shell sets
+the variables too. Where a variable is not set, as under Stack, testbed gets that program from the flake with the
+machine's rootless Podman; without Podman, the tests that need it are pending. The check sets `TESTBED_NO_SKIP=1`, so
+that such a test fails there. The passwords of the nodes and of Valkey are in files that only the user can
+read, never on a command line.
 
 It is a slow build, for the release gate. Between releases, `haskell-dev test` in the development shell is the
 check ([development.md](development.md)).
@@ -135,10 +137,11 @@ tests, from the flake's own package set (so a machine that trusts the binary cac
 `cabal-install`, `hpack`, and the three `HASKOIN_TEST_*` variables set. Cabal there downloads nothing: its
 configuration (`CABAL_CONFIG`) has no Hackage, and has `allow-newer`, since the tests use nixpkgs' hspec and
 QuickCheck. The tests are not run with Cabal by hand: `haskell-dev` (jprupp/tools), with `builder = "nix"` in
-`haskell-dev.toml` as this repository sets it, finds the flake above the checkout, builds through Cabal in that shell,
-compiling only what changed, and runs the tests in several processes. It does not hand the `HASKOIN_TEST_*` variables
-to the tests, so they start their nodes and Valkey in Podman. `--stack` runs one of them with Stack instead. As above,
-Nix sees only what git tracks (`haskell-dev` stops on a Haskell source that git does not know: `git add -N` it).
+`haskell-dev.toml` as this repository sets it, finds the flake above the checkout, builds through Cabal in that
+shell, compiling only what changed, and runs the tests in several processes. It does not hand the `HASKOIN_TEST_*`
+variables to the tests, so testbed gets their nodes and Valkey with Podman. `--stack` runs one of them with Stack
+instead. As above, Nix sees only what git tracks (`haskell-dev` stops on a Haskell source that git does not know:
+`git add -N` it).
 
 ## The binary cache
 
@@ -257,16 +260,15 @@ for, to try a change quickly.
 ## Pins in two places
 
 Stack and Nix build the project's own packages from the same folders, `repos/`, so those cannot differ. The packages
-of others may: Stack follows the newest nightly, Nix the newest NixOS. The versions of the programs of the tests are
-in the flake and in `release` of `test/Haskoin/Store/Services.hs`. `scripts/check-nix-pins` of jprupp/haskoin compares
-them, and exits 1 with a line for each problem:
+of others may: Stack follows the newest nightly, Nix the newest NixOS. `scripts/check-nix-pins` of jprupp/haskoin
+compares them, and exits 1 with a line for each problem:
 
 1. each Hackage version that `nix/hackage.nix` builds, against Stack's plan: a difference is only a note;
 2. each Hackage extra-dep of `stack.yaml`, against what Nix builds: a difference is only a note;
 3. each revision of Hackage that `nix/hackage.nix` applies, against the hash of the `.cabal` in `stack.yaml.lock`,
    when both build the same version;
-4. the versions of the programs of the tests (Bitcoin Core, Bitcoin Cash Node, Valkey), against `release` of
-   `Haskoin.Store.Services`;
+4. the versions of the programs of the tests (Bitcoin Core, Bitcoin Cash Node, Valkey) in the flake, against those of
+   the commit of the flake that `Haskoin.Store.Integration.Programs` names;
 5. the hash of each node's archive in `native/versions`, against the list of its release.
 
 It needs `stack` and `nix`. Run it after any change of a pin on either side: a new nixpkgs or snapshot, a new

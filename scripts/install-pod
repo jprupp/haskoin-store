@@ -572,7 +572,6 @@ main() {
   step="starting the pods"
   for n in $nets; do [ "${todo[$n]}" = same ] || [ "${todo[$n]}" = store ] || reload=yes; done
   [ "$reload" = no ] || act "${sc[@]}" daemon-reload
-  act "${sc[@]}" enable --now podman-auto-update.timer
   for n in $nets; do
     case ${todo[$n]} in
       new) act "${sc[@]}" start "haskoin-$n-pod" ;;
@@ -590,6 +589,7 @@ main() {
     summary "$n" "$(cat "$tmp/$n/haskoin-$n.pod")" "haskoin-$n" "haskoin-$n-store" "$(rpc_secret "$n")" \
       "haskoin-$n-node"
   done
+  say "" "To update the pods: ${sudo[*]:+sudo }podman auto-update. To do it each day: docs/pod.md, Updates."
   case $imaged in
     coreos) say "" "Fedora CoreOS updates itself and reboots (Zincati); the pods start again after." \
       "To choose the hours: https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/" ;;

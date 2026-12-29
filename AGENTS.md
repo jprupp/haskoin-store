@@ -27,8 +27,8 @@ applies to every session.
   of tens to hundreds of ms (`pollWithin`, `holdsWithin`). A timeout is
   only a hang backstop whose expiry fails. A test that cannot be written
   so is deleted.
-- Tests name no address or port of the machine and use no program of the
-  machine: nodes, Valkey and the rest run in containers of testbed,
+- Tests name no address or port of the machine. Nodes, Valkey and the rest
+  are the programs of `Integration.Programs`, which testbed finds or gets,
   reached through Unix sockets. A real node is tested against, not a mock.
 - A node that a test starts never listens for peers nor maps a port, and
   runs with `-checkmempool=0 -checkblockindex=0`.

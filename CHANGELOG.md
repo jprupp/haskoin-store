@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Added
 
+- **A load test** in `scripts/measure.py`: `load` runs wrk against one or more
+  running stores over the same routes. `--address` measures large addresses,
+  and `scripts/measure-routes.txt` now holds every endpoint that can be filled
+  with inputs.
 - **A cap on the addresses of an xpub**, `--xpub-max-addresses`
   (`XPUB_MAX_ADDRESSES`), 65,535 (2^16 - 1) by default, `0` for none: the addresses
   that a request reads for an xpub, of both chains, used and unused. A
@@ -95,6 +99,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reader's system**, in the colours of the Haskoin web site, and fits a phone.
   A dark phone shows the dark colours in Samsung Internet too, which would
   recolour the light ones. All that it loads still comes from the server.
+- **The pods of Podman's files no longer update themselves.** The installer
+  and the files for Fedora CoreOS and openSUSE MicroOS no longer turn on
+  `podman-auto-update.timer`: you choose when the node and the store change.
+  `podman auto-update` updates them by hand, and you can turn the timer on
+  for a daily update ([docs/pod.md](docs/pod.md#updates)). A machine set up
+  before keeps its timer, after a new run of the installer too; to turn it
+  off, `sudo systemctl disable --now podman-auto-update.timer`, or in user
+  mode the same with `--user` and no `sudo`.
 - **The database is a folder of flat files, not RocksDB: build it again.**
   The store keeps its chain in a folder that the library
   [sediment](https://github.com/jprupp/sediment) writes: files that are

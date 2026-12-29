@@ -70,7 +70,7 @@ What it installs depends on the system:
 - **Debian 13 and later, Ubuntu 26.04 and later, Fedora 45 and later**: the [packages](#packages-by-hand) (`.deb`
   or `.rpm`), which update with the system. They need Podman 5.4, which these systems have.
 - **Other distributions**: Podman's unit files (Quadlet files), which need Podman 5.6 or newer; the pod updates
-  itself once a day.
+  when you say ([Updating](#updating)).
 - **Fedora CoreOS and openSUSE MicroOS**: the same files, and no package (see their sections below).
 
 ### Recipe
@@ -178,8 +178,8 @@ update (**Zincati** does it). `/usr` cannot be written. A machine is set up at i
 a file written in **Butane**, a readable form of it. Packages are not for CoreOS: the installer never calls `dnf`
 or `rpm-ostree` there, and writes the pod's Quadlet files to `/etc/containers/systemd/`.
 
-**At first boot, with a Butane file.** `coreos/haskoin-NET.bu`, one for each network, holds the Quadlet files and
-turns on the daily image update. It sets no user, SSH key, disk or update hours: those are yours.
+**At first boot, with a Butane file.** `coreos/haskoin-NET.bu`, one for each network, holds the Quadlet files. It
+sets no user, SSH key, disk or update hours: those are yours.
 
 1. **Make the Ignition file**, or merge it into a configuration of your own (`variant: fcos`, `version: 1.6.0`,
    with `ignition: config: merge: - local: haskoin-btc.ign`):
@@ -193,10 +193,10 @@ turns on the daily image update. It sets no user, SSH key, disk or update hours:
 **On a machine that runs:** [the installer's recipe](#recipe), as user `core`. It takes over a pod that the Butane
 file made (the first time, it installs the files again, and says so).
 
-The image updates itself daily, and the system reboots for its own updates; the pod starts again with the machine. To
-choose the hours of the reboots, see [Zincati's
-settings](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/). Give the machine a large disk for `/var`,
-where the data lives. Do not run Docker beside Podman.
+The system reboots for its own updates, and the pod starts again with the machine. To choose the hours of the reboots,
+see [Zincati's settings](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/). The pod does not update
+itself ([pod.md](pod.md#updates)). Give the machine a large disk for `/var`, where the data lives. Do not run Docker
+beside Podman.
 
 ### openSUSE MicroOS
 
@@ -503,7 +503,7 @@ step of your own.
 | Way | How |
 | --- | --- |
 | The installer, packages | `sudo apt update && sudo apt upgrade`, or `sudo dnf upgrade` |
-| The installer, elsewhere | Nothing within a series: a new image once a day. For a new series, the installer again ([pod.md](pod.md#updates)) |
+| The installer, elsewhere | `sudo podman auto-update`; a new series: the installer again ([pod.md](pod.md#updates)) |
 | Nix | Run the native installer again, as in its recipe |
 | NixOS | The new tag in `/etc/nixos/flake.nix`, then the two commands below |
 | From source | Build the new tag (step 3), then `sudo repos/haskoin-store/scripts/install-native` |
@@ -531,7 +531,7 @@ installed:
 
 - **From the packages** (Debian, Ubuntu, Fedora): with the next `apt upgrade` or `dnf upgrade`. To stay on 3.x, hold
   the packages back before that ([packages.md](packages.md#staying-on-a-version)).
-- **From Podman's files** (other systems, and `--mode user`): not from its daily update, which follows the newest
+- **From Podman's files** (other systems, and `--mode user`): not from `podman auto-update`, which follows the newest
   release of the series 3, but when you run the installer of a release whose files name the new series
   ([pod.md](pod.md#updates)).
 

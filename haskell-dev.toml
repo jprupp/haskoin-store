@@ -3,7 +3,7 @@
 
 # The test processes run at once, where `--jobs` is not given, and never
 # more than the machine has processors. Most of these tests drive nodes and
-# a Redis in containers. Measure again before changing the count: the best
+# a Redis. Measure again before changing the count: the best
 # one depends on what the tests cost, not on the machine alone.
 # The project's own checks build with Nix: every `haskell-dev build`, `test`
 # and `docs` runs Cabal in the development shell of the flake of
@@ -24,24 +24,24 @@ test-jobs = 12
 # The spec modules that take most of the time of the tests. Each of their
 # groups is run apart, so that the test processes share them evenly.
 #
-# Haskoin.Store.Integration: each group is an environment of its own, a pod
-# of testbed with a regtest node and a Redis, reached through Unix
-# sockets of the pod, and a store, so the groups run at the same time.
+# Haskoin.Store.Integration: each group is an environment of its own, a
+# regtest node, a Redis and a store, reached through Unix sockets, so the
+# groups run at the same time.
 slow-specs = [
   "Haskoin.Store.Integration",
   # and each test of the mempool against a node
   "Haskoin.Store.Mempool",
-  # each test of what a node does has a pod of its own
+  # each test of what a node does has a node of its own
   "Haskoin.Store.NodeAxioms",
-  # each start of a store on a node of the user's: a pod for each node
+  # each start of a store on a node of the user's: a node for each
   # configuration, which the examples of a group share
   "Haskoin.Store.Start",
   # the fleet tip and the shared mempool against a Redis each
   "Haskoin.Store.Fleet.Redis",
-  # each test of a store that shares a node's files: a pod each, a node
+  # each test of a store that shares a node's files: a node each, which is
   # killed and started again in one, with a watch of its files beside
   "Haskoin.Store.SharedNode",
-  # each test of the mirror of a node's mempool has a pod of its own
+  # each test of the mirror of a node's mempool has a node of its own
   "Haskoin.Store.MirrorNode",
   # each world of the checker of the mirror is a group
   "Haskoin.Store.Mirror",

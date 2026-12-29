@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- Tests of the whole store against regtest chains of Bitcoin Core and Bitcoin
--- Cash Node, with Redis, on the services of "Haskoin.Store.Services".
+-- Cash Node, with Redis.
 --
 -- The unit tests check pieces against models; these check that the pieces
 -- fit: that the store syncs from a real node, that the xpub endpoints find
@@ -35,8 +35,7 @@
 -- the store listen on Unix sockets of their own ('listening'), and the
 -- tests reach them there.
 --
--- No test is skipped: when the services cannot run, the suite fails
--- ("Haskoin.Store.Services"). Data is kept in a temporary directory under
+-- Data is kept in a temporary directory under
 -- @\/dev\/shm@ (or @$XDG_RUNTIME_DIR@). Set @HASKOIN_TEST_LOG@ to see the
 -- log of the store.
 module Haskoin.Store.IntegrationSpec
@@ -200,12 +199,12 @@ import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
-import Haskoin.Store.Integration.Image (testProgram, toolsAttribute, toolsImage)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
+import Haskoin.Store.Integration.Programs (curl, openssl)
+import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkey)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store.Records (loggingTo)
-import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.BinfoParts qualified as BinfoParts
@@ -246,28 +245,16 @@ import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Network.WebSockets qualified as WS
 import System.Environment (lookupEnv)
-import System.FilePath (takeDirectory, (</>))
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
-import System.Process (readProcess)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck (suchThat)
 import Test.QuickCheck.Gen (unGen)
 import Test.QuickCheck.Random (mkQCGen)
-import Testbed.Container
-  ( ContainerSpec (..),
-    Endpoint (..),
-    GroupSpec (..),
-    address,
-    container,
-    containerGroup,
-    execWithin,
-    socketFolder,
-    withGroup,
-  )
-import Testbed.Container qualified as Container (Address (..))
-import Testbed.Container.Flake (realise)
+import Testbed (folder, run, withWorkspace)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (Failure (..))
 import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
@@ -276,8 +263,8 @@ import Warpy.Stream (Stream, Whole)
 -- | Each environment, a node, a Redis and a store of its own, is a group at
 -- the top of the module, so that haskell-dev (of jprupp/tools) runs each in
 -- a process of its own, at the same time as the others (@haskell-dev.toml@); the Nix check runs one process.
--- Their services, processes or containers, have names, ports and a temporary
--- folder of their own, so nothing is shared between them.
+-- Their node and Valkey run in a temporary folder of their own, so nothing
+-- is shared between them.
 spec :: Spec
 spec = do
   sequential $
@@ -436,11 +423,10 @@ withEnvAt :: (KnownNetwork n) => Maybe Int -> Network n -> (Env n -> IO ()) -> I
 withEnvAt ago net go = do
   -- the node of the chain of the network
   let kind = H.onChain net BitcoinCore BitcoinCashNode
-  -- Valkey and the node of the test, on the services of the suite
-  -- ("Haskoin.Store.Services"): tests that run at once each have their own
+  -- the Valkey and the node of the test: tests that run at once each have
+  -- their own
   withValkey $ \valkey -> withNode kind [] $ \node -> do
     let redisURL = valkey.url
-    waitRpc node
     -- before the wallet is made: a wallet does not look at blocks older
     -- than itself
     forM_ ago $ \secs -> do
@@ -2250,85 +2236,31 @@ clientTest env = do
 -- made for the occasion: it answers over HTTPS, and does not answer a
 -- request that is not encrypted.
 --
--- openssl makes the certificate and curl makes the requests ('withTools'),
--- and curl is told not to mind who signed the certificate. The server
--- listens on a Unix socket where curl reaches it.
+-- openssl makes the certificate and curl makes the requests, and curl is told
+-- not to mind who signed the certificate. The server listens on a Unix
+-- socket in the workspace of both.
 tlsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
-tlsTest env = withTestLogger $ \logger -> withTools $ \tools -> do
-  let subject = ["-subj", "/CN=localhost", "-days", "1"]
-      files = ["-keyout", tools.there </> "key.pem", "-out", tools.there </> "cert.pem"]
-  _ <- tools.run (["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject)
-  let config =
-        (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig n
+tlsTest env = withTestLogger $ \logger -> withWorkspace $ \w -> do
+  let cert = folder w </> "cert.pem"
+      key = folder w </> "key.pem"
+      web = folder w </> "web"
+      files = ["-keyout", key, "-out", cert]
+      subject = ["-subj", "/CN=localhost", "-days", "1"]
+  (made, _, why) <- run w openssl (["req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject) ""
+  unless (made == ExitSuccess) $ expectationFailure ("openssl made no certificate: " <> C8.unpack why)
+  let config = (webConfig logger env.store) {tls = Just (cert, key)} :: WebConfig n
+      quietly = ["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}"]
+      -- the status that curl prints: 000 with no answer
       status scheme = do
-        let quietly = ["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}"]
-            url = scheme <> "://localhost/health"
-        -- curl prints the status, and 000 with no answer, and then fails
-        r <- tryAny (tools.run (["curl", "--unix-socket", tools.there </> "web"] <> quietly <> [url]))
-        return (either (const "000") id r)
+        (_, code, _) <- run w curl (["--unix-socket", web] <> quietly <> [scheme <> "://localhost/health"]) ""
+        return code
   bracket (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol) Socket.close $ \sock -> do
-    Socket.bind sock (Socket.SockAddrUnix (tools.here </> "web"))
+    Socket.bind sock (Socket.SockAddrUnix web)
     Socket.listen sock 128
-    withAsync (runWebSocket config sock) $ \web -> do
-      link web
+    withAsync (runWebSocket config sock) $ \server -> do
+      link server
       waitFor "the server to answer over HTTPS" ((== "200") <$> status "https")
       status "http" `shouldNotReturn` "200"
-
--- | Where openssl and curl run for 'tlsTest': a folder that they and the
--- tests share, as the tests see it ('here') and as the tools see it
--- ('there'), and how to run a tool there, which gives what it prints and
--- fails if the tool does.
-data Tools = Tools
-  { here :: FilePath,
-    there :: FilePath,
-    run :: [String] -> IO String
-  }
-
--- | The tools of 'tlsTest', the way that the services of the suite run
--- ("Haskoin.Store.Services"): the programs of the machine in a temporary
--- folder, with plain processes (a Nix build gives the check both), or, with
--- Podman, the programs of the flake in the container of
--- 'toolsImage', with the folder of the pod. Each tool is fetched into the
--- volume of Nix that the container mounts whole, and run there by its path
--- in the store.
-withTools :: (Tools -> IO a) -> IO a
-withTools act =
-  backend >>= \case
-    Processes -> withSystemTempDirectory "tls" $ \dir ->
-      act
-        Tools
-          { here = dir,
-            there = dir,
-            run = \case
-              p : args -> readProcess p args ""
-              [] -> fail "No program to run"
-          }
-    Containers -> withGroup (containerGroup "tls" [tools]) {ready = []} $ \p -> do
-      path <- case address p "web" of
-        Container.UnixSocket sock -> return sock
-        a -> fail ("The endpoint of the server is not a socket: " <> show a)
-      let run = \case
-            name : args -> case toolsAttribute name of
-              Just (attribute, inside) -> do
-                tool <- realise (testProgram attribute inside)
-                execWithin 60 p "tools" (tool : args)
-              Nothing -> fail ("No tool of the flake is named " <> name)
-            [] -> fail "No program to run"
-      act Tools {here = takeDirectory path, there = socketFolder, run}
-  where
-    -- the tools image, idle until the test runs its programs; the socket
-    -- of the server is in the folder of the pod, as a socket of the
-    -- container would be. SELinux lets the tests connect to a socket that a
-    -- container made, not a container connect to one that the tests made,
-    -- so this container, which has no network and only reaches that
-    -- socket, runs without its label.
-    tools =
-      (container "tools" toolsImage)
-        { command = ["infinity"],
-          memory = Just "256m",
-          endpoints = [Native "web"],
-          options = ["--security-opt", "label=disable"]
-        }
 
 -- | The parts of HTTP that are not about any one endpoint: a request for
 -- the headers alone, the answer to a request from another site, compression, a list of addresses in the body of a

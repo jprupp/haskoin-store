@@ -105,7 +105,7 @@ TESTS = [
          "(scripts/check-mirror.sh longer; needs Stack)"),
     Test("shuffled-listings", "run", "10 min",
          "no test, and nothing in the store that these tests run, relies on the order in which a file system lists "
-         "a folder: the specs that use folders, without those that need containers, once for each of 40 orders "
+         "a folder: the specs that use folders, without those that need a node or Valkey, once for each of 40 orders "
          "(--orders), which a library loaded into the test program gives"),
     Test("pod-vm ubuntu", "run", "30 min",
          "the pod for one user (docs/installing.md, docs/pod.md) in a fresh machine of Ubuntu 26.04 with its "

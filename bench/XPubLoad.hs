@@ -13,7 +13,7 @@
 --
 -- 1. makes up a chain with many wallets of very different sizes, and
 --    imports it ("BenchStore": the real web server on a loopback port and a
---    Valkey of the tests in Podman);
+--    Valkey of the tests);
 -- 2. asks for the wallets over HTTP from the same process, with
 --    @\/blockchain\/multiaddr?active=XPUB&n=100@ and
 --    @\/xpub\/XPUB\/balances@, in four phases.
@@ -90,7 +90,6 @@ module XPubLoad
     blocksOfBy,
     chunksOf,
     perTx,
-    valkey,
     nanos,
     seconds,
   )
@@ -124,9 +123,8 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Network.HTTP.Client
   ( HttpException,
@@ -145,7 +143,6 @@ import System.FilePath ((</>))
 import System.IO (BufferMode (..), Handle, IOMode (..), hFlush, hPutStrLn, hSetBuffering, stdout, withFile)
 import System.Random (StdGen, mkStdGen, uniformR)
 import System.Timeout (timeout)
-import Testbed.Container (ContainerSpec (..), withContainer)
 import Text.Printf (printf)
 
 -------------------------------------------------------------------------------
@@ -726,20 +723,6 @@ csvRow env cells = forM_ env.csvOut $ \h -> hPutStrLn h (intercalate "," cells)
 -- The run
 -------------------------------------------------------------------------------
 
--- | Valkey with the memory that so many wallets want: the container of the
--- tests, with other limits.
-valkey :: Secret -> Int -> ContainerSpec
-valkey secret mb =
-  (redisContainer secret)
-    { command = limit (redisContainer secret).command,
-      memory = Just (show (mb + 512) <> "m")
-    }
-  where
-    limit = \case
-      "--maxmemory" : _ : rest -> "--maxmemory" : (show mb <> "mb") : limit rest
-      x : rest -> x : limit rest
-      [] -> []
-
 xpubLoadBench :: [String] -> IO ()
 xpubLoadBench args = do
   hSetBuffering stdout LineBuffering
@@ -758,9 +741,9 @@ xpubLoadBench args = do
   t1 <- nanos
   describe chain (t1 - t0)
   withSystemTempDirectory "haskoin-store-xpub-load-" $ \dir ->
-    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
+    withValkeyOf cfg.valkeyMB $ \valkey -> do
       let scfg =
-            (storeConfig net dir (Just (redisURL secret.password pod)) quiet)
+            (storeConfig net dir (Just valkey.url) quiet)
               { gap = fromIntegral cfg.gap,
                 xpubCache = cfg.cache
               } ::
@@ -835,7 +818,7 @@ xpubLoadBench args = do
               "wallets served for the first time: %d in phases 1 and 2, %d in phase 4\n"
               (firsts (p1.samples <> p2.samples))
               (firsts p4.samples)
-            evicted <- evictedKeys (redisURL secret.password pod)
+            evicted <- evictedKeys valkey.url
             putStrLn ("entries that Valkey evicted: " <> maybe "unknown" C.unpack evicted)
             odds <- readIORef odd'
             unless (null odds) $ putStrLn ("errors seen: " <> show odds)

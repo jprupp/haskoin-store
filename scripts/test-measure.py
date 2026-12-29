@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test of measure.py with a dummy HTTP server and a fake store; no real chain.
    python3 -I scripts/test-measure.py"""
-import json, os, stat, subprocess, sys, tempfile, threading
+import json, os, shutil, stat, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -27,6 +27,7 @@ def server(salt=""):
             b = json.dumps(o).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    s.handle_error = lambda *a: None  # wrk drops its connections when its time is up
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, "http://127.0.0.1:%d" % s.server_address[1]
 
@@ -54,6 +55,22 @@ check(r.returncode == 2, "compare: refuses an existing details file")
 r = run("timing", "--base", u1, "--base", u2, *common, "--xpub", "X", "--requests", "10", "--warmup", "1", "--concurrency", "2", "--details", str(t / "t.json"))
 td = json.loads((t / "t.json").read_text())
 check(r.returncode == 0 and len(td["routes"]) == 4 and "x" in r.stdout, "timing: 4 routes, two bases")
+
+r = run("timing", "--base", u1, "--base", u2, *common, "--address", "BIG", "--requests", "4", "--warmup", "0",
+        "--concurrency", "1", "--details", str(t / "g.json"))
+g = json.loads((t / "g.json").read_text())["routes"]
+check(r.returncode == 0 and "/address/{address}/x?limit=100 (given)" in g, "timing: a given address on its own")
+
+(t / "lroutes").write_text("/block/{hash}\n/list?a={addresses}&b={actives}\n")
+lc = ["--routes", str(t / "lroutes"), *common[2:]]
+if shutil.which("wrk"):
+    r = run("load", "--base", u1, "--base", u2, *lc, "--connections", "2", "--duration", "1", "--warmup", "0",
+            "--threads", "1", "--rounds", "2", "--per-route", "--details", str(t / "l.json"))
+    l = json.loads((t / "l.json").read_text())["runs"] if (t / "l.json").exists() else []
+    check(r.returncode == 0 and len(l) == 8 and all(x["requests"] > 0 and not x["non2xx"] for x in l),
+          "load: every route, base and round")
+else:
+    check(False, "load: wrk is not on the PATH")
 
 # fake store: makes files in --dir, serves /health after 1 s
 fake = t / "fakestore"

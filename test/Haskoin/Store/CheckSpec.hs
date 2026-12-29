@@ -14,15 +14,15 @@ module Haskoin.Store.CheckSpec (spec) where
 
 import Data.List (isInfixOf, isPrefixOf)
 import Haskoin.Store.Check (databasesOf, reportOf, shownSize)
-import Haskoin.Store.CommandLineSpec (programPath)
+import Haskoin.Store.CommandLineSpec (runStore)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Sediment.Checksum (Checksum (..))
 import Sediment.Verify (Damaged (..), Verified (..), VerifyFailure (..))
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (createDirectoryIfMissing)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.Process (proc, readCreateProcessWithExitCode)
 import Test.Hspec
+import Testbed (folder, withWorkspace)
 
 spec :: Spec
 spec = do
@@ -68,18 +68,12 @@ spec = do
         databasesOf dir Nothing >>= (`shouldSatisfy` either ("there is no database in" `isPrefixOf`) (const False))
   describe "The option of the program" $ do
     it "stops with status 1 and says so when there is no database, and needs no node or Redis" $
-      withProgram $ \program ->
-        withSystemTempDirectory "haskoin-store-check-" $ \dir -> do
-          (code, _, err) <- readCreateProcessWithExitCode (proc program ["--check-database", "--dir", dir]) ""
-          code `shouldBe` ExitFailure 1
-          err `shouldSatisfy` ("there is no database in " `isInfixOf`)
+      withWorkspace $ \w -> do
+        (code, _, err) <- runStore w [] ["--check-database", "--dir", folder w]
+        code `shouldBe` ExitFailure 1
+        err `shouldSatisfy` ("there is no database in " `isInfixOf`)
     it "is in the help" $
-      withProgram $ \program -> do
-        (code, out, _) <- readCreateProcessWithExitCode (proc program ["--help"]) ""
+      withWorkspace $ \w -> do
+        (code, out, _) <- runStore w [] ["--help"]
         code `shouldBe` ExitSuccess
         unwords (words out) `shouldSatisfy` ("--check-database" `isInfixOf`)
-  where
-    withProgram action = do
-      program <- programPath
-      built <- doesFileExist program
-      if built then action program else expectationFailure ("The program is not built at " <> program)

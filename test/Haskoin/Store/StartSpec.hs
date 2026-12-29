@@ -10,13 +10,10 @@
 -- where its @bitcoin-cli@ finds it, the Redis on the default port, two
 -- stores on one folder, and the refusals when no node or no Redis runs.
 -- Each example has a home that is not the user's, so that the machine's
--- own node and Redis are never found: the user's node of an example runs
--- on the services of the suite ("Haskoin.Store.Services"), as a plain
--- process or in a container of testbed, with its data directory, its
--- configuration and its ZeroMQ sockets at the same paths inside as on
--- this machine, and its RPC on a port of @127.0.0.1@, as a node
--- installed on the machine has them. The Redis of an example is looked
--- for on a port of its own.
+-- own node and Redis are never found: the user's node of an example has its
+-- data directory, its configuration and its ZeroMQ sockets in that home, and
+-- its RPC on a port of @127.0.0.1@, as a node installed on the machine has
+-- them. The Redis of an example is looked for on a port of its own.
 --
 -- The examples whose node has the same configuration share it: one node
 -- of each kind with its index of coin statistics and its topics at one
@@ -25,7 +22,7 @@
 -- topics at two addresses, a node still in its initial download) is the
 -- example's own.
 --
--- The decisions themselves are tested whole, without Podman, in
+-- The decisions themselves are tested whole, without a node, in
 -- "Haskoin.Store.ResolveSpec".
 module Haskoin.Store.StartSpec (spec) where
 
@@ -35,7 +32,6 @@ import Control.Monad (forM, forM_, forever, unless, void)
 import Data.ByteString.Char8 qualified as C
 import Data.Bytewise.Json (Value (..))
 import Data.Bytewise.Json.KeyMap qualified as KeyMap
-import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
@@ -67,11 +63,12 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, storedVersion, versionRefusal)
 import Haskoin.Store.Histories (openLayered, stampVersion, startChain)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
-import Haskoin.Store.Integration.Image (bchnImage, coreImage)
-import Haskoin.Store.Integration.Node (quietNetwork, wholeOf)
+import Haskoin.Store.Integration.Node (bitcoind, quietNetwork, wholeOf)
 import Haskoin.Store.Integration.Node qualified as Node
-import Haskoin.Store.Integration.Secret (newPassword)
+import Haskoin.Store.Integration.Secret (newPassword, writePrivate)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
+import Haskoin.Store.Integration.Valkey (Valkey (..))
+import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.IntegrationSpec (Server (..), baseConfig, getJSON, listening, webConfig, withTestLog)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager.Config (FollowNode (..))
@@ -88,8 +85,6 @@ import Haskoin.Store.Prepare
     replacedFolder,
   )
 import Haskoin.Store.Resolve (Given (..), podSection)
-import Haskoin.Store.Services (Backend (..), backend, nodeVariable, nodeVersion, programPath)
-import Haskoin.Store.Services qualified as Services
 import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked (..), withStart)
 import Haskoin.Store.Startup (StartupError (..))
 import Haskoin.Store.Web (runWebSocket)
@@ -117,19 +112,9 @@ import System.Directory
     listDirectory,
   )
 import System.FilePath ((</>))
-import System.Posix.Files (setFileMode)
 import Test.Hspec
-import Testbed.Address qualified as Process (Address (..))
-import Testbed.Container
-  ( ContainerSpec (..),
-    Endpoint (..),
-    address,
-    container,
-    containerGroup,
-    withGroup,
-  )
-import Testbed.Container qualified as Container (Address (..), GroupSpec (..))
-import Testbed.Process (Listen (..), Place (..), Process (..), Ready (..), process, processPlace, withProcess)
+import Testbed (Ready (..), Workspace, freePort, start, withWorkspace)
+import Testbed qualified
 
 spec :: Spec
 spec = do
@@ -208,10 +193,10 @@ found kind (Shared dir rpc) = withTestLog $ \logger _ ->
       return ()
 
 noZmq :: IO ()
-noZmq = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode dir BitcoinCore [] $ \_ ->
+noZmq = withWorkspace $ \w -> withTestLog $ \logger _ ->
+  withUserNode w BitcoinCore [] $ \_ ->
     withValkey $ \url ->
-      withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started ->
+      withStart (startConfig logger (Testbed.folder w) 1) {redisUrl = Just (T.pack url)} $ \started ->
         try (storeOf logger started (\c -> withStore c (\_ -> return ()))) >>= \case
           Left (StartupError why) -> do
             T.unpack why `shouldSatisfy` isInfixOf "zmqpubhashblock="
@@ -219,13 +204,13 @@ noZmq = withDir $ \dir -> withTestLog $ \logger _ ->
           Right () -> expectationFailure "The store followed a node that publishes nothing"
 
 twoAddresses :: IO ()
-twoAddresses = withDir $ \dir -> withTestLog $ \logger _ -> do
-  let a = dir </> "z" </> "a.sock"
-      b = dir </> "z" </> "b.sock"
+twoAddresses = withWorkspace $ \w -> withTestLog $ \logger _ -> do
+  let a = Testbed.folder w </> "a.sock"
+      b = Testbed.folder w </> "b.sock"
       lines' = [("hashblock", a), ("hashtx", b), ("sequence", b)]
-  withUserNode dir BitcoinCore lines' $ \_ ->
+  withUserNode w BitcoinCore lines' $ \_ ->
     withValkey $ \url ->
-      withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started ->
+      withStart (startConfig logger (Testbed.folder w) 1) {redisUrl = Just (T.pack url)} $ \started ->
         follows logger btcRegTest started
 
 -- | The user's node, found, and a Redis looked for on the default port:
@@ -255,13 +240,14 @@ defaultRedis (Shared dir _) = withTestLog $ \logger _ -> do
 -- The store does not wait for it: it follows the node from the genesis
 -- block at once, with no block mined.
 startsAtOnce :: IO ()
-startsAtOnce = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \_ ->
-    withValkey $ \url -> withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
-      reports <- newIORef []
-      prepareConfig logger started (\r -> modifyIORef' reports (r :)) prepare
-      readIORef reports >>= \rs -> [p.phase | p <- rs] `shouldNotContain` [PrepareWaitingForDownload]
-      follows logger btcRegTest started
+startsAtOnce = withWorkspace $ \w -> withTestLog $ \logger _ ->
+  withUserNodeWith w BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (Testbed.folder w </> "zmq.sock")) $ \_ ->
+    withValkey $ \url ->
+      withStart (startConfig logger (Testbed.folder w) 1) {redisUrl = Just (T.pack url)} $ \started -> do
+        reports <- newIORef []
+        prepareConfig logger started (\r -> modifyIORef' reports (r :)) prepare
+        readIORef reports >>= \rs -> [p.phase | p <- rs] `shouldNotContain` [PrepareWaitingForDownload]
+        follows logger btcRegTest started
 
 -- | A store whose database has blocks in its files, stopped while the node
 -- found 150 blocks more: started again, it catches up block by block.
@@ -520,102 +506,46 @@ allAt kind path = [(t, path) | t <- topics]
       BitcoinCore -> ["hashblock", "hashtx", "sequence"]
       BitcoinCashNode -> ["hashblock", "hashtx", "hashds"]
 
--- | A node of the user's, a plain process or in a container that runs the
--- node of the flake ("Haskoin.Store.Services"): its data directory is @~\/.bitcoin@ of
--- the example's home, at the same path inside, with a @bitcoin.conf@ for
--- regtest, open to the user alone; its RPC on a port of @127.0.0.1@, with
--- a user and a password made for it; its ZeroMQ topics at the sockets
--- given, in a folder at the same path inside. Gives its RPC as the tests
--- reach it, once it answers.
-withUserNode :: FilePath -> NodeKind -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
-withUserNode dir kind = withUserNodeWith dir kind []
+-- | A node of the user's, in a workspace: its data directory is
+-- @~\/.bitcoin@ of the example's home, with a @bitcoin.conf@ for regtest, open
+-- to the user alone; its RPC on a port of @127.0.0.1@, with a user and a
+-- password made for it; its ZeroMQ topics at the sockets given. Gives its RPC
+-- as the tests reach it, once it answers.
+withUserNode :: Workspace -> NodeKind -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
+withUserNode w kind = withUserNodeWith w kind []
 
 -- | 'withUserNode', with more lines in the default section of its
 -- @bitcoin.conf@.
---
--- The port of the machine is known only once the node runs (a plain
--- process is given a free port of the loopback interface as it starts,
--- and the port that Podman publishes is known once the pod runs), and the
--- node reads its @bitcoin.conf@ as it starts: so the node is told its port
--- on its command line (which wins over the file), and the file is then
--- given the port of the machine, as a @bitcoin-cli@ of the machine, and the
--- store, read it. A node in a container runs as root of its container,
--- which is the user of the tests on the machine, who must read its block
--- files ("Haskoin.Store.Integration.Node").
-withUserNodeWith :: FilePath -> NodeKind -> [String] -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
-withUserNodeWith dir kind extra zmq act = do
+withUserNodeWith :: Workspace -> NodeKind -> [String] -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
+withUserNodeWith w kind extra zmq act = do
   secret <- newPassword
-  ran <- backend
-  let home = dir </> "home"
-      datadir = home </> ".bitcoin"
-      zdir = dir </> "z"
+  port <- freePort w
+  let datadir = Testbed.folder w </> "home" </> ".bitcoin"
       scheme = case kind of
         BitcoinCore -> "unix:"
         BitcoinCashNode -> "ipc://"
       conf =
-        unlines $
-          [ "regtest=1",
-            "server=1",
-            "disablewallet=1"
-          ]
-            <> extra
-            <> [ "[regtest]",
-                 -- a plain process listens on the loopback interface
-                 -- alone; a node in a container on that of its pod
-                 "rpcbind=" <> if ran == Processes then "127.0.0.1" else "0.0.0.0",
-                 "rpcallowip=" <> if ran == Processes then "127.0.0.1" else "0.0.0.0/0",
-                 "rpcuser=user",
-                 "rpcpassword=" <> secret,
-                 "dbcache=16",
-                 "maxmempool=16"
-               ]
-            <> quietNetwork nodeKind
-            <> ["zmqpub" <> t <> "=" <> scheme <> path | (t, path) <- zmq]
-      node =
-        ( container
-            "user-node"
-            ( case kind of
-                BitcoinCore -> coreImage
-                BitcoinCashNode -> bchnImage
-            )
-        )
-          { memory = Just "1g",
-            options = ["--user", "0:0"] <> concat [["--volume", d <> ":" <> d <> ":z"] | d <- [datadir, zdir]],
-            command = ["-datadir=" <> datadir, "-printtoconsole=1", "-rpcport=" <> show insidePort],
-            endpoints = [Published "rpc" insidePort]
-          }
-      userProcess path =
-        (process "user-node" path (nodeVersion nodeKind))
-          { listen = ListenOnLoopback,
-            arguments = \place -> case place.address of
-              Process.TcpPort _ port -> ["-datadir=" <> datadir, "-printtoconsole=1", "-rpcport=" <> show port]
-              Process.UnixSocket _ -> error "The user's node is started on a port of the loopback interface",
-            ready = ReadyOnLine "Done loading",
-            portTaken = isInfixOf "Unable to bind any endpoint for RPC server"
-          }
-      started port = do
-        -- the last section of the file is [regtest]
-        appendFile (datadir </> "bitcoin.conf") ("rpcport=" <> show port <> "\n")
-        let rpc = userRpc secret port
-        answers <- holdsWithin 120 (isRight <$> call rpc (rawMethod "getblockchaininfo" []))
-        unless answers $ expectationFailure "The user's node did not answer its RPC"
-        act rpc
-  mapM_ (createDirectoryIfMissing True) [datadir, zdir]
-  writeFile (datadir </> "bitcoin.conf") conf
-  setFileMode (datadir </> "bitcoin.conf") 0o600
-  case ran of
-    Processes -> do
-      path <- programPath (nodeVariable nodeKind)
-      withProcess (userProcess path) $ \r -> case (processPlace r).address of
-        Process.TcpPort _ port -> started port
-        a -> fail ("The RPC of the user's node is not a port: " <> show a)
-    Containers -> withGroup (containerGroup "user-node" [node]) {Container.ready = []} $ \p -> do
-      port <- case address p "rpc" of
-        Container.TcpPort _ q -> return q
-        a -> fail ("The RPC of the user's node is not a port: " <> show a)
-      started port
+        [ "regtest=1",
+          "server=1",
+          "disablewallet=1"
+        ]
+          <> extra
+          <> [ "[regtest]",
+               "rpcbind=127.0.0.1",
+               "rpcallowip=127.0.0.1",
+               "rpcport=" <> show port,
+               "rpcuser=user",
+               "rpcpassword=" <> secret,
+               "dbcache=16",
+               "maxmempool=16"
+             ]
+          <> quietNetwork nodeKind
+          <> ["zmqpub" <> t <> "=" <> scheme <> path | (t, path) <- zmq]
+  createDirectoryIfMissing True datadir
+  writePrivate (datadir </> "bitcoin.conf") (unlines conf)
+  void (start w (bitcoind nodeKind) ["-datadir=" <> datadir, "-printtoconsole=1"] (Prints "Done loading"))
+  act (userRpc secret port)
   where
-    insidePort = 18443
     nodeKind = case kind of
       BitcoinCore -> Node.BitcoinCore
       BitcoinCashNode -> Node.BitcoinCashNode
@@ -628,8 +558,9 @@ data Shared = Shared FilePath RpcConfig
 -- folder of its home. Each example puts its store in a folder of its own
 -- there, and finds as many blocks as it needs on top of what the node has.
 sharedNode :: NodeKind -> (Shared -> IO ()) -> IO ()
-sharedNode kind go = withDir $ \dir ->
-  withUserNodeWith dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) (go . Shared dir)
+sharedNode kind go = withWorkspace $ \w ->
+  let dir = Testbed.folder w
+   in withUserNodeWith w kind ["coinstatsindex=1"] (allAt kind (dir </> "zmq.sock")) (go . Shared dir)
 
 -- | The RPC of 'withUserNode', with the credentials of its configuration.
 userRpc :: String -> Int -> RpcConfig
@@ -695,10 +626,9 @@ waitBest store h = do
 -- Helpers
 -------------------------------------------------------------------------------
 
--- | A Valkey of the services of the suite ("Haskoin.Store.Services"), for
--- the examples that give their Redis: its address.
+-- | A Valkey for the examples that give their Redis: its address.
 withValkey :: (String -> IO a) -> IO a
-withValkey act = Services.withValkey (act . (.url))
+withValkey act = Valkey.withValkey (act . (.url))
 
 -- | A port of 127.0.0.1 bound and not listened on, held for an action: a
 -- connection to it is refused, as to a port that nothing listens on.

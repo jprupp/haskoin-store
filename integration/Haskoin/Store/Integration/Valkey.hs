@@ -6,65 +6,84 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- A Redis server for the integration tests: Valkey, the Redis-compatible
--- server, the program of the flake
--- ("Haskoin.Store.Integration.Image"), as a plain process or in a container
--- of testbed ("Testbed.Container"), as @Haskoin.Store.Services@ of the
--- tests chooses.
+-- A Redis server for the tests and the benchmarks: Valkey, the
+-- Redis-compatible server ("Haskoin.Store.Integration.Programs").
 --
 -- It listens on a Unix socket of its own and on no port, so tests that run
 -- at once each reach their own, and the store reaches it as @unix:PATH@
 -- ('Haskoin.Store.Startup.redisConnectInfo'), with the password of the
 -- server.
 module Haskoin.Store.Integration.Valkey
-  ( redisContainer,
-    redisURL,
+  ( Valkey (..),
+    withValkey,
+    withValkeyOf,
+    valkeyConf,
   )
 where
 
-import Haskoin.Store.Integration.Image (valkeyImage)
-import Haskoin.Store.Integration.Secret (Secret (..))
-import Testbed.Container (Address (..), ContainerSpec (..), Endpoint (..), Group, address, container, socketInside)
+import Haskoin.Store.Integration.Programs (valkey)
+import Haskoin.Store.Integration.Secret (newPassword, writePrivate)
+import System.FilePath ((</>))
+import Testbed (Ready (..), folder, start, withWorkspace)
+import Testbed qualified
 
--- | Valkey, from the flake, on the socket @redis@ of its group (whose folder
--- is open to every user), open to every user so that the tests can reach
--- it from outside the container, but only with the password of the
--- t'Secret' given, with nothing saved to disk and at most 128 MiB of data.
---
--- Its first argument is the file of the t'Secret' with the password, mounted
--- read-only, so that the password is not on its command line. It runs as
--- the root of its container, which is the user of the tests on this
--- machine, the only one that may read that file.
-redisContainer :: Secret -> ContainerSpec
-redisContainer secret =
-  (container "redis" valkeyImage)
-    { command =
-        [ confInside,
-          "--port",
-          "0",
-          "--unixsocket",
-          socketInside "redis",
-          "--unixsocketperm",
-          "777",
-          "--save",
-          "",
-          "--appendonly",
-          "no",
-          "--maxmemory",
-          "128mb",
-          "--maxmemory-policy",
-          "volatile-lru"
-        ],
-      memory = Just "256m",
-      options = ["--user", "0:0", "--volume", secret.valkeyConf <> ":" <> confInside <> ":ro,z"],
-      endpoints = [Native "redis"]
-    }
-  where
-    confInside = "/secret/valkey.conf"
+-- | A Valkey as the tests use it.
+data Valkey = Valkey
+  { -- | @unix:\/\/:PASSWORD\@PATH@, the Unix socket of the Valkey with
+    -- its password, made for this Valkey alone; never to be shown
+    url :: !String,
+    -- | the file of its configuration, which holds the password
+    configFile :: !FilePath,
+    -- | halt it where it is, so that it answers nothing (@SIGSTOP@)
+    freeze :: IO (),
+    -- | let it go on (@SIGCONT@)
+    thaw :: IO (),
+    -- | kill it (@SIGKILL@), as a crash does
+    kill :: IO ()
+  }
 
--- | The URL of the Valkey of a group, with its password, as the store reads
--- it.
-redisURL :: String -> Group -> String
-redisURL secret p = case address p "redis" of
-  UnixSocket path -> "unix://:" <> secret <> "@" <> path
-  TcpPort host port -> "redis://:" <> secret <> "@" <> host <> ":" <> show port
+-- | A Valkey for the action, with at most 128 MiB of data.
+withValkey :: (Valkey -> IO a) -> IO a
+withValkey = withValkeyOf 128
+
+-- | A Valkey for the action, with nothing saved to disk and at most so many
+-- MiB of data.
+withValkeyOf :: Int -> (Valkey -> IO a) -> IO a
+withValkeyOf megabytes act = withWorkspace $ \w -> do
+  password <- newPassword
+  let configFile = folder w </> "valkey.conf"
+      socket = folder w </> "redis"
+  writePrivate configFile (valkeyConf password)
+  server <-
+    start
+      w
+      valkey
+      [ configFile,
+        "--port",
+        "0",
+        "--unixsocket",
+        socket,
+        "--unixsocketperm",
+        "700",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory",
+        show megabytes <> "mb",
+        "--maxmemory-policy",
+        "volatile-lru"
+      ]
+      (Prints "Ready to accept connections")
+  act
+    Valkey
+      { url = "unix://:" <> password <> "@" <> socket,
+        configFile,
+        freeze = Testbed.freeze server,
+        thaw = Testbed.thaw server,
+        kill = Testbed.kill server
+      }
+
+-- | A @valkey.conf@ that asks for the password given.
+valkeyConf :: String -> String
+valkeyConf password = "requirepass " <> password <> "\n"

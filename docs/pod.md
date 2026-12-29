@@ -109,14 +109,23 @@ WantedBy=
 
 ## Updates
 
-This section is about the pod of Podman's files. The pod of the packages does not update itself, and names no series:
-`apt upgrade` or `dnf upgrade` brings it every new release, 4.0.0 too
-([packages.md](packages.md#upgrading-and-going-back)).
+This section is about the pod of Podman's files. The pod of the packages names no series: `apt upgrade` or
+`dnf upgrade` brings it every new release, 4.0.0 too ([packages.md](packages.md#upgrading-and-going-back)).
 
-Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
-checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3, and never a release of another series: for that, run the installer
-of a release whose files name the new series. `podman auto-update --dry-run` shows what it would do.
+The pod does not update itself: you choose when the node and the store change. Every container has
+`AutoUpdate=registry`, so one command updates it:
+
+```sh
+sudo podman auto-update   # no sudo in user mode
+```
+
+Podman asks whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on it.
+`3` follows the newest release of the series 3, and never a release of another series: for that, run the installer
+of a release whose files name the new series. `sudo podman auto-update --dry-run` shows what it would do. The command
+updates the other containers that have the label too: all of the system's, or in user mode all of yours.
+
+To have it done once a day, turn on Podman's timer with `sudo systemctl enable --now podman-auto-update.timer`, or in
+user mode `systemctl --user enable --now podman-auto-update.timer`. `disable --now` turns it off.
 
 To stay on one version, pin its image: write the drop-in below for each of the three containers (`-node`, `-valkey`
 and `-store`), run `daemon-reload` and restart the pod. A pinned pod is not updated until you delete the drop-ins.

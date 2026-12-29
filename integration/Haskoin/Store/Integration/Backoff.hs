@@ -12,7 +12,7 @@
 -- socket, an RPC of the node that blocks until the node is done
 -- (@syncwithvalidationinterfacequeue@, @waitforblockheight@), a variable
 -- of the store that changes (an STM transaction that retries), or the
--- answer of a container. Some conditions have no such sign, such as the
+-- output of a program. Some conditions have no such sign, such as the
 -- answer of the store's web server, whose cache fills in the background,
 -- or a node that has not bound its RPC yet. These look at the condition
 -- again and again, soon after each look, until it holds or a deadline

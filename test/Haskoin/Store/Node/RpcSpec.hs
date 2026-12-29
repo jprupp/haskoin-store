@@ -95,8 +95,8 @@ methodValues =
     aTx = txHash btc.genesisTx
 
 -- | The files of the code of a program, but the store's own module of
--- methods, which names them all, and the containers of the tests, which
--- call nodes of their own.
+-- methods, which names them all, and the integration library of the
+-- tests, which calls nodes of its own.
 sourcesIn :: FilePath -> IO [FilePath]
 sourcesIn dir = do
   names <- listDirectory dir

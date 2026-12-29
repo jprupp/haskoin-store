@@ -67,16 +67,14 @@ import Haskoin.Store
 import Haskoin.Store.Common (allPages, childKey)
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
-import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Valkey (redisURL)
+import Haskoin.Store.Integration.Valkey (Valkey (..), withValkeyOf)
 import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Testbed.Container (withContainer)
 import Text.Printf (printf)
-import XPubLoad (mix64, nanos, valkey)
+import XPubLoad (mix64, nanos)
 
 -------------------------------------------------------------------------------
 -- Settings
@@ -369,8 +367,8 @@ offsetsBench args = do
     sz.mid
     sz.deepEach
   withSystemTempDirectory "haskoin-store-offsets-" $ \dir ->
-    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net dir (Just (redisURL secret.password pod)) quiet
+    withValkeyOf cfg.valkeyMB $ \valkey -> do
+      let scfg = storeConfig net dir (Just valkey.url) quiet
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "offsets: the store has no fleet member") return store.fleet
         atomically (setHealthy m True)
