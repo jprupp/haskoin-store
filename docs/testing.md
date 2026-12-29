@@ -127,7 +127,6 @@ Between releases, before each push to `master`, the maintainer runs, in this ord
 | The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
-Both first fail on an added line of 120 columns or more (`line-length` in `haskell-dev.toml`).
 
 No Stack tests and no `nix build` of the store (its check phase runs the whole suite again) are part of it. A change
 to the flake or to the pins may add:

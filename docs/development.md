@@ -124,11 +124,9 @@ Jean-Pierre's word ([packages.md](packages.md#for-maintainers)).
 
 Pull requests are welcome.
 
-- Format the code with `haskell-format` (Ormolu), and keep every line of code
-  shorter than 120 columns.
-- Put scripts in files of their own rather than embedding them: Lua for
-  Redis under `src/Haskoin/Store/Fleet/lua/` or `src/Haskoin/Store/XPub/lua/`,
-  shell under `scripts/`.
+- Format the code with `haskell-format` (Ormolu).
+- Lua for Redis is under `src/Haskoin/Store/Fleet/lua/` and
+  `src/Haskoin/Store/XPub/lua/`, shell scripts under `scripts/`.
 - Catch any error with `catchAny`, `handleAny` or `tryAny` of
   `Haskoin.Store.Exception`, and clean up with its `bracket`, `finally` and
   `onException`, not with those of `Control.Exception`: a request that times

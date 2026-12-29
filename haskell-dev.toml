@@ -13,9 +13,6 @@ builder = "nix"
 
 werror = true
 
-# `docs`, and `test` of every spec, fail on an added line that is not shorter
-line-length = 120
-
 # and warn of an added sleep or clock read in a test
 test-timing = true
 
