@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for chown: records its call. The test is not root, so it does not change ownership.
+printf '%s\n' "${STUB_ROOTFUL:+root }chown $*" >> "$STUB_LOG"

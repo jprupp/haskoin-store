@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Added
 
+- **The installers ask which drive holds the data.** `scripts/install-pod` and
+  `scripts/install-native` list the mounted drives and ask, separately, where
+  the node's block files and the store's database should live. Enter keeps the
+  usual place (Podman's volumes, or `/var/lib/haskoin-store`). `--node-drive`
+  and `--store-drive` give the same choice with no terminal. A run again keeps
+  the drives already chosen. Under SELinux the folders on those drives are
+  labelled so the containers may write them.
 - **A load test** in `scripts/measure.py`: `load` runs wrk against one or more
   running stores over the same routes. `--address` measures large addresses,
   and `scripts/measure-routes.txt` now holds every endpoint that can be filled

@@ -14,6 +14,8 @@ Installs haskoin-store as systemd services, one target for each network (docs/in
   --nix                  the store, the node and Valkey from Nix (installed if missing, and git)
   --store PATH           the store you built; the node from its release archive, Valkey from the distribution
   --networks "btc bch"   btc bch btctest4 bchtest4 btcreg bchreg [btc]
+  --node-drive PATH      the drive (or folder) of the node's block files [/var/lib/haskoin-store]
+  --store-drive PATH     the drive (or folder) of the store's database [/var/lib/haskoin-store]
   --version TAG          the release whose files and flake it takes [the latest release]
   --outside              each network's outside Valkey or node, from /etc/haskoin-store/NET.env;
                          --no-outside: this machine's own again
@@ -31,6 +33,46 @@ finish() {
   [ "$1" = 0 ] || [ "$died" = yes ] || say "install-native: stopped while $step; running it again finishes the work"
 }
 ask() { local a=; printf '%s ' "$1" > /dev/tty; IFS= read -r a < /dev/tty || true; REPLY=$a; }
+# plain PATH: an absolute path with no ..
+plain() { [[ $1 == /* && $1 != *..* && $1 != *$'\n'* ]]; }
+# drives: mounted filesystems that can hold data, "PATH FREE_GB" a line, one for each device
+drives() {
+  df -Pk -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2> /dev/null \
+    | awk 'NR > 1 && !seen[$1]++ {
+        mp = $0; sub(/^([^[:space:]]+[[:space:]]+){5}/, "", mp)
+        if (mp ~ /^\/(boot|proc|sys|dev|snap|tmp)(\/|$)/) next
+        printf "%s\t%d\n", mp, int($4 / 1048576) }'
+}
+# pick_drive PROMPT: lists the drives and asks; REPLY is a path, or empty for the default place
+pick_drive() {
+  local i=0 p f
+  drive_list=()
+  say "$1"
+  while IFS=$'\t' read -r p f; do
+    i=$((i + 1)); drive_list[i]=$p
+    say "  $i) $p  ${f} GB free"
+  done < <(drives)
+  ask "Number or path (Enter: the default place)"
+  [ -n "$REPLY" ] || return 0
+  if [[ $REPLY =~ ^[0-9]+$ ]] && [ -n "${drive_list[$REPLY]-}" ]; then REPLY=${drive_list[$REPLY]}; fi
+  [ "$REPLY" != / ] || REPLY=
+  [ -z "$REPLY" ] || plain "$REPLY" || die "not a drive or a path: $REPLY"
+}
+# kept_drive FILE: the drive named in a drop-in, or empty
+kept_drive() { sed -n 's/^# drive //p' "$root$1" 2> /dev/null | head -n 1 || true; }
+# bind_unit UNIT SRC DST DRIVE: the drop-in that bind-mounts SRC on DST, or removes it when DRIVE is empty
+bind_unit() {
+  local f=$ud/$1.d/drive.conf t
+  if [ -z "$4" ]; then wrote=no; rmf "$f" && wrote=yes; return 0; fi
+  t="# drive $4
+# Written by install-native (docs/installing.md): the data is on that drive.
+[Unit]
+RequiresMountsFor=$4
+[Service]
+BindPaths=$2:$3"
+  [[ $4 != /home/* && $4 != /root/* ]] || t+=$'\nProtectHome=no'
+  put "$f" 644 "$t"
+}
 # act CMD...: runs CMD, which changes something; with --dry-run, prints it
 act() { if [ "$dry" = yes ]; then say "would run: $*"; else "$@"; fi; }
 # put FILE MODE TEXT: writes TEXT and a newline to FILE (under $root) when FILE holds anything else; wrote=yes if so
@@ -175,10 +217,15 @@ programs() {
 # install_net N: network N's folders, settings and units; chg[N]=yes when one of them or its programs changed
 install_net() {
   local n=$1 c=${1:0:3} u s t d=/var/lib/haskoin-store/$1 parts=(store) any=no
+  local nb=$d/.bitcoin sb=$d/.haskoin-store
   step="installing $n"
   [ -n "${orpc[$n]}" ] || parts+=(node)
   [ -n "${ored[$n]}" ] || parts+=(valkey)
-  for u in $d $d/.bitcoin; do [ -d "$root$u" ] || { act install -d -m 0750 "$root$u"
+  [ -z "$ndrv" ] || nb=$ndrv/haskoin-store/$n/.bitcoin
+  [ -z "$sdrv" ] || sb=$sdrv/haskoin-store/$n/.haskoin-store
+  for u in $d $d/.bitcoin $nb; do [ -d "$root$u" ] || { act install -d -m 0750 "$root$u"
+    act chown haskoin-store:haskoin-store "$root$u"; }; done
+  [ -z "$sdrv" ] || for u in $sb $d/.haskoin-store; do [ -d "$root$u" ] || { act install -d -m 0750 "$root$u"
     act chown haskoin-store:haskoin-store "$root$u"; }; done
   for u in store node valkey; do
     s=$ud/haskoin-$n-$u.service
@@ -195,9 +242,13 @@ install_net() {
   put "$ud/haskoin-$n.target" 644 "$(cat "$tmp/native/$n/haskoin-$n.target")"
   [ "$wrote" = no ] || any=yes reload=yes
   if [[ " ${parts[*]} " == *" node "* ]]; then
-    put "$d/.bitcoin/bitcoin.conf" 644 "$(cat "$tmp/native/$n/bitcoin.conf")"
+    put "$nb/bitcoin.conf" 644 "$(cat "$tmp/native/$n/bitcoin.conf")"
+    [ "$wrote" = no ] || any=yes reload=yes
+    bind_unit "haskoin-$n-node.service" "$nb" "$d/.bitcoin" "$ndrv"
     [ "$wrote" = no ] || any=yes reload=yes
   fi
+  bind_unit "haskoin-$n-store.service" "$sb" "$d/.haskoin-store" "$sdrv"
+  [ "$wrote" = no ] || any=yes reload=yes
   if [[ " ${parts[*]} " == *" valkey "* ]]; then
     # Valkey's data folder (the unit's StateDirectory makes the same), private to the store's user
     [ -d "$root$d-valkey" ] \
@@ -236,7 +287,8 @@ remove() {
     [ -e "$root$ud/haskoin-$n.target" ] || { say "$n: not installed"; continue; }
     # shellcheck disable=SC2046 # one unit a word
     act systemctl disable --now "haskoin-$n.target" $(cd "$root$ud" && ls "haskoin-$n-"*.service 2> /dev/null)
-    for u in "$ud/haskoin-$n".target "$ud/haskoin-$n"-{store,node,valkey}.service "$ud/haskoin-$n-store.service.d" \
+    for u in "$ud/haskoin-$n".target "$ud/haskoin-$n"-{store,node,valkey}.service \
+      "$ud/haskoin-$n-store.service.d" "$ud/haskoin-$n-node.service.d" \
       "/etc/haskoin-store/$n-valkey.conf"; do rmf "$u" || true; done
   done
   act systemctl daemon-reload
@@ -252,7 +304,8 @@ remove() {
     rmf "/nix/var/nix/profiles/${profile[$p]}" || true
     for u in "$root/nix/var/nix/profiles/${profile[$p]}"-*-link; do [ ! -L "$u" ] || act rm -f "$u"; done
   done
-  say "Removed: $nets. Their data stays in /var/lib/haskoin-store, and the user haskoin-store too."
+  say "Removed: $nets. Their data stays in /var/lib/haskoin-store or on the drives chosen at install," \
+    "and the user haskoin-store too."
   [ -n "$left" ] || [ ! -e "$root/usr/local/bin/haskoin-store" ] || say "/usr/local/bin/haskoin-store stays."
 }
 main() {
@@ -261,6 +314,7 @@ main() {
   raw=https://raw.githubusercontent.com/jprupp/haskoin-store
   local all="btc bch btctest4 bchtest4 btcreg bchreg" n ours='' how='' store='' latest reload=no
   nets='' ver='' out='' step=start tmp='' dry=no noprompt=no remove=no died=no selinux=no tty=no
+  ndrv='' sdrv='' node_drive='' store_drive='' asked=no
   root=${HASKOIN_INSTALL_ROOT-} ud=/etc/systemd/system
   declare -gA ored=() orpc=() oblk=() prog=() pch=() chg=() units=()
   # the Nix profiles, as docs/installing.md's recipe names them
@@ -268,9 +322,12 @@ main() {
     [node-bch]=haskoin-bitcoin-cash-node)
   while [ $# -gt 0 ]; do
     case $1 in
-      --store | --networks | --version)
+      --store | --networks | --version | --node-drive | --store-drive)
         [ $# -ge 2 ] || die "$1 needs a value"
-        case $1 in --store) how=store store=$2 ;; --networks) nets=$2 ;; --version) ver=$2 ;; esac
+        case $1 in
+          --store) how=store store=$2 ;; --networks) nets=$2 ;; --version) ver=$2 ;;
+          --node-drive) node_drive=$2 ;; --store-drive) store_drive=$2 ;;
+        esac
         shift ;;
       --nix) how=nix ;;
       --outside) [ "$out" != no ] || die "--outside and --no-outside together"; out=yes ;;
@@ -285,13 +342,17 @@ main() {
   done
   [ "$(id -u)" = 0 ] || die "run it as root: curl -fsSL URL | sudo bash -s -- FLAGS"
   [ "$(uname -m)" = x86_64 ] || die "the nodes' archives and the binary cache are for x86-64, and this is $(uname -m)"
-  [ "$remove" = no ] || [ -z "$how$out$ver" ] || die "--remove takes only --networks"
+  [ "$remove" = no ] || [ -z "$how$out$ver$node_drive$store_drive" ] || die "--remove takes only --networks"
+  [ -z "$node_drive" ] || plain "$node_drive" || die "--node-drive is not a path: $node_drive"
+  [ -z "$store_drive" ] || plain "$store_drive" || die "--store-drive is not a path: $store_drive"
+  [ "$node_drive" != / ] || node_drive=
+  [ "$store_drive" != / ] || store_drive=
   [ "$dry" = no ] || say "Dry run: nothing is changed; the files of the version are downloaded to be shown."
   if [ "$noprompt" = no ] && { : < /dev/tty; } 2> /dev/null; then tty=yes; fi
   if [ -z "$nets" ]; then
     [ "$tty" = yes ] || die "--networks is needed: there is no terminal to ask on (or --no-prompt was given)"
     ask "Which networks? ($all; Enter: btc)"
-    nets=${REPLY:-btc}
+    nets=${REPLY:-btc} asked=yes
   fi
   for n in ${nets//,/ }; do
     [[ " $all " == *" $n "* ]] || die "unknown network $n: the networks are $all"
@@ -299,6 +360,25 @@ main() {
   done
   nets=${ours# }
   [ -n "$nets" ] || die "no network chosen"
+  ndrv=$node_drive sdrv=$store_drive
+  if [ "$remove" = no ] && [ -z "$node_drive$store_drive" ]; then
+    for n in $nets; do
+      [ -n "$ndrv" ] || ndrv=$(kept_drive "$ud/haskoin-$n-node.service.d/drive.conf")
+      [ -n "$sdrv" ] || sdrv=$(kept_drive "$ud/haskoin-$n-store.service.d/drive.conf")
+    done
+  fi
+  if [ "$remove" = no ] && [ "$asked" = yes ]; then
+    if [ -z "$node_drive" ] && [ -z "$ndrv" ]; then
+      pick_drive "Drive for the node's block files"
+      ndrv=$REPLY
+    fi
+    if [ -z "$store_drive" ] && [ -z "$sdrv" ]; then
+      pick_drive "Drive for the store's database"
+      sdrv=$REPLY
+    fi
+  fi
+  [ -z "$ndrv" ] || [ -d "$root$ndrv" ] || die "no such drive $ndrv"
+  [ -z "$sdrv" ] || [ -d "$root$sdrv" ] || die "no such drive $sdrv"
   trap 'finish $?' EXIT
   if [ "$remove" = yes ]; then remove; return 0; fi
   for n in $nets; do

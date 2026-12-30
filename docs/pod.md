@@ -277,6 +277,11 @@ changes that line in the files, the drop-in keeps the old one until the script r
 
 `podman quadlet rm` and an update keep the volumes; `podman volume rm` deletes them.
 
+The installer can put the node's volume and the store's volume on chosen drives (`--node-drive`,
+`--store-drive`): each is then a bind mount of a folder `haskoin-store/NET/node` or `.../store` on that drive,
+written as a drop-in of the volume. Under SELinux the installer labels those folders `container_file_t`, so the
+containers may write them. `podman volume inspect` still names the folder.
+
 Valkey keeps nothing on disk, on purpose. It holds the tip of the store's fleet, the mirror of the node's mempool
 and the cache of extended public keys, and a store rebuilds all of it when Valkey starts empty. A Valkey restored
 from an older snapshot would be worse than an empty one: the store could answer from behind what it already showed

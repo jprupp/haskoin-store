@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for chcon: records its call.
+printf '%s\n' "${STUB_ROOTFUL:+root }chcon $*" >> "$STUB_LOG"

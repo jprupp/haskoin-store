@@ -198,7 +198,8 @@ the store and the image built; the others are quick without them:
 - `install-pod-stubs`: `scripts/install-pod.d/test` runs the installer against stubs of `podman`, `systemctl`,
   `sudo`, `curl` and the like (`scripts/install-pod.d/stubs/`), which record their calls and change only a
   temporary folder: both modes, an RPC user, a fleet, a run again, `--remove`, each check of the machine,
-  `--dry-run`, Podman 5 and 6, the script piped and cut short, and that no password reaches the output; and
+  `--dry-run`, Podman 5 and 6, the script piped and cut short, chosen drives, and that no password reaches the
+  output; and
   the package path (`docs/packages.md`) against stubs of `apt-get`, `dnf`, `dpkg-query` and `rpm`: each target
   and not-target, `--pre-release`, no release yet, Fedora CoreOS and other image-based systems.
   Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet packaging/networks packaging/quadlet`.

@@ -9,9 +9,12 @@ usage() {
   cat >&2 << 'EOF'
 Usage: install-pod [FLAGS]        or: curl -fsSL URL | bash -s -- [FLAGS]
 Installs haskoin-store's Podman pods, one for each network (docs/installing.md).
-It asks only which networks; on a run again it keeps what is there.
+It asks which networks, and which drive holds the node's files and the store's
+database; on a run again it keeps what is there.
   --mode system|user     for the whole machine (Debian, Ubuntu, Fedora: the packages), or for you alone [system]
   --networks "btc bch"   btc bch btctest4 bchtest4 btcreg bchreg [btc]
+  --node-drive PATH      the drive (or folder) of the node's block files [Podman's volumes]
+  --store-drive PATH     the drive (or folder) of the store's database [Podman's volumes]
   --rpc-user NAME        a user and password for the pod's node's RPC; --no-rpc-user: none [none]
   --outside              each network's outside Valkey or node, from /etc/haskoin-store/NET.env (user mode:
                          ~/.config/haskoin-store/NET.env); --no-outside: the pod's own again
@@ -60,6 +63,79 @@ rmf() { R test -e "$1" || return 1; act rm -f "$1"; }
 files() { local u; for u in $units; do echo "haskoin-$1$u"; done; }
 # disk N: the gigabytes that network N needs, node and store, with a third added for growth
 disk() { case $1 in btc) echo 1975 ;; bch) echo 547 ;; btctest4) echo 30 ;; bchtest4) echo 3 ;; *) echo 2 ;; esac; }
+# store_disk N: the store's share of disk N (the database and a bootstrap's temporary files)
+store_disk() { case $1 in btc) echo 500 ;; bch) echo 180 ;; btctest4) echo 12 ;; *) echo 2 ;; esac; }
+# drives: mounted filesystems that can hold data, "PATH FREE_GB" a line, one for each device
+drives() {
+  R df -Pk -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2> /dev/null \
+    | awk 'NR > 1 && !seen[$1]++ {
+        mp = $0; sub(/^([^[:space:]]+[[:space:]]+){5}/, "", mp)
+        if (mp ~ /^\/(boot|proc|sys|dev|snap|tmp)(\/|$)/) next
+        printf "%s\t%d\n", mp, int($4 / 1048576) }'
+}
+# plain PATH: an absolute path with no .. 
+plain() { [[ $1 == /* && $1 != *..* && $1 != *$'\n'* ]]; }
+# pick_drive PROMPT: lists the drives and asks; REPLY is a path, or empty for the default place
+pick_drive() {
+  local i=0 p f
+  drive_list=()
+  say "$1"
+  while IFS=$'\t' read -r p f; do
+    i=$((i + 1)); drive_list[i]=$p
+    say "  $i) $p  ${f} GB free"
+  done < <(drives)
+  ask "Number or path (Enter: the default place)"
+  [ -n "$REPLY" ] || return 0
+  if [[ $REPLY =~ ^[0-9]+$ ]] && [ -n "${drive_list[$REPLY]-}" ]; then REPLY=${drive_list[$REPLY]}; fi
+  [ "$REPLY" != / ] || REPLY=
+  [ -z "$REPLY" ] || plain "$REPLY" || die "not a drive or a path: $REPLY"
+}
+# place DRIVE NET KIND: the folder of KIND (node or store) on DRIVE
+place() { echo "$1/haskoin-store/$2/$3"; }
+# vdrop NAME: the drive drop-in of volume NAME
+vdrop() { echo "$qdir/$1.volume.d/drive.conf"; }
+# kept_drive NAME: the drive of an existing drop-in, or empty
+kept_drive() { R sed -n 's/^# drive //p' "$(vdrop "$1")" 2> /dev/null | head -n 1 || true; }
+# mountdir DIR: DIR exists, owned as the container's user 1001 in system mode
+mountdir() {
+  [ "$dry" = yes ] && { say "would make $1"; return 0; }
+  R mkdir -p "$1" || die "cannot make $1"
+  R chmod 750 "$1" || die "cannot make $1"
+  [ "$mode" != system ] || R chown 1001:1001 "$1"
+}
+# bindvol NAME DIR DRIVE: volume NAME is the bind mount DIR on DRIVE; wrote=yes if the drop-in changed
+bindvol() {
+  local t
+  wrote=no
+  [ -n "$3" ] || { if rmf "$(vdrop "$1")"; then wrote=yes; fi; return 0; }
+  mountdir "$2"
+  # z is a container bind-mount flag, not a mount(8) option: label the folder ourselves
+  if PATH=$PATH:/usr/sbin selinuxenabled 2> /dev/null; then
+    [ "$dry" = yes ] && say "would label $2 for SELinux" \
+      || R chcon -R -t container_file_t "$2" || die "cannot label $2 for SELinux"
+  fi
+  t="# drive $3
+# Written by install-pod (docs/installing.md): this volume is on that drive.
+[Unit]
+RequiresMountsFor=$3
+[Volume]
+Device=$2
+Type=none
+Options=bind
+Copy=false"
+  put "$(vdrop "$1")" 644 "$t"
+}
+# bind_net N NODE STORE: the drive drop-ins of network N's volumes NODE and STORE; drvch=yes if one changed
+bind_net() {
+  local n=$1
+  drvch=no
+  if [ -z "${oblk[$n]}" ]; then
+    bindvol "$2" "$(place "${ndrv:-/}" "$n" node)" "$ndrv"
+    [ "$wrote" = no ] || drvch=yes
+  fi
+  bindvol "$3" "$(place "${sdrv:-/}" "$n" store)" "$sdrv"
+  [ "$wrote" = no ] || drvch=yes
+}
 # paths N: the installed Quadlet files of network N, one path a line
 paths() {
   R podman quadlet list --format '{{.Path}}' 2> /dev/null \
@@ -149,7 +225,7 @@ checks() {
     || die "your user's systemd does not answer (systemctl --user): log in with a full session, not su"
   [ "$remove" = no ] || return 0
   # shellcheck disable=SC2086 # one network a word
-  room "$d" haskoin-NET-node $nets
+  rooms "$d" haskoin-NET-node haskoin-NET-store $nets
 }
 # bridge: the IPv4 subnets of Podman's bridge network, in subnets
 bridge() {
@@ -157,11 +233,10 @@ bridge() {
     | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | tr '\n' ' ') || true
   [ -n "$subnets" ] || die "cannot read the IPv4 subnet of Podman's network \"podman\" (podman network inspect podman)"
 }
-# room DIR VOLUME NETS...: the disk of DIR, where Podman keeps its volumes, against what NETS need; a network whose
-# node's volume (VOLUME, NET its name) exists has its room
-room() {
-  local d=$1 v=$2 n free want=0 msg; shift 2
-  for n; do R podman volume exists "${v//NET/$n}" 2> /dev/null || want=$((want + $(disk "$n"))); done
+# space DIR WANT: DIR has WANT gigabytes free, or the installer asks, or stops
+space() {
+  local d=$1 want=$2 free msg
+  [ "$want" -gt 0 ] || return 0
   while ! R test -e "$d"; do d=$(dirname "$d"); done
   free=$(R df -Pk "$d" | awk 'NR == 2 { print int($4 / 1048576) }')
   [ "$free" -lt "$want" ] || return 0
@@ -170,6 +245,33 @@ room() {
   [ "$tty" = yes ] || die "$msg; --ignore-disk-space goes on anyway"
   ask "$msg. Go on? [y/N]"
   case $REPLY in y | Y | yes) ;; *) die "stopped: too little disk" ;; esac
+}
+# room DIR VOLUME NETS...: the disk of DIR, where Podman keeps its volumes, against what NETS need; a network whose
+# node's volume (VOLUME, NET its name) exists has its room
+room() {
+  local d=$1 v=$2 n want=0; shift 2
+  for n; do R podman volume exists "${v//NET/$n}" 2> /dev/null || want=$((want + $(disk "$n"))); done
+  space "$d" "$want"
+}
+# rooms DIR NODEVOL STOREVOL NETS...: the free space of the default place DIR, or of each chosen drive
+rooms() {
+  local d=$1 nv=$2 sv=$3 n want=0 nw=0 sw=0; shift 3
+  if [ -z "$ndrv$sdrv" ]; then
+    # shellcheck disable=SC2086 # one network a word
+    room "$d" "$nv" "$@"; return 0
+  fi
+  for n; do
+    R podman volume exists "${nv//NET/$n}" 2> /dev/null && R podman volume exists "${sv//NET/$n}" 2> /dev/null \
+      && continue
+    if [ -n "$ndrv" ] && [ "$ndrv" = "$sdrv" ]; then want=$((want + $(disk "$n")))
+    else
+      nw=$((nw + $(disk "$n") - $(store_disk "$n")))
+      sw=$((sw + $(store_disk "$n")))
+    fi
+  done
+  [ "$want" = 0 ] || space "${ndrv:-$sdrv}" "$want"
+  space "${ndrv:-$d}" "$nw"
+  space "${sdrv:-$d}" "$sw"
 }
 # outside N PREFIX: network N's outside services, from its file into ored, orpc and oblk, with --outside, or on a
 # run again when one of its secrets PREFIX-redis and PREFIX-node-rpc is there
@@ -281,6 +383,8 @@ install_net() {
   sec "haskoin-$n-node-rpc" "${orpc[$n]}"
   [ "$sch" = no ] || [ "$state" != same ] || state=store
   [ "$mv" = no ] || state=held
+  bind_net "$n" "haskoin-$n-node" "haskoin-$n-store"
+  [ "$drvch" = no ] || [ "$state" = new ] || state=changed
   todo[$n]=$state
 }
 # summary N POD NAME STORE SECRET NODE: how to reach network N's pod NAME, whose units' PublishPort= lines are in
@@ -376,6 +480,7 @@ KEY
     dropin "$e/haskoin-store-$n.container.d/valkey.conf" "${ored[$n]:+# Written by install-pod (docs/packages.md).
 [Container]
 Secret=haskoin-store-$n-redis,type=env,target=REDIS_URL}"
+    bind_net "$n" "haskoin-store-bitcoind-$n" "haskoin-store-$n"
     dropin "$e/haskoin-store-$n.container.d/node.conf" "${b:+# Written by install-pod (docs/packages.md).
 [Unit]
 RequiresMountsFor=$b
@@ -440,17 +545,20 @@ main() {
   targets="debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46"
   units=".pod -node.container -store.container -valkey.container -node.volume -store.volume -sockets.volume"
   mode='' nets='' rpc='' rpc_user='' out='' step=start tmp='' dry=no noprompt=no remove=no ignore_disk=no sudo=()
+  ndrv='' sdrv='' node_drive='' store_drive='' asked=no
   tty=no died=no pre=no subnets='' pnets='' fam='' rel='' imaged=no major=6
   root=${HASKOIN_INSTALL_ROOT-} purl=${HASKOIN_PACKAGES_URL:-https://packages.haskoin.com}
   declare -gA todo=() rpcname=() ored=() orpc=() oblk=()
   while [ $# -gt 0 ]; do
     case $1 in
-      --mode | --networks | --rpc-user)
+      --mode | --networks | --rpc-user | --node-drive | --store-drive)
         [ $# -ge 2 ] || die "$1 needs a value"
         case $1 in
           --mode) mode=$2 ;;
           --networks) nets=$2 ;;
           --rpc-user) [ "$rpc" != none ] || die "--rpc-user and --no-rpc-user together"; rpc=set rpc_user=$2 ;;
+          --node-drive) node_drive=$2 ;;
+          --store-drive) store_drive=$2 ;;
         esac
         shift ;;
       --no-rpc-user) [ "$rpc" != set ] || die "--rpc-user and --no-rpc-user together"; rpc=none ;;
@@ -469,7 +577,12 @@ main() {
   [ "$dry" = no ] || say "Dry run: nothing is changed, except that the image is pulled if Podman does not have it."
   [ -z "$rpc_user" ] || [[ $rpc_user =~ ^[A-Za-z0-9_-]+$ ]] \
     || die "the RPC user's name may hold only letters, digits, _ and -"
-  [ "$remove" = no ] || [ -z "$rpc$out" ] || die "--remove takes only --mode and --networks"
+  [ "$remove" = no ] || [ -z "$rpc$out$node_drive$store_drive" ] \
+    || die "--remove takes only --mode and --networks"
+  [ -z "$node_drive" ] || plain "$node_drive" || die "--node-drive is not a path: $node_drive"
+  [ -z "$store_drive" ] || plain "$store_drive" || die "--store-drive is not a path: $store_drive"
+  [ "$node_drive" != / ] || node_drive=
+  [ "$store_drive" != / ] || store_drive=
   [ "$(uname -m)" = x86_64 ] || die "the image is built for x86-64 only, and this machine is $(uname -m)"
   # an image-based system (CoreOS, MicroOS, Silverblue...) takes no package: the Quadlet path
   case $(osr ID):$(osr VARIANT_ID) in
@@ -485,7 +598,7 @@ main() {
     need --networks
     say "The networks, and the disk each needs: $(for n in $all; do printf '%s %s GB, ' "$n" "$(disk "$n")"; done)"
     ask "Which networks? (Enter: btc)"
-    nets=${REPLY:-btc}
+    nets=${REPLY:-btc} asked=yes
   fi
   for n in ${nets//,/ }; do
     [[ " $all " == *" $n "* ]] || die "unknown network $n: the networks are $all"
@@ -513,6 +626,28 @@ main() {
     qdir=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd sc=(systemctl --user)
     secdir=${XDG_CONFIG_HOME:-$HOME/.config}/haskoin-store
   fi
+  # drives: flags, else what a run again kept, else the questions, else the default place
+  ndrv=$node_drive sdrv=$store_drive
+  if [ "$remove" = no ] && [ -z "$node_drive$store_drive" ]; then
+    for n in $nets; do
+      [ -n "$ndrv" ] || ndrv=$(kept_drive "haskoin-$n-node")
+      [ -n "$sdrv" ] || sdrv=$(kept_drive "haskoin-$n-store")
+      [ -n "$ndrv" ] || ndrv=$(kept_drive "haskoin-store-bitcoind-$n")
+      [ -n "$sdrv" ] || sdrv=$(kept_drive "haskoin-store-$n")
+    done
+  fi
+  if [ "$remove" = no ] && [ "$asked" = yes ]; then
+    if [ -z "$node_drive" ] && [ -z "$ndrv" ]; then
+      pick_drive "Drive for the node's block files"
+      ndrv=$REPLY
+    fi
+    if [ -z "$store_drive" ] && [ -z "$sdrv" ]; then
+      pick_drive "Drive for the store's database"
+      sdrv=$REPLY
+    fi
+  fi
+  [ -z "$ndrv" ] || R test -d "$ndrv" || die "no such drive $ndrv"
+  [ -z "$sdrv" ] || R test -d "$sdrv" || die "no such drive $sdrv"
   # the other mode's pod of a network would take the same ports
   [ "$mode" = system ] && [ "$(id -u)" = 0 ] \
     && say "As root, the script cannot see pods that users installed for themselves: their ports would clash."
@@ -540,7 +675,7 @@ main() {
   if [ -n "$nets" ]; then checks; fi
   # shellcheck disable=SC2086 # one network a word
   if [ -n "$pnets" ] && [ "$remove" = no ]; then
-    room /var/lib/containers/storage/volumes haskoin-store-bitcoind-NET $pnets; fi
+    rooms /var/lib/containers/storage/volumes haskoin-store-bitcoind-NET haskoin-store-NET $pnets; fi
   if [ "$mode" = system ] && command -v dpkg-query > /dev/null; then oldpods; fi
   if [ "$remove" = yes ]; then
     if [ -n "$pnets" ]; then premove; fi

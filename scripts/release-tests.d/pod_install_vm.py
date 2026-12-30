@@ -11,10 +11,11 @@ the machine's package manager, and the test checks that it did. The network is b
   - a second run says "unchanged" and restarts no unit;
   - --remove: no unit, no Quadlet file, no secret; the volumes and the data stay.
 
-pod-install-vm ubuntu --mode user: for one user (user mode, Podman 5.7). The one question is typed on a terminal
-(a pseudo-terminal of ssh, answered when it shows), the mode and the RPC user are flags; the second run has no
---mode at all, which must keep the user mode. Then the store moves to Ubuntu's Valkey with a password, which is in
-the outside file ~/.config/haskoin-store/btcreg.env (--outside), and back to the pod's own (--no-outside).
+pod-install-vm ubuntu --mode user: for one user (user mode, Podman 5.7). The questions (networks, then the two
+drives) are typed on a terminal (a pseudo-terminal of ssh, answered when each shows), the mode and the RPC user
+are flags; the second run has no --mode at all, which must keep the user mode. Then the store moves to Ubuntu's
+Valkey with a password, which is in the outside file ~/.config/haskoin-store/btcreg.env (--outside), and back to
+the pod's own (--no-outside).
 
 pod-install-vm tumbleweed: openSUSE Tumbleweed, the newest image, for the machine (system mode by default, the
 Quadlet path: openSUSE has no packages of ours; Podman installed by zypper). The answers are flags with
@@ -44,8 +45,11 @@ INSTALLED = {
     "ubuntu-latest": "dpkg -s podman passt uidmap",
     "tumbleweed": "rpm -q podman passt",
 }
-# the one prompt of scripts/install-pod, as far as it is typed on: a part of it that no other has
+# the prompts of scripts/install-pod, as far as they are typed on: a part of each that no other has
 NETWORKS = ("Which networks?", NET)
+NODE_DRIVE = ("Drive for the node's block files", "")
+STORE_DRIVE = ("Drive for the store's database", "")
+PROMPTS = [NETWORKS, NODE_DRIVE, STORE_DRIVE]
 HOST = "host.containers.internal"
 
 
@@ -77,8 +81,8 @@ class PodInstallVm(PodVm):
         return f"curl -fsSL {shlex.quote(self.url)} | bash" + (f" -s -- {flags}" if flags else "")
 
     def flags(self):
-        """The flags of the first run. In user mode the one question is typed on a terminal; otherwise the answer
-        is a flag too, and nothing is asked."""
+        """The flags of the first run. In user mode the questions are typed on a terminal; otherwise the answers
+        are flags too, and nothing is asked."""
         if self.mode == "user":
             return f"--mode user --rpc-user {RPC_USER}"
         return f"--no-prompt --networks {NET} --rpc-user {RPC_USER}"
@@ -130,7 +134,7 @@ class PodInstallVm(PodVm):
         return out
 
     def install_run(self, flags, answers):
-        """One run of the one-liner: in user mode on a terminal, with the one question typed; else with flags."""
+        """One run of the one-liner: in user mode on a terminal, with the questions typed; else with flags."""
         if self.mode == "user":
             return self.typed(self.one_liner(flags), answers)
         out = self.sh(self.one_liner(flags), timeout=1800)
@@ -193,7 +197,7 @@ class PodInstallVm(PodVm):
         self.sh("command -v curl && command -v openssl")
 
     def install(self):
-        self.install_run(self.flags(), [NETWORKS])
+        self.install_run(self.flags(), PROMPTS)
         # the installer installed it, with the machine's package manager
         self.sh("podman --version")
         self.sh(INSTALLED[self.distro.key])
@@ -229,7 +233,7 @@ class PodInstallVm(PodVm):
         if len(before) != 3 or len(set(before)) != 3:
             raise RuntimeError(f"the pod's units are not running: {before}")
         # no --mode and no --rpc-user: the mode and the RPC user are kept
-        out = self.install_run("" if self.mode == "user" else f"--no-prompt --networks {NET}", [NETWORKS])
+        out = self.install_run("" if self.mode == "user" else f"--no-prompt --networks {NET}", PROMPTS)
         if f"{NET}: unchanged" not in out:
             raise RuntimeError('the run again did not say "unchanged"')
         if self.ids() != before:
@@ -254,7 +258,7 @@ class PodInstallVm(PodVm):
         # the outside file: mode 600, the address of this machine as the pod sees it
         self.sh(f"umask 077 && printf 'REDIS_URL=redis://:%s@{HOST}:6379\\n' \"$(cat valkey.secret)\" > {env} "
                 f"&& chmod 600 {env}")
-        self.install_run("--outside", [NETWORKS])
+        self.install_run("--outside", PROMPTS)
         self.sh(self.podman(f"secret exists haskoin-{NET}-redis"))
         self.until("the pod's own Valkey is gone", 120, lambda: not self.vm.ok(
             "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
@@ -263,7 +267,7 @@ class PodInstallVm(PodVm):
         if int(keys.split()[-1]) == 0:
             raise RuntimeError("the store wrote nothing to the machine's Valkey")
         log(f"  the machine's Valkey holds {keys.strip()} keys")
-        self.install_run("--no-outside", [NETWORKS])
+        self.install_run("--no-outside", PROMPTS)
         if self.vm.ok("tester", self.podman(f"secret exists haskoin-{NET}-redis")):
             raise RuntimeError("the Redis secret is still there")
         self.until("the pod's own Valkey is back", 120, lambda: self.vm.ok(

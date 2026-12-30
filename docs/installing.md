@@ -62,7 +62,8 @@ smallest public network.
 ## The installer
 
 The node, Valkey and the store run as three containers of one **pod** (a group of containers that Podman runs
-together), one pod for each network, started by systemd at boot. The installer asks one question, which networks,
+together), one pod for each network, started by systemd at boot. The installer asks which networks, and which
+drive holds the node's block files and which holds the store's database (Enter keeps Podman's own volumes). It
 installs Podman if it is missing, and starts the pods. [pod.md](pod.md) has the details.
 
 What it installs depends on the system:
@@ -75,8 +76,9 @@ What it installs depends on the system:
 
 ### Recipe
 
-1. **Run the installer**, as a user who may use `sudo`, and press Enter at its question (`btc`), or type
-   `btcreg` for a first try:
+1. **Run the installer**, as a user who may use `sudo`, and press Enter at its questions (`btc`, then the
+   default place for the data), or type `btcreg` for a first try. To put the node's files and the store's
+   database on other drives, pick each from the list, or type its mount point:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
@@ -108,13 +110,16 @@ turns on **lingering** (your systemd runs with nobody logged in), so the pods st
 
 ### The installer's flags
 
-Run again, the installer updates the files and keeps what each network has. With `--networks` given it asks
-nothing, and runs with no terminal: `... | bash -s -- --networks btcreg`.
+Run again, the installer updates the files and keeps what each network has, including the drives. With
+`--networks` given it asks nothing, and runs with no terminal: `... | bash -s -- --networks btcreg`. Give
+`--node-drive` and `--store-drive` then to choose the drives without a terminal.
 
 | Flag | What it does |
 | --- | --- |
 | `--mode system` or `--mode user` | For the whole machine (default), or for you alone |
 | `--networks "btc bch"` | The networks (default `btc`) |
+| `--node-drive PATH` | The drive (or folder) of the node's block files (default: Podman's volumes) |
+| `--store-drive PATH` | The drive (or folder) of the store's database (default: Podman's volumes) |
 | `--rpc-user NAME`, `--no-rpc-user` | A user and password for the node's RPC, or none ([pod.md](pod.md#the-nodes-rpc-from-this-machine)) |
 | `--outside`, `--no-outside` | Each network's [outside Valkey or node](#an-outside-valkey-or-node), or the pod's own again |
 | `--pre-release` | The packages' pre-releases too ([packages.md](packages.md#pre-releases-opt-in)) |
@@ -360,7 +365,8 @@ Ubuntu from their own packages (on Fedora `nix` and `nix-daemon`, with SELinux l
 `/nix/store` so that systemd may run the services from it). It installs Git too if the machine lacks it, downloads the
 node, Valkey and the store built by the flake of [jprupp/haskoin](https://github.com/jprupp/haskoin), and runs them as
 systemd services: `haskoin-btc.target` and its units `haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`.
-The data is in `/var/lib/haskoin-store/btc`. Each network's Valkey keeps its settings in
+The data is in `/var/lib/haskoin-store/btc`, unless the installer is given other drives
+(`--node-drive`, `--store-drive`): it then bind-mounts those folders there. Each network's Valkey keeps its settings in
 `/etc/haskoin-store/btc-valkey.conf`, its data in `/var/lib/haskoin-store/btc-valkey`; it logs to the journal
 (`journalctl -u haskoin-btc-valkey`). The system's own Valkey, if you install it, is not touched and does not
 interfere (it keeps `/etc/valkey` and `/var/lib/valkey`).
@@ -379,7 +385,8 @@ interfere (it keeps `/etc/valkey` and `/var/lib/valkey`).
    ```
 
    Until 3.0.0 is published, add `--version master`; Nix then builds the store itself if that commit has no
-   pre-release in the binary cache, which takes about an hour. The summary gives the log command and, on
+   pre-release in the binary cache, which takes about an hour. `--node-drive` and `--store-drive` put the node's
+   files and the store's database on other drives. The summary gives the log command and, on
    `btcreg`, the command that makes the first 101 blocks.
 
 3. **Check:** `curl -s localhost:3000/health`, and the log with `sudo journalctl -f -u haskoin-btc-store`.

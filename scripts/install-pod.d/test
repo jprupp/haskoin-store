@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The tests of scripts/install-pod against stubs (docs/testing.md): the script runs for real, but podman,
-# systemctl, loginctl, sudo, curl, df, uname, the package managers, setpriv, stat and selinuxenabled are the stand-ins
+# systemctl, loginctl, sudo, curl, df, chown, chcon, uname, the package managers, setpriv, stat and
+# selinuxenabled are the stand-ins
 # of stubs/,
 # which record their calls and change only files of a temporary folder; each case has an os-release of its own.
 # The flake's check install-pod-stubs runs it; so can anyone:
@@ -97,7 +98,7 @@ blk=$top/blocks
 mkdir -p "$blk" && touch "$blk/blk00000.dat"
 hidden() { ! grep -qF -e "p@ss" -e "p%40ss" -e n0de-pw "$T/out" "$STUB_LOG"; }
 
-check "install-pod is 600 lines at most" [ "$(wc -l < "$script")" -le 600 ]
+check "install-pod is 750 lines at most" [ "$(wc -l < "$script")" -le 750 ]
 
 # 1. user mode, one network, plain
 fresh 1-user-plain
@@ -278,10 +279,11 @@ check "outside Valkey kept" has "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "still no Valkey" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
 check "unchanged" grep -qx 'btcreg: unchanged' "$T/out"
 if script -qec true /dev/null > /dev/null 2>&1; then
-  printf 'btcreg\n' | script -qec "bash $script --mode user" /dev/null > "$T/out" 2>&1 \
+  printf 'btcreg\n\n\n' | script -qec "bash $script --mode user" /dev/null > "$T/out" 2>&1 \
     || fail "on a terminal: status"
-  check "on a terminal: one question" [ "$(grep -c '?' "$T/out")" = 1 ]
   check "on a terminal: the networks" grep -q "Which networks? (Enter: btc)" "$T/out"
+  check "on a terminal: the node's drive" grep -q "Drive for the node's block files" "$T/out"
+  check "on a terminal: the store's drive" grep -q "Drive for the store's database" "$T/out"
   check "on a terminal: unchanged" grep -q 'btcreg: unchanged' "$T/out"
 else
   echo "note: no pseudo-terminal here, so case 14 ran without one only" >&2
@@ -779,6 +781,50 @@ check "the install shown" \
   grep -q 'would run: sudo apt-get install -y --no-install-recommends haskoin-store-btcreg' "$T/out"
 check "the source shown, its key inside" eval 'grep -A 12 "would write /etc/apt/sources.list.d/haskoin-store.sources" \
   "$T/out" | grep -q "^   -----BEGIN PGP PUBLIC KEY BLOCK-----$"'
+
+# 18. drives: the node's files and the store's database on chosen folders, kept on a run again
+fresh 18-drives
+nd=$T/node-drive sd=$T/store-drive
+mkdir -p "$nd" "$sd"
+run --mode user --networks btcreg --node-drive "$nd" --store-drive "$sd"
+check "status" ok
+check "the node's folder" [ -d "$nd/haskoin-store/btcreg/node" ]
+check "the store's folder" [ -d "$sd/haskoin-store/btcreg/store" ]
+check "the node's volume is a bind" grep -qx "Device=$nd/haskoin-store/btcreg/node" \
+  "$Q/haskoin-btcreg-node.volume.d/drive.conf"
+check "the store's volume is a bind" grep -qx "Device=$sd/haskoin-store/btcreg/store" \
+  "$Q/haskoin-btcreg-store.volume.d/drive.conf"
+check "the drive is named" grep -qx "# drive $nd" "$Q/haskoin-btcreg-node.volume.d/drive.conf"
+run --mode user --networks btcreg
+check "again: status" ok
+check "again: drives kept" grep -qx "Device=$nd/haskoin-store/btcreg/node" \
+  "$Q/haskoin-btcreg-node.volume.d/drive.conf"
+check "again: unchanged" grep -qx 'btcreg: unchanged' "$T/out"
+run --mode user --networks btcreg --node-drive "$T/nowhere"
+check "a missing drive" refused "no such drive"
+run --mode user --networks btcreg --node-drive relative
+check "a relative path" refused "not a path"
+fresh 18-drives-pkg
+target debian trixie
+nd=$T/node-drive sd=$T/store-drive
+mkdir -p "$nd" "$sd"
+run --mode system --networks btcreg --node-drive "$nd" --store-drive "$sd"
+check "packages: status" ok
+check "packages: the node's bind" grep -qx "Device=$nd/haskoin-store/btcreg/node" \
+  "$QR/haskoin-store-bitcoind-btcreg.volume.d/drive.conf"
+check "packages: the store's bind" grep -qx "Device=$sd/haskoin-store/btcreg/store" \
+  "$QR/haskoin-store-btcreg.volume.d/drive.conf"
+fresh 18-drives-selinux
+nd=$T/node-drive sd=$T/store-drive
+mkdir -p "$nd" "$sd"
+STUB_SELINUX=container_file_t run --mode user --networks btcreg --node-drive "$nd" --store-drive "$sd"
+check "SELinux: status" ok
+check "SELinux: the node's folder labelled" grep -q "chcon -R -t container_file_t $nd/haskoin-store/btcreg/node" \
+  "$STUB_LOG"
+check "SELinux: the store's folder labelled" grep -q "chcon -R -t container_file_t $sd/haskoin-store/btcreg/store" \
+  "$STUB_LOG"
+check "SELinux: volume options are bind alone" grep -qx 'Options=bind' \
+  "$Q/haskoin-btcreg-node.volume.d/drive.conf"
 
 if [ "$failed" -gt 0 ]; then echo "install-pod: $failed checks failed" >&2; exit 1; fi
 echo "install-pod: every check passed" >&2

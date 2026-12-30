@@ -73,7 +73,7 @@ unit() { cat "$R/$ud/$1"; }
 outfile() { mkdir -p "$R/etc/haskoin-store"; local f=$R/etc/haskoin-store/$1.env; shift
   printf '%s\n' "$@" > "$f"; chmod 600 "$f"; }
 
-check "install-native is 400 lines at most" [ "$(wc -l < "$script")" -le 400 ]
+check "install-native is 450 lines at most" [ "$(wc -l < "$script")" -le 450 ]
 
 # 1. --nix on Fedora with SELinux, Nix missing: Nix from dnf, the four rules, the services
 fresh N1-nix-fedora
@@ -285,6 +285,28 @@ check "aarch64" refused "x86-64"
 run --store /nowhere --networks btcreg --version master
 check "no store program" refused "not a program"
 check "nothing changed" nothing_changed
+
+# 12. drives: the node's files and the store's database on chosen folders, kept on a run again
+fresh D12-drives
+nd=/node-drive sd=/store-drive
+mkdir -p "$R$nd" "$R$sd"
+run --nix --networks btcreg --version master --node-drive "$nd" --store-drive "$sd"
+check "status" ok
+check "the node's folder" [ -d "$R$nd/haskoin-store/btcreg/.bitcoin" ]
+check "the store's folder" [ -d "$R$sd/haskoin-store/btcreg/.haskoin-store" ]
+check "bitcoin.conf on the node's drive" \
+  [ -f "$R$nd/haskoin-store/btcreg/.bitcoin/bitcoin.conf" ]
+check "the node's bind" grep -qx "BindPaths=$nd/haskoin-store/btcreg/.bitcoin:/var/lib/haskoin-store/btcreg/.bitcoin" \
+  "$R/$ud/haskoin-btcreg-node.service.d/drive.conf"
+check "the store's bind" \
+  grep -qx "BindPaths=$sd/haskoin-store/btcreg/.haskoin-store:/var/lib/haskoin-store/btcreg/.haskoin-store" \
+  "$R/$ud/haskoin-btcreg-store.service.d/drive.conf"
+run --nix --networks btcreg --version master
+check "again: status" ok
+check "again: drives kept" grep -qx "# drive $nd" "$R/$ud/haskoin-btcreg-node.service.d/drive.conf"
+check "again: unchanged" grep -q 'btcreg: unchanged' "$T/out"
+run --nix --networks btcreg --version master --node-drive /nowhere
+check "a missing drive" refused "no such drive"
 
 if [ "$failed" != 0 ]; then echo "install-native: $failed checks failed" >&2; exit 1; fi
 echo "install-native: every check passed"
