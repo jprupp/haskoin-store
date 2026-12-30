@@ -160,7 +160,7 @@ module Haskoin.Store.Prepare
   )
 where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (Exception (..), bracket, handle, throwIO, try)
@@ -170,7 +170,6 @@ import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import GHC.Conc (getNumProcessors)
 import Haskoin (BlockHeight, KnownNetwork, Net, Network)
 import Haskoin.Bitcoind.Endpoint (Endpoint, describeEndpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
@@ -697,7 +696,7 @@ prepare cfg = do
     build said = do
       cfg.report said
       shared <- nodeFolder cfg.net cfg.node.rpc cfg.node.blocks >>= either (throwIO . PrepareFailed . T.pack) pure
-      processors <- getNumProcessors
+      processors <- getNumCapabilities
       let settings =
             Settings
               { net = cfg.net,

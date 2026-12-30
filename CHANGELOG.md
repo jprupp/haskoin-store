@@ -306,6 +306,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   temporary pins dropped the same two packages (`defaultNoTx` and the like
   of haskoin-client).
 
+### Fixed
+
+- Bootstrap honours the RTS capability count (`+RTS -N`) and checks the
+  memory limit at the root of a private cgroup v2 namespace.
+
 ## [3.0.0] - 2026-12-17
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the

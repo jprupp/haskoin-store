@@ -39,7 +39,7 @@
 -- == The processors and the open files
 --
 -- The processors are those that the settings give: the store gives
--- those of the machine. The open files are the limit of the process,
+-- the capabilities of the RTS (@-N@). The open files are the limit of the process,
 -- which the program raised to the most that the system allows at its
 -- start ('raiseOpenFiles'), less those that it has open.
 --
@@ -144,7 +144,7 @@ groupRooms =
 -- reclaims them when they are needed, so they are room here, as they are
 -- in @MemAvailable@.
 roomUnder :: String -> Int -> Int -> Int
-roomUnder counts limit used = limit - used + sum (mapMaybe cached (lines counts))
+roomUnder counts limit used = max 0 (min limit (limit - used + sum (mapMaybe cached (lines counts))))
   where
     cached line = case words line of
       [name, bytes] | name `elem` ["active_file", "inactive_file"] -> readMaybe bytes
@@ -229,10 +229,10 @@ controlGroup content = case [path | '0' : ':' : ':' : path <- lines content] of
   path : _ -> Just path
   [] -> Nothing
 
--- | A control group and each group above it, without the root, which
--- has no limit: @\/a\/b@ gives @\/a\/b@ and @\/a@.
+-- | Include the mount root as an empty suffix. In a private cgroup
+-- namespace it can carry the container memory limit.
 groupsAbove :: FilePath -> [FilePath]
-groupsAbove = takeWhile (`notElem` ["/", ".", ""]) . iterate takeDirectory
+groupsAbove group = takeWhile (`notElem` ["/", ".", ""]) (iterate takeDirectory group) ++ [""]
 
 -- | Raises the limit of the open files of the process to the most that
 -- the system allows it, and gives that limit. The program calls it once,

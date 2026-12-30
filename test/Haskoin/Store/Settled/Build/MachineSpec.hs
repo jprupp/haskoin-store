@@ -23,6 +23,9 @@ spec = do
       roomUnder "anon 300\nfile 650\ninactive_file 400\nactive_file 200\n" 2000 1000 `shouldBe` 1600
     it "is the limit less the memory used when the counts cannot be read" $
       roomUnder "" 2000 1000 `shouldBe` 1000
+    it "bounds inconsistent usage and cache samples by zero and the limit" $ do
+      roomUnder "" 100 120 `shouldBe` 0
+      roomUnder "active_file 80\n" 100 50 `shouldBe` 100
 
   describe "the limit of open files" $ do
     it "is raised to the hard limit, and read as it is after" $ do
@@ -60,8 +63,8 @@ spec = do
       controlGroup "12:memory:/user.slice\n11:cpu:/user.slice\n" `shouldBe` Nothing
 
   describe "groupsAbove" $ do
-    it "gives a group and each group above it, without the root" $
+    it "gives a group and each group above it, including the mount root" $
       groupsAbove "/user.slice/user-1000.slice/run-1.scope"
-        `shouldBe` ["/user.slice/user-1000.slice/run-1.scope", "/user.slice/user-1000.slice", "/user.slice"]
-    it "gives no group for the root" $
-      groupsAbove "/" `shouldBe` []
+        `shouldBe` ["/user.slice/user-1000.slice/run-1.scope", "/user.slice/user-1000.slice", "/user.slice", ""]
+    it "checks the mount root in a private cgroup namespace" $
+      fmap groupsAbove (controlGroup "0::/\n") `shouldBe` Just [""]
