@@ -38,6 +38,7 @@ module Haskoin.Store.Bootstrap.Table
     Spread (..),
     spreadFundings,
     spenderTable,
+    addrOutTable,
 
     -- * Rows one by one
     TableWriter,
@@ -256,6 +257,28 @@ spenderTable options path part firstHeight txStarts outputStarts places chainFir
     blocks = fromIntegral (VS.length txStarts - 1)
     heights v = fromIntegral (VS.length v - 1)
 
+-- | Writes the rows of @addr-out@ from a bucket file held in memory: a
+-- sequence of @(key size, key, value size, value)@ records, both sizes
+-- 4 bytes most significant first (@haskoin_store_table_addr_outs@).
+-- Validates every record, sorts them by key in lexicographical byte
+-- order, and writes one table file. Gives 'Nothing' when the bytes end
+-- inside a record, or 'Just' the count of rows written. Throws a
+-- t'TableError' on an allocation or RocksDB failure.
+addrOutTable :: TableOptions -> FilePath -> Ptr Word8 -> Int -> IO (Maybe Int)
+addrOutTable options path bytes size =
+  withCString path $ \cpath -> with options $ \opts -> alloca $ \rows -> alloca $ \err -> do
+    poke err nullPtr
+    status <- c_addr_outs cpath opts bytes (fromIntegral size) rows err
+    message <- peek err
+    if status == 2 && message == nullPtr
+      then pure Nothing
+      else do
+        when (status /= 0 || message /= nullPtr) $ do
+          text <- if message == nullPtr then pure "the writer failed" else peekCString message
+          when (message /= nullPtr) (c_free message)
+          throwIO (TableError path text)
+        Just . fromIntegral <$> peek rows
+
 -- | A table file written row by row, for the families of a few million
 -- rows at most: the blocks, the heights, the coins and their addresses.
 data TableWriter = TableWriter !FilePath !(IORef (Maybe (Ptr ())))
@@ -362,6 +385,16 @@ foreign import ccall safe "haskoin_store_table.h haskoin_store_table_spenders"
     Ptr Word64 ->
     Ptr Word8 ->
     Ptr Word64 ->
+    CSize ->
+    Ptr CSize ->
+    Ptr CString ->
+    IO CInt
+
+foreign import ccall safe "haskoin_store_table.h haskoin_store_table_addr_outs"
+  c_addr_outs ::
+    CString ->
+    Ptr TableOptions ->
+    Ptr Word8 ->
     CSize ->
     Ptr CSize ->
     Ptr CString ->

@@ -81,6 +81,8 @@ module Haskoin.Store.Bootstrap.Coins
     extractCoins,
 
     -- * The table files
+    CoinsError (..),
+    addrOutMemory,
     coinTables,
 
     -- * Records
@@ -93,27 +95,31 @@ where
 
 import Control.Concurrent.Async (concurrently, replicateConcurrently)
 import Control.Concurrent.Chan (newChan, readChan, writeChan)
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (Exception, evaluate, finally, throwIO)
-import Control.Monad (foldM, forM, forM_, replicateM_, void, when, (>=>))
+import Control.Exception (Exception, bracket, evaluate, finally, throwIO)
+import Control.Monad (foldM, forM, forM_, replicateM_, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (byteString, shortByteString, toLazyByteString, word32BE)
+import Data.ByteString.Builder (shortByteString, toLazyByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
+import Data.ByteString.Short qualified as BS
 import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Ord (Down (..))
 import Data.Serialize (encode)
+import Data.Vector qualified as V
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (pokeByteOff)
+import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin
   ( BlockHash,
     BlockHeight,
@@ -125,10 +131,11 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
 import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.Bootstrap.Table (TableOptions, tablePut, withTable)
+import Haskoin.Store.Bootstrap.Table (TableOptions, addrOutTable, tablePut, withTable)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStartWith, release, withArena, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Tasks (newRoom, withRoom)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Coins
   ( CoinsRefusal (..),
@@ -139,9 +146,10 @@ import Haskoin.Store.Settled.Kernel.Coins
   )
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords (addressKinds, addressRoute, compactAddress)
-import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, removePathForcibly)
+import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeFile, removePathForcibly)
 import System.FilePath ((</>))
+import System.IO (IOMode (AppendMode), hClose, openBinaryFile)
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
@@ -198,24 +206,64 @@ decodeCoins = go []
         be32 :: Int -> Word32
         be32 at = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
 
--- | Where each record of the bytes of a bucket file starts, or 'Nothing'
+-- | Counts the coin records of the bytes of a bucket file, or 'Nothing'
 -- when the bytes end inside a record.
-coinPlaces :: ByteString -> Maybe [Int]
-coinPlaces bytes = go [] 0
+countCoins :: ByteString -> Maybe Int
+countCoins bytes = go 0 0
   where
-    go found at
-      | at == B.length bytes = Just (reverse found)
-      | at + 56 > B.length bytes = Nothing
-      | at + 56 + size > B.length bytes = Nothing
-      | otherwise = go (at : found) (at + 56 + size)
+    len = B.length bytes
+    go !n !at
+      | at == len = Just n
+      | len - at < 56 = Nothing
+      | size > len - at - 56 = Nothing
+      | otherwise = go (n + 1) (at + 56 + size)
       where
         size = fromIntegral (be32At bytes (at + 52))
 
--- | The bytes of the record that starts at a place of a bucket file.
-recordAt :: ByteString -> Int -> ByteString
-recordAt bytes place
-  | place + 56 > B.length bytes = B.empty
-  | otherwise = B.take (56 + fromIntegral (be32At bytes (place + 52))) (B.drop place bytes)
+-- | The single coin record that starts at a place of a bucket file, or
+-- 'Nothing' when the bytes end inside it.
+decodeCoinAt :: ByteString -> Int -> Maybe CoinRecord
+decodeCoinAt bytes place
+  | place < 0 || B.length bytes - place < 56 = Nothing
+  | size > B.length bytes - place - 56 = Nothing
+  | otherwise =
+      Just
+        CoinRecord
+          { key = B.take 36 (B.drop place bytes),
+            height = be32At bytes (place + 36),
+            position = be32At bytes (place + 40),
+            value = fromIntegral (be32At bytes (place + 44)) `shiftL` 32 .|. fromIntegral (be32At bytes (place + 48)),
+            script = B.take size (B.drop (place + 56) bytes)
+          }
+  where
+    size = fromIntegral (be32At bytes (place + 52))
+
+-- | Writes the 40-byte sort entries (36-byte key and 4-byte offset, most
+-- significant first) of a validated coin bucket into a C buffer.
+fillCoinEntries :: ByteString -> Ptr Word8 -> IO ()
+fillCoinEntries bytes out =
+  unsafeUseAsCStringLen bytes $ \(src, len) ->
+    let go !at !dst
+          | at >= len = pure ()
+          | otherwise = do
+              copyBytes dst (castPtr src `plusPtr` at) 36
+              _ <- pokeBig 4 (fromIntegral at) (dst `plusPtr` 36)
+              let size = fromIntegral (be32At bytes (at + 52))
+              go (at + 56 + size) (dst `plusPtr` 40)
+     in go 0 out
+
+-- | Four bytes from a pointer as a number, most significant first.
+peekBe32 :: Ptr Word8 -> IO Word32
+peekBe32 ptr = do
+  b0 <- peekByteOff ptr 0 :: IO Word8
+  b1 <- peekByteOff ptr 1 :: IO Word8
+  b2 <- peekByteOff ptr 2 :: IO Word8
+  b3 <- peekByteOff ptr 3 :: IO Word8
+  pure $
+    fromIntegral b0 `shiftL` 24
+      .|. fromIntegral b1 `shiftL` 16
+      .|. fromIntegral b2 `shiftL` 8
+      .|. fromIntegral b3
 
 -- | Four bytes as a number, most significant first; 0 past the end.
 be32At :: ByteString -> Int -> Word32
@@ -571,23 +619,38 @@ blockCoins net bits buckets height entry places raw start
 blockHashOf :: BlockEntry -> BlockHash
 blockHashOf entry = headerHash entry.header
 
+-- | The bytes of buffered @addr-out@ rows that one worker of 'coinTables'
+-- holds before flushing them to their bucket files: 16 MiB of movable
+-- 'ShortByteString's, so a bucket of coins never retains pinned strings
+-- or lazy thunks across the whole file.
+addrOutFlushBytes :: Int
+addrOutFlushBytes = 16 * 1024 * 1024
+
+-- | The memory, in bytes, that sorting and writing an @addr-out@ bucket
+-- file of this size holds in C: the file buffer, its 16-byte row
+-- descriptors (at most half the file for real rows), and 16 MiB for the
+-- RocksDB table writer.
+addrOutMemory :: Int -> Int
+addrOutMemory size
+  | size <= 0 = 0
+  | otherwise = size + size `div` 2 + 16 * 1024 * 1024
+
 -- | The table files of the coins, in the family @unspent@, and of the
 -- unspent outputs of each address, in the family @addr-out@, from the
 -- bucket files of the coins: several buckets at once, each sorted by key
 -- into a table file, as the import writes the rows
 -- ("Haskoin.Store.Logic"). An address row goes to a bucket of the
 -- addresses by the route of its compact address, which keeps their
--- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); these buckets are
--- then sorted by key, each into a table file. The action is told how
+-- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); each of those
+-- buckets is then read into memory outside GHC's heap, sorted in C and
+-- written as a table file ('addrOutTable'), bounded by the memory budget
+-- so skewed buckets run fewer at once or alone. The action is told how
 -- many buckets of coins are done, of how many. Gives the count of coins,
--- and the table files of each family. Throws a @CoinsError@, a
--- t'TableError', or the 'IOError' of a file.
---
--- The rows of an address hold a key and a script, of no fixed size: they
--- are sorted in Haskell, a bucket at a time.
+-- and the table files of each family. Throws a t'CoinsError', a
+-- 'Haskoin.Store.Bootstrap.Table.TableError', or the 'IOError' of a file.
 coinTables ::
-  -- | buckets at once
-  Int ->
+  -- | processors and memory budget in bytes
+  (Int, Int) ->
   Network ->
   -- | the options of the files of @unspent@ and of @addr-out@
   (TableOptions, TableOptions) ->
@@ -597,66 +660,96 @@ coinTables ::
   (Int, Int) ->
   (Int -> Int -> IO ()) ->
   IO (Int, [FilePath], [FilePath])
-coinTables atOnce net (unspentOptions, addressOptions) build (buckets, addressBuckets) report = do
+coinTables (cores, memory) net (unspentOptions, addressOptions) build (buckets, addressBuckets) report = do
   createDirectoryIfMissing True tables
   done <- newIORef (0 :: Int)
-  locks <- mapM (const (newMVar ())) [1 .. addressBuckets]
-  written <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
-    there <- doesFileExist (bucketPath build bucket)
-    bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
-    places <- maybe (throwIO (BadBucket bucket)) pure (coinPlaces bytes)
-    let entries = BL.toStrict (toLazyByteString (foldMap (entry bytes) places))
-        path = tables </> printf "unspent-%04d.sst" bucket
-    sorted <- either (const (throwIO (BadBucket bucket))) pure (sortRecords (Layout 40 0 36) entries)
-    (owned, rows) <- withTable unspentOptions path $ \table ->
-      fmap concat . forM [0, 40 .. B.length sorted - 40] $ \at -> do
-        let place = fromIntegral (be32At sorted (at + 36))
-        records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins (recordAt bytes place))
-        forM records $ \c -> do
-          tablePut table (B.cons 0x09 c.key) (unspentValBytes c)
-          pure (addressRow c)
-    -- the rows of the addresses, appended to their buckets
-    let byBucket = IntMap.fromListWith (<>) [(n, [row]) | Just (n, row) <- owned]
-    forM_ (IntMap.toList byBucket) $ \(n, rows') ->
-      withMVar (locks !! n) $ \() -> B.appendFile (addressPath n) (B.concat rows')
-    count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
-    report count buckets
-    pure (rows, [path | rows > 0])
-  addressFiles <- pooled atOnce [0 .. addressBuckets - 1] $ \n -> do
-    there <- doesFileExist (addressPath n)
-    bytes <- if there then B.readFile (addressPath n) else pure B.empty
-    rows <- maybe (throwIO (BadBucket n)) pure (keyValues bytes)
+  let unspentAtOnce = loadAtOnce cores memory
+  written <-
+    bracket
+      (V.replicateM addressBuckets (newMVar Nothing))
+      closeHandles
+      $ \handles ->
+        pooled unspentAtOnce [0 .. buckets - 1] $ \bucket -> do
+          let coinFile = bucketPath build bucket
+          there <- doesFileExist coinFile
+          size <- if there then fromIntegral <$> getFileSize coinFile else pure (0 :: Int)
+          when (size > fromIntegral (maxBound :: Word32)) $ throwIO (BadBucket bucket)
+          let path = tables </> printf "unspent-%04d.sst" bucket
+          rows <- withMemory size $ \mem -> do
+            when (size > 0) $ withFd coinFile ReadOnly $ \fd -> readAt coinFile fd 0 mem size
+            bytes <- if size > 0 then unsafePackCStringLen (castPtr mem, size) else pure B.empty
+            recordNum <- maybe (throwIO (BadBucket bucket)) pure (countCoins bytes)
+            withMemory (40 * recordNum) $ \entriesPtr -> do
+              when (recordNum > 0) $ do
+                fillCoinEntries bytes entriesPtr
+                sortBuffer (Layout 40 0 36) entriesPtr (40 * recordNum)
+                  >>= either (const (throwIO (BadBucket bucket))) pure
+              (_, count) <- withTable unspentOptions path $ \table ->
+                let go !i !pending !pendingBytes
+                      | i >= recordNum = flushPending handles pending
+                      | otherwise = do
+                          place <- fromIntegral <$> peekBe32 (entriesPtr `plusPtr` (40 * i + 36))
+                          c <- maybe (throwIO (BadBucket bucket)) pure (decodeCoinAt bytes place)
+                          tablePut table (B.cons 0x09 c.key) (unspentValBytes c)
+                          case addressRow c of
+                            Nothing -> go (i + 1) pending pendingBytes
+                            Just (n, !row) -> do
+                              let !pending' = IntMap.insertWith (<>) n [row] pending
+                                  !bytes' = pendingBytes + BS.length row
+                              if bytes' >= addrOutFlushBytes
+                                then flushPending handles pending' >> go (i + 1) IntMap.empty 0
+                                else go (i + 1) pending' bytes'
+                 in go 0 IntMap.empty 0
+              pure count
+          when there (removeFile coinFile)
+          finished <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
+          report finished buckets
+          pure (rows, [path | rows > 0])
+  addrSizes <- forM [0 .. addressBuckets - 1] $ \n -> do
+    let p = addressPath n
+    there <- doesFileExist p
+    size <- if there then fromIntegral <$> getFileSize p else pure (0 :: Int)
+    pure (n, there, size)
+  let budget = max 1 memory
+      -- Largest buckets first so a skewed bucket runs early instead of
+      -- tailing alone at the end.
+      ordered = sortOn (\(_, _, s) -> Down s) addrSizes
+  room <- newRoom budget
+  addrResults <- pooled (max 1 cores) ordered $ \(n, there, size) -> do
     let path = tables </> printf "addr-out-%04d.sst" n
-    (_, count) <- withTable addressOptions path $ \table -> forM_ (sortOn fst rows) (uncurry (tablePut table))
+        claim = min budget (addrOutMemory size)
+    files <-
+      if size == 0
+        then pure []
+        else withRoom room claim $
+          withMemory size $ \mem -> do
+            withFd (addressPath n) ReadOnly $ \fd -> readAt (addressPath n) fd 0 mem size
+            count <-
+              addrOutTable addressOptions path mem size
+                >>= maybe (throwIO (BadBucket n)) pure
+            pure [path | count > 0]
     when there (removeFile (addressPath n))
-    pure [path | count > 0]
-  pure (sum (map fst written), concatMap snd written, concat addressFiles)
+    pure (n, files)
+  let addressFiles = concat (Map.elems (Map.fromList addrResults))
+  pure (sum (map fst written), concatMap snd written, addressFiles)
   where
-    entry bytes place = byteString (B.take 36 (B.drop place bytes)) <> word32BE (fromIntegral place)
     tables = coinsFolder build </> "tables"
     addressPath = (coinsFolder build </>) . printf "addresses-%04d"
     kinds = addressKinds net
+    closeHandles = V.mapM_ (\var -> modifyMVar_ var (\mh -> mapM_ hClose mh >> pure Nothing))
+    flushPending handles pending =
+      forM_ (IntMap.toList pending) $ \(n, rows') -> do
+        let chunk = BL.toStrict (toLazyByteString (foldMap shortByteString (reverse rows')))
+        unless (B.null chunk) $
+          modifyMVar_ (handles V.! n) $ \mh -> do
+            h <- maybe (openBinaryFile (addressPath n) AppendMode) pure mh
+            B.hPut h chunk
+            pure (Just h)
     -- the row of @addr-out@ of a coin with an address, with its bucket,
-    -- as the size of its key, the key, the size of its value, the value
+    -- copied to a movable 'ShortByteString' so no small pinned buffer stays
     addressRow c = do
       address <- eitherToMaybe (scriptToAddressBS net c.script)
       compact <- compactAddress kinds c.script
       let route = addressRoute kinds compact
           bucket = fromIntegral ((toInteger route * toInteger addressBuckets) `shiftR` 32)
-      pure (bucket, addrOutRowBytes (encode address) c)
-
--- | The rows of a bucket of the addresses: each the size of its key, the
--- key, the size of its value, the value. 'Nothing' when the bytes are cut.
-keyValues :: ByteString -> Maybe [(ByteString, ByteString)]
-keyValues bytes
-  | B.null bytes = Just []
-  | otherwise = do
-      let keySize = fromIntegral (be32At bytes 0)
-          valueAt = 4 + keySize
-          valueSize = fromIntegral (be32At bytes valueAt)
-          end = valueAt + 4 + valueSize
-      if B.length bytes < valueAt + 4 || B.length bytes < end
-        then Nothing
-        else
-          ((B.take keySize (B.drop 4 bytes), B.take valueSize (B.drop (valueAt + 4) bytes)) :)
-            <$> keyValues (B.drop end bytes)
+      pure (bucket, toShort (addrOutRowBytes (encode address) c))

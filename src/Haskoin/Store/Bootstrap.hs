@@ -85,6 +85,9 @@ module Haskoin.Store.Bootstrap
     -- * The build itself
     Build (..),
     build,
+
+    -- * Memory
+    bootstrapMemory,
   )
 where
 
@@ -123,7 +126,6 @@ import Haskoin.Store.Bootstrap.Coins
     coinTables,
     extractCoins,
     isBip30Unspendable,
-    loadAtOnce,
   )
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows (addressTablesOf, spreadFile, txTables)
@@ -230,7 +232,7 @@ bootstrap s tell = do
         cached = s.cached,
         spanBits = productionSpanBits,
         processors = machine.processors,
-        memory = machine.memory,
+        memory = bootstrapMemory machine,
         checkCoins = \h at ours -> (>>= agrees h ours) <$> nodeCoinsOf s.rpc at,
         tell
       }
@@ -247,6 +249,17 @@ bootstrap s tell = do
                 shown theirs <> ": the files are damaged, or are not those of the node's chain"
               ]
     shown (count, amount) = show count <> " coins of " <> show amount <> " satoshis"
+
+-- | The memory, in bytes, that the bootstrap plans with: what the machine
+-- gives it, and no more than 1 GiB and 320 MiB for each processor, or
+-- 4 GiB with fewer than 10 processors. With that each processor still
+-- scans a file and reads ahead; more would only make fewer, larger
+-- buckets ("Haskoin.Store.Settled.Build.ScanPlan").
+bootstrapMemory :: Machine -> Int
+bootstrapMemory machine =
+  min machine.memory (max (4096 * mebibyte) (1024 * mebibyte + 320 * mebibyte * machine.processors))
+  where
+    mebibyte = 1024 * 1024
 
 -- | What the build is given: what the bootstrap gives it, or a test that
 -- has no node.
@@ -336,7 +349,7 @@ buildWith b node = do
   b.tell "writing the coins and the unspent outputs of each address"
   (coins, unspentFiles, addrOutFiles) <-
     coinTables
-      (loadAtOnce cores machine.memory)
+      (cores, machine.memory)
       b.net
       (options "unspent", options "addr-out")
       b.buildDir

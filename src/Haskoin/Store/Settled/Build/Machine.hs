@@ -28,6 +28,10 @@
 -- whole machine in @\/proc\/meminfo@, and a budget from it would have
 -- the process killed. So the room under the limit of its group, and of
 -- each group above it that has one, counts instead when it is smaller.
+-- The pages of files that a group holds are part of its room
+-- ('roomUnder'). In a container with a private control-group namespace
+-- (@0::\/@), the limit sits at the root @\/sys\/fs\/cgroup\/memory.max@,
+-- which is checked too.
 -- Only version 2 of the control groups is read, the one of the systemd
 -- of today.
 --
@@ -57,6 +61,7 @@
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,
+    roomUnder,
     raiseOpenFiles,
     openFilesLimit,
     roomForFolder,
@@ -67,13 +72,14 @@ module Haskoin.Store.Settled.Build.Machine
     kibField,
     controlGroup,
     groupsAbove,
+    groupRoomsIn,
   )
 where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Exception (IOException, try)
 import Data.ByteString.Char8 qualified as BC
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Haskoin.Store.BlockFiles (BlockReader, Kind (..), fileNumbers)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), reservedFiles)
 import System.Directory (listDirectory)
@@ -122,17 +128,35 @@ availableMemory = do
 -- | The room under the memory limit of the control group of the process,
 -- and of each group above it that has a limit, in bytes.
 groupRooms :: IO [Int]
-groupRooms =
-  readText "/proc/self/cgroup" >>= \case
+groupRooms = groupRoomsIn "/proc/self/cgroup" "/sys/fs/cgroup"
+
+-- | Like 'groupRooms', reading the process's control group from the first
+-- path and the cgroup v2 hierarchy from the second.
+groupRoomsIn :: FilePath -> FilePath -> IO [Int]
+groupRoomsIn procCgroup cgroupRoot =
+  readText procCgroup >>= \case
     Just content | Just group <- controlGroup content -> catMaybes <$> mapM room (groupsAbove group)
     _ -> pure []
   where
     room group = do
       limit <- number (group <> "/memory.max")
       used <- number (group <> "/memory.current")
-      pure ((-) <$> limit <*> used)
+      counts <- fromMaybe "" <$> readText (cgroupRoot <> group <> "/memory.stat")
+      pure (roomUnder counts <$> limit <*> used)
     -- A limit of "max" is no number, and no limit
-    number file = (>>= readMaybe) <$> readText ("/sys/fs/cgroup" <> file)
+    number file = (>>= readMaybe) <$> readText (cgroupRoot <> file)
+
+-- | The memory that a control group can still give, in bytes, from its
+-- @memory.stat@, its limit and the memory it uses. The pages of files
+-- that it holds in the page cache count as used there, but the system
+-- reclaims them when they are needed, so they are room here, as they are
+-- in @MemAvailable@.
+roomUnder :: String -> Int -> Int -> Int
+roomUnder counts limit used = max 0 (min limit (limit - used + sum (mapMaybe cached (lines counts))))
+  where
+    cached line = case words line of
+      [name, bytes] | name `elem` ["active_file", "inactive_file"] -> readMaybe bytes
+      _ -> Nothing
 
 -- | The count of the files that the process has open now.
 filesOpen :: IO Int
@@ -213,10 +237,13 @@ controlGroup content = case [path | '0' : ':' : ':' : path <- lines content] of
   path : _ -> Just path
   [] -> Nothing
 
--- | A control group and each group above it, without the root, which
--- has no limit: @\/a\/b@ gives @\/a\/b@ and @\/a@.
+-- | A control group and each group above it, up to the root (@""@):
+-- @\/a\/b@ gives @\/a\/b@, @\/a@ and @""@; @\/@ gives @[""]@. In a
+-- container with a private control-group namespace, @\/@ has a
+-- @memory.max@ at the root of @\/sys\/fs\/cgroup@; on a host root, where
+-- that file does not exist, it is ignored.
 groupsAbove :: FilePath -> [FilePath]
-groupsAbove = takeWhile (`notElem` ["/", ".", ""]) . iterate takeDirectory
+groupsAbove group = takeWhile (`notElem` ["/", ".", ""]) (iterate takeDirectory group) <> [""]
 
 -- | Raises the limit of the open files of the process to the most that
 -- the system allows it, and gives that limit. The program calls it once,

@@ -663,3 +663,81 @@ int haskoin_store_table_spread(
     free(next);
     return 0;
 }
+
+/* ---- The unspent outputs of each address ---- */
+
+struct addr_out_row {
+    const uint8_t *key;
+    uint32_t key_len;
+    uint32_t val_len;
+};
+
+static int compare_addr_outs(const void *a, const void *b)
+{
+    const struct addr_out_row *x = a;
+    const struct addr_out_row *y = b;
+    size_t common = x->key_len < y->key_len ? x->key_len : y->key_len;
+    int cmp = common > 0 ? memcmp(x->key, y->key, common) : 0;
+    if (cmp != 0)
+        return cmp;
+    return (x->key_len > y->key_len) - (x->key_len < y->key_len);
+}
+
+int haskoin_store_table_addr_outs(
+    const char *path, const struct haskoin_store_table_options *options,
+    const uint8_t *bytes, size_t size,
+    size_t *rows, char **error)
+{
+    size_t pos = 0, count = 0;
+    struct addr_out_row *entries;
+    struct sink s;
+    *rows = 0;
+    while (pos < size) {
+        uint32_t key_len, val_len;
+        if (size - pos < 4)
+            return HASKOIN_STORE_TABLE_BAD_BUCKET;
+        key_len = get_be32(bytes + pos);
+        pos += 4;
+        if (size - pos < key_len)
+            return HASKOIN_STORE_TABLE_BAD_BUCKET;
+        pos += key_len;
+        if (size - pos < 4)
+            return HASKOIN_STORE_TABLE_BAD_BUCKET;
+        val_len = get_be32(bytes + pos);
+        pos += 4;
+        if (size - pos < val_len)
+            return HASKOIN_STORE_TABLE_BAD_BUCKET;
+        pos += val_len;
+        count++;
+    }
+    if (count == 0)
+        return 0;
+    if (count > SIZE_MAX / sizeof *entries)
+        return fail(error, "too many rows in an addr-out bucket");
+    entries = malloc(count * sizeof *entries);
+    if (entries == NULL)
+        return fail(error, "no memory to sort an addr-out bucket");
+    pos = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t key_len = get_be32(bytes + pos);
+        uint32_t val_len;
+        pos += 4;
+        entries[i].key = bytes + pos;
+        entries[i].key_len = key_len;
+        pos += key_len;
+        val_len = get_be32(bytes + pos);
+        pos += 4;
+        entries[i].val_len = val_len;
+        pos += val_len;
+    }
+    qsort(entries, count, sizeof *entries, compare_addr_outs);
+    sink_init(&s, path, options);
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *val = entries[i].key + entries[i].key_len + 4;
+        if (sink_put(&s, entries[i].key, entries[i].key_len, val, entries[i].val_len))
+            break;
+    }
+    free(entries);
+    *rows = s.rows;
+    return sink_close(&s, error);
+}

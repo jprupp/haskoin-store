@@ -11,8 +11,11 @@ import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (fillBytes)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Settled.Build.Machine
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
 import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit)
 import Test.Hspec
 
@@ -25,6 +28,15 @@ spec = do
       budgetOf (Just 5000) 8000 `shouldBe` 5000
     it "gives no memory for a negative setting" $
       budgetOf (Just (-1)) 8000 `shouldBe` 0
+
+  describe "roomUnder" $ do
+    it "counts the pages of files that a control group holds as room, and no other count" $
+      roomUnder "anon 300\nfile 650\ninactive_file 400\nactive_file 200\n" 2000 1000 `shouldBe` 1600
+    it "is the limit less the memory used when the counts cannot be read" $
+      roomUnder "" 2000 1000 `shouldBe` 1000
+    it "clamps between 0 and the limit" $ do
+      roomUnder "active_file 900\n" 2000 500 `shouldBe` 2000
+      roomUnder "" 1000 1500 `shouldBe` 0
 
   describe "the limit of open files" $ do
     it "is raised to the hard limit, and read as it is after" $ do
@@ -58,15 +70,39 @@ spec = do
     it "gives the path of the line of version 2" $
       controlGroup "0::/user.slice/user-1000.slice/run-1.scope\n"
         `shouldBe` Just "/user.slice/user-1000.slice/run-1.scope"
+    it "gives the root path in a container with a private cgroup namespace" $
+      controlGroup "0::/\n" `shouldBe` Just "/"
     it "gives nothing for the lines of version 1 alone" $
       controlGroup "12:memory:/user.slice\n11:cpu:/user.slice\n" `shouldBe` Nothing
 
   describe "groupsAbove" $ do
-    it "gives a group and each group above it, without the root" $
+    it "gives a group and each group above it, including the root" $
       groupsAbove "/user.slice/user-1000.slice/run-1.scope"
-        `shouldBe` ["/user.slice/user-1000.slice/run-1.scope", "/user.slice/user-1000.slice", "/user.slice"]
-    it "gives no group for the root" $
-      groupsAbove "/" `shouldBe` []
+        `shouldBe` ["/user.slice/user-1000.slice/run-1.scope", "/user.slice/user-1000.slice", "/user.slice", ""]
+    it "gives the root for a private container namespace (/)" $
+      groupsAbove "/" `shouldBe` [""]
+
+  describe "groupRoomsIn" $ do
+    it "reads the container root memory.max and memory.stat when /proc/self/cgroup is 0::/" $
+      withSystemTempDirectory "haskoin-store-cgroup-" $ \dir -> do
+        let procCgroup = dir </> "cgroup"
+            cgroupRoot = dir </> "sys"
+        createDirectoryIfMissing True cgroupRoot
+        writeFile procCgroup "0::/\n"
+        writeFile (cgroupRoot </> "memory.max") "1000000\n"
+        writeFile (cgroupRoot </> "memory.current") "700000\n"
+        writeFile (cgroupRoot </> "memory.stat") "anon 400000\nactive_file 100000\ninactive_file 200000\n"
+        groupRoomsIn procCgroup cgroupRoot `shouldReturn` [600000]
+    it "ignores a root without memory.max or with max" $
+      withSystemTempDirectory "haskoin-store-cgroup-" $ \dir -> do
+        let procCgroup = dir </> "cgroup"
+            cgroupRoot = dir </> "sys"
+        createDirectoryIfMissing True cgroupRoot
+        writeFile procCgroup "0::/\n"
+        groupRoomsIn procCgroup cgroupRoot `shouldReturn` []
+        writeFile (cgroupRoot </> "memory.max") "max\n"
+        writeFile (cgroupRoot </> "memory.current") "1000\n"
+        groupRoomsIn procCgroup cgroupRoot `shouldReturn` []
 
   describe "giveBackFreeMemory" $
     -- A process of its own: in the suite, a new thread takes whichever

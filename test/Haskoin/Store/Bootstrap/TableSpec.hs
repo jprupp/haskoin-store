@@ -9,10 +9,10 @@ import Control.Monad (forM, forM_, replicateM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
-import Data.Function ((&))
-import Data.List (sort)
+import Data.Function (on, (&))
+import Data.List (nubBy, sort, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, putWord64le, runPut)
+import Data.Serialize (encode, putByteString, putWord32be, putWord32le, putWord64be, putWord64le, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
@@ -21,21 +21,30 @@ import Foreign.Ptr (castPtr)
 import Haskoin (Address (..), TxHash, btcRegTest, ripemd160, sha256, witnessAddress)
 import Haskoin.Store.Bootstrap.Table
 import Haskoin.Store.Data (BlockRef (..))
-import Haskoin.Store.Database.Reader (DatabaseReader (..), addrTxCF, balanceCF, spenderCF, txCF, withLayeredReader)
+import Haskoin.Store.Database.Reader
+  ( DatabaseReader (..),
+    addrOutCF,
+    addrTxCF,
+    balanceCF,
+    spenderCF,
+    txCF,
+    withLayeredReader,
+  )
 import Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     BalKey (..),
     BalVal (..),
     Entry (..),
-    entryOf,
     SpenderKey (..),
     SpenderVal (..),
     TxKey (..),
     encodeEntries,
+    entryOf,
     spanOf,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTxHash)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck
@@ -65,6 +74,40 @@ spec = describe "Haskoin.Store.Bootstrap.Table" $ do
           ioProperty $ do
             rows <- addressRows chain part fundings
             pure (rows === expectedAddresses chain part fundings)
+  describe "addrOutTable" $ do
+    it "sorts variable-length key/value rows in byte order and writes a table file" $
+      property $
+        forAll (nubBy ((==) `on` fst) <$> listOf1 addrOutPair) $ \pairs -> ioProperty $ do
+          rows <- addrOutRows pairs
+          pure (rows === sortOn fst pairs)
+    it "orders keys that share a prefix with the shorter key first" $ do
+      let pairs = [("ab", "2"), ("a", "1"), ("", "0"), ("aa", "3")]
+      addrOutRows pairs `shouldReturn` [("", "0"), ("a", "1"), ("aa", "3"), ("ab", "2")]
+    it "creates no file when the buffer is empty" $
+      withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
+        let path = dir </> "empty.sst"
+        unsafeUseAsCString B.empty $ \p ->
+          addrOutTable (options "addr-out") path (castPtr p) 0 `shouldReturn` Just 0
+        doesFileExist path `shouldReturn` False
+    it "returns Nothing when the buffer is truncated inside a record" $
+      withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
+        let good = encodeAddrOutPairs [("k1", "val1"), ("k2", "val2")]
+            truncated =
+              [ B.take (B.length good - 1) good,
+                B.take 3 good,
+                B.take 5 good,
+                B.take 8 good,
+                runPut (putWord32be maxBound) <> "short"
+              ]
+        forM_ truncated $ \bad ->
+          unsafeUseAsCString bad $ \p ->
+            addrOutTable (options "addr-out") (dir </> "bad.sst") (castPtr p) (B.length bad) `shouldReturn` Nothing
+    it "throws TableError on duplicate keys" $
+      withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
+        let dup = encodeAddrOutPairs [("same", "1"), ("same", "2")]
+        unsafeUseAsCString dup $ \p ->
+          addrOutTable (options "addr-out") (dir </> "dup.sst") (castPtr p) (B.length dup)
+            `shouldThrow` \(TableError _ _) -> True
   describe "withTable" $
     it "creates no file when it is given no row" $
       withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
@@ -348,6 +391,35 @@ withDatabase dir action =
 ingest :: DB -> (DB -> ColumnFamily) -> [FilePath] -> IO ()
 ingest _ _ [] = pure ()
 ingest db family paths = ingestFilesCF db (family db) True paths
+
+-- | A variable-length key/value pair for 'addrOutTable'.
+addrOutPair :: Gen (ByteString, ByteString)
+addrOutPair = do
+  k <- B.pack <$> (choose (1, 80) >>= (`vectorOf` arbitrary))
+  v <- B.pack <$> (choose (0, 200) >>= (`vectorOf` arbitrary))
+  pure (k, v)
+
+encodeAddrOutPairs :: [(ByteString, ByteString)] -> ByteString
+encodeAddrOutPairs pairs =
+  runPut . forM_ pairs $ \(k, v) -> do
+    putWord32be (fromIntegral (B.length k))
+    putByteString k
+    putWord32be (fromIntegral (B.length v))
+    putByteString v
+
+addrOutRows :: [(ByteString, ByteString)] -> IO [(ByteString, ByteString)]
+addrOutRows pairs =
+  withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
+    let path = dir </> "addr-out.sst"
+        bytes = encodeAddrOutPairs pairs
+    Just rows <-
+      unsafeUseAsCString bytes $ \p ->
+        addrOutTable (options "addr-out") path (castPtr p) (B.length bytes)
+    withDatabase dir $ \db -> do
+      ingest db addrOutCF [path | rows > 0]
+      found <- familyRows db addrOutCF
+      length found `shouldBe` rows
+      pure found
 
 -- | Every row of a family, in the order of the keys.
 familyRows :: DB -> (DB -> ColumnFamily) -> IO [(ByteString, ByteString)]

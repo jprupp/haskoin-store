@@ -201,6 +201,26 @@ int haskoin_store_table_spenders(
     const uint64_t *chain_first_txs, size_t chain_heights,
     size_t *rows, char **error);
 
+/* Status code from haskoin_store_table_addr_outs when the buffer ends
+ * inside a record rather than at a record boundary. */
+#define HASKOIN_STORE_TABLE_BAD_BUCKET 2
+
+/*
+ * The rows of the family "addr-out" from a bucket file held in memory:
+ * "size" bytes of records, each the key length in 4 bytes, the key, the
+ * value length in 4 bytes, and the value, both lengths most significant
+ * first. Validates every record, sorts them by key in lexicographical
+ * byte order, and writes one table file.
+ *
+ * Gives 0 and the rows written in "rows"; HASKOIN_STORE_TABLE_BAD_BUCKET
+ * when the bytes end inside a record; or 1 and "error" on an allocation
+ * or RocksDB failure.
+ */
+int haskoin_store_table_addr_outs(
+    const char *path, const struct haskoin_store_table_options *options,
+    const uint8_t *bytes, size_t size,
+    size_t *rows, char **error);
+
 /*
  * Any rows, one by one, for the families of a few million rows (the
  * blocks, the coins): a file opened at its first row, as above.
