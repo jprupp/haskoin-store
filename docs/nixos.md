@@ -37,7 +37,7 @@ imported:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
+    haskoin-store.url = "github:jprupp/haskoin-store/v3.0.1";
   };
   outputs = { nixpkgs, haskoin-store, ... }: {
     nixosConfigurations.mymachine = nixpkgs.lib.nixosSystem {

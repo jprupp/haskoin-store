@@ -22,7 +22,7 @@ module ([nixos.md](nixos.md)), or builds it with Stack on the host ([installing.
 A developer needs Nix with flakes on ([nixos.org/download](https://nixos.org/download/)).
 
 Someone who already uses Nix may run an output of the flake, such as
-`nix run github:jprupp/haskoin-store/v3.0.0#haskoin-store -- --help`, beside a node and a Redis of their own.
+`nix run github:jprupp/haskoin-store/v3.0.1#haskoin-store -- --help`, beside a node and a Redis of their own.
 For a full install on a machine with Nix but not NixOS, see
 [installing.md](installing.md#nix).
 

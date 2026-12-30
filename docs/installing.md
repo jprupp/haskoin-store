@@ -373,7 +373,7 @@ On NixOS, a module of this repository's flake makes the node, Valkey and the sto
    {
      inputs = {
        nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-       haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
+       haskoin-store.url = "github:jprupp/haskoin-store/v3.0.1";
      };
      outputs = { nixpkgs, haskoin-store, ... }: {
        nixosConfigurations.haskoin = nixpkgs.lib.nixosSystem {
@@ -440,7 +440,7 @@ and add `--version master` to the native installer. The build takes an hour or m
    itself:
 
    ```sh
-   git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store.git
+   git clone --branch v3.0.1 https://github.com/jprupp/haskoin-store.git
    cd haskoin-store
    stack install
    sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
