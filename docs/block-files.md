@@ -171,19 +171,20 @@ database, it reads the version that the database records
 | The database | Without `--replace-old-database` | With it |
 | --- | --- | --- |
 | none, no version yet, or this version | kept | kept |
-| an older version | refused | replaced |
-| a newer version | refused | refused |
+| another version (older or newer) | refused | replaced |
+| cannot be opened | stops with error | replaced |
 
 A refused database is left as it was, and the store stops with what to do: remove it, point the store at a new
-data directory, or, for an older one, start with the setting. A database that a newer release wrote is never
-deleted. Once a release has a conversion, it is chosen in the same place, before the replacement: convert if a
-migration exists, else replace if the setting is on, else refuse.
+data directory, or start with the setting. Once a release has a conversion between Store 3 versions, it is
+chosen in the same place, before the replacement: convert if a migration exists, else replace if the setting
+is on, else refuse.
 
 **Reading the version without opening the database.** The store opens its database with the column families of
 its own layout. RocksDB refuses a database that has families it is not given, and an open adds the families
 that are missing. So the version is read with a read-only open of every family RocksDB lists, whatever they
-are, and nothing is written. A read-only open of only some families would delete the table files of the others
-when it closed.
+are, and nothing is written. Each non-default family is given a merge operator for this read-only open so WAL
+replay accepts unflushed merge records from earlier releases (such as `spender` in Store 2). A read-only open
+of only some families would delete the table files of the others when it closed.
 
 **The replacement** runs in `settleVersion` of `Haskoin.Store.Prepare`, after the marker of a bootstrap cut
 short has been handled:

@@ -15,7 +15,7 @@ import Control.Concurrent.STM
     readTVarIO,
     writeTVar,
   )
-import Control.Exception (bracket)
+import Control.Exception (IOException, bracket)
 import Control.Monad (forM_, forever)
 import Data.ByteString.Char8 qualified as C8
 import Data.Default (def)
@@ -24,7 +24,7 @@ import Data.Serialize (encode)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
-import Database.RocksDB (Config (..), put, withDBCF)
+import Database.RocksDB (Config (..), columnFamilies, flush, mergeCF, put, withDBCF)
 import Database.RocksDB.Query (insert)
 import Haskoin (Block (..), Network, bchRegTest, btc, btcRegTest, genesisBlock, headerHash)
 import Haskoin.Store.Data
@@ -36,6 +36,7 @@ import Haskoin.Store.Data
     PreparePhase (..),
     checkType,
   )
+import Haskoin.Store.Database.Merge (balanceOperator, historyOperator)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
 import Haskoin.Store.Database.Version (currentVersion, versionRefusal)
@@ -139,14 +140,57 @@ spec = describe "Haskoin.Store.Prepare" $ do
         let why24 = T.replace (T.pack (show (currentVersion - 1))) "24" replacedWhy
         settleVersion quiet True folder `shouldReturn` [why24]
         listDirectory folder `shouldReturn` []
-    it "refuses a database of an older version without the setting, and of a newer one with it, untouched" $
-      forM_ [(False, currentVersion - 1), (True, currentVersion + 1), (False, currentVersion + 1)] $ \(on, v) ->
+    it "refuses a database of another version without the setting, untouched, and replaces a newer one with it" $ do
+      forM_ [currentVersion - 1, currentVersion + 1] $ \v ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           versioned folder v
           was <- treeOf folder
-          settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->
-            T.pack (versionRefusal on v) == why
+          settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
+            T.pack (versionRefusal False v) == why
           treeOf folder `shouldReturn` was
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        versioned folder (currentVersion + 1)
+        writeFile (folder </> "store.lock") ""
+        said <- settleVersion quiet True folder
+        said `shouldSatisfy` \case
+          [why] -> T.isInfixOf "newer" why && T.isInfixOf "--replace-old-database" why
+          _ -> False
+        listDirectory folder `shouldReturn` ["store.lock"]
+    it "replaces an unopenable database when --replace-old-database is on, and throws without it" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        createDirectory (folder </> "db")
+        writeFile (folder </> "db" </> "CURRENT") "MANIFEST-999999\n"
+        writeFile (folder </> "store.lock") ""
+        settleVersion quiet False folder `shouldThrow` \(_ :: IOException) -> True
+        doesPathExist (folder </> "db") `shouldReturn` True
+        said <- settleVersion quiet True folder
+        said `shouldSatisfy` \case
+          [why] -> T.isInfixOf "could not be opened" why && T.isInfixOf "--replace-old-database" why
+          _ -> False
+        listDirectory folder `shouldReturn` ["store.lock"]
+    it "replaces or refuses cleanly a v2.3.0 database with unflushed spender merge records in its WAL" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        let families23 =
+              [ ("spender", def {mergeOperator = Just historyOperator}),
+                ("balance", def {mergeOperator = Just balanceOperator}),
+                ("mempool", def),
+                ("mempool-addr", def),
+                ("merge-operators", def)
+              ]
+        let opts23 = def {createIfMissing = True, createMissingColumnFamilies = True}
+        withDBCF (folder </> "db") opts23 families23 $ \db -> do
+          put db (encode VersionKey) (encode (24 :: Word32))
+          forM_ (take 1 (columnFamilies db)) $ \spenderCf -> do
+            mergeCF db spenderCf "outpoint-group-1" "\x01\x00\x00\x00\x00"
+            flush db Nothing
+            mergeCF db spenderCf "outpoint-group-2" "\x01\x00\x00\x00\x01"
+        was <- treeOf folder
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
+          T.pack (versionRefusal False 24) == why
+        treeOf folder `shouldReturn` was
+        let why24 = T.replace (T.pack (show (currentVersion - 1))) "24" replacedWhy
+        settleVersion quiet True folder `shouldReturn` [why24]
+        listDirectory folder `shouldReturn` []
     it "keeps a database of the current version, and a folder with none, setting or not" $
       forM_ [False, True] $ \on ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
@@ -208,10 +252,10 @@ spec = describe "Haskoin.Store.Prepare" $ do
         acceptDatabase quiet True folder (notifyReadyTo (Just path)) `shouldReturn` [replacedWhy]
         nextMessage s path `shouldReturn` Just (C8.pack "READY=1")
     it "sends nothing when it refuses the database" $
-      forM_ [(False, currentVersion - 1), (True, currentVersion + 1)] $ \(on, v) ->
+      forM_ [currentVersion - 1, currentVersion + 1] $ \v ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
           versioned folder v
-          acceptDatabase quiet on folder (notifyReadyTo (Just path)) `shouldThrow` \(DatabaseRefused _) -> True
+          acceptDatabase quiet False folder (notifyReadyTo (Just path)) `shouldThrow` \(DatabaseRefused _) -> True
           nextMessage s path `shouldReturn` Nothing
     it "sends nothing without a socket" $
       notifyReadyTo Nothing >> notifyReadyTo (Just "")

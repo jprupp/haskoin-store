@@ -13,6 +13,7 @@ import Database.RocksDB
   ( Config (..),
     columnFamilies,
     flush,
+    mergeCF,
     put,
     putCF,
     withDBCF,
@@ -20,6 +21,7 @@ import Database.RocksDB
 import Database.RocksDB.Query (insert, retrieve)
 import Haskoin (btcRegTest)
 import Haskoin.Store.Database.BlockIndex (ModeChanged (..), settleBlockMode)
+import Haskoin.Store.Database.Merge (balanceOperator, historyOperator)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     columnFamilyConfig,
@@ -71,22 +73,17 @@ spec = describe "the version of the database" $ do
       forM_ [False, True] $ \replaceOld -> do
         versionStep replaceOld Nothing `shouldBe` KeepDatabase
         versionStep replaceOld (Just currentVersion) `shouldBe` KeepDatabase
-    it "replaces a database of an older version with --replace-old-database, and refuses it without" $
-      forM_ older $ \v -> do
+    it "replaces a database of any other version with --replace-old-database, and refuses it without" $
+      forM_ (older <> newer) $ \v -> do
         versionStep True (Just v) `shouldBe` ReplaceDatabase v
         versionStep False (Just v) `shouldBe` RefuseDatabase v
-    it "refuses a database of a newer version, setting or not" $
-      forM_ [(r, v) | r <- [False, True], v <- newer] $ \(replaceOld, v) ->
-        versionStep replaceOld (Just v) `shouldBe` RefuseDatabase v
-    it "says what to do: the setting for an older database, and that it never deletes a newer one" $ do
+    it "says what to do for older and newer databases" $ do
       forM_ older $ \v ->
         versionRefusal False v `shouldSatisfy` \said ->
           all (`isInfixOf` said) ["older", "--replace-old-database", "REPLACE_OLD_DATABASE", "Nothing was changed"]
-      forM_ newer $ \v -> do
+      forM_ newer $ \v ->
         versionRefusal False v `shouldSatisfy` \said ->
-          "newer" `isInfixOf` said && not ("--replace-old-database" `isInfixOf` said)
-        versionRefusal True v `shouldSatisfy` \said ->
-          all (`isInfixOf` said) ["newer", "--replace-old-database", "never one that a newer release wrote"]
+          all (`isInfixOf` said) ["newer", "--replace-old-database", "REPLACE_OLD_DATABASE", "Nothing was changed"]
 
   describe "storedVersion" $ do
     it "finds none where there is no database, or an empty folder" $
@@ -145,6 +142,30 @@ spec = describe "the version of the database" $ do
         withoutLog now `shouldBe` withoutLog was
         withLayeredReader net 32 dir Nothing Nothing (\_ -> return ()) `shouldThrow` \e ->
           "mempool" `isInfixOf` ioeGetErrorString e
+    it "reads the version of a v2.3.0 database with unflushed spender merge records in its WAL" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        -- Store 2.0 to 2.3 had a merge operator on CF spender. Flushing
+        -- default after writing spender merge records creates an SST
+        -- ahead of the WAL: without a merge operator on spender during
+        -- read-only open, RocksDB fails WAL replay with Corruption.
+        let families23 =
+              [ ("spender", def {mergeOperator = Just historyOperator}),
+                ("balance", def {mergeOperator = Just balanceOperator}),
+                ("mempool", def),
+                ("mempool-addr", def),
+                ("merge-operators", def)
+              ]
+        withDBCF dir def {createIfMissing = True, createMissingColumnFamilies = True} families23 $ \db -> do
+          put db (encode VersionKey) (encode (24 :: Word32))
+          forM_ (take 1 (columnFamilies db)) $ \spenderCf -> do
+            mergeCF db spenderCf "outpoint-group-1" "\x01\x00\x00\x00\x00"
+            flush db Nothing
+            mergeCF db spenderCf "outpoint-group-2" "\x01\x00\x00\x00\x01"
+        was <- filesOf dir
+        length [() | f <- map fst was, ".log" `isSuffixOf` f] `shouldSatisfy` (> 1)
+        storedVersion dir `shouldReturn` Just 24
+        now <- filesOf dir
+        withoutLog now `shouldBe` withoutLog was
 
   describe "the mode of the block files" $ do
     it "is written for a new database, and accepted when it is the same" $

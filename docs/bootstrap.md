@@ -53,8 +53,9 @@ type `preparation`, with a `phase` for each line below but the first (`waiting-f
 | empty | no index of coin statistics, any other network | stops at once, naming the line `coinstatsindex=1` |
 
 Before this, the store reads the version of its database. A database of another version is refused and the
-store stops. One of an older version is deleted when `--replace-old-database` is given, and the store goes on
-with an empty database, which is a bootstrap ([block-files.md](block-files.md#a-database-of-another-version)).
+store stops. With `--replace-old-database`, a database of another version or one that cannot be opened is
+deleted and the store goes on with an empty database, which is a bootstrap
+([block-files.md](block-files.md#a-database-of-another-version)).
 
 The index of coin statistics (`coinstatsindex=1`, in both nodes) lets the node count its coins after a past
 block, which the check of the coins needs. The node's `hashblock` over ZeroMQ wakes the waits; they have no
@@ -152,9 +153,10 @@ compression, which the database uses too.
 
 **Why the large tables are written in C.** A Bitcoin bootstrap writes billions of rows, most of them of
 `addr-tx` and `spender`. Written one by one from Haskell, each would cost a foreign call and two pinned
-strings. The C writer makes each row where its record is, and Haskell works once for each file. The coins and
-the blocks, a few hundred million rows, are written row by row from Haskell, with their bytes made at their
-size (`unspentValBytes`, `addrOutRowBytes`).
+strings. The C writer makes each row where its record is, and Haskell works once for each file. The buckets
+of `addr-out` are also sorted and written in C outside GHC's heap, bounded by the memory budget so skewed
+address buckets stay within memory. The coins (`unspent`) and the blocks, a few hundred million rows, are
+written row by row from Haskell, with their bytes made at their size (`unspentValBytes`, `addrOutRowBytes`).
 
 **The genesis block.** The import indexes an output of the genesis block that pays an address. No network has
 one (their genesis blocks pay to a public key). A network that had one would stop the bootstrap rather than
@@ -196,8 +198,12 @@ some 0.6 to 0.8 TB on Bitcoin**, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the
-limit of the process's control group (a systemd `MemoryMax`) leaves,
-whichever is less (`readMachine` of `Haskoin.Store.Settled.Build.Machine`).
+limit of the process's control group (a systemd `MemoryMax` or a
+container's cgroup v2 root limit, counting reclaimable page cache)
+leaves, whichever is less (`readMachine` of
+`Haskoin.Store.Settled.Build.Machine`), capped at 1 GiB plus 320 MiB per
+processor with a 4 GiB floor (`bootstrapMemory` of
+`Haskoin.Store.Bootstrap`).
 **The peak is that budget and about a tenth more.** The fixed share on Bitcoin is about 1 GB (a bit for each
 output, and some 100 bytes for each block); a budget of 4 GB or more is advised there.
 

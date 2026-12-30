@@ -513,9 +513,8 @@ config c = do
         <> helpEnv
           "REPLACE_OLD_DATABASE"
           ( unwords
-              [ "Delete a database of an older version, which no migration converts, and build it again from",
-                "the node's files, as long as a first start; without it, the store refuses such a database.",
-                "A database of a newer version is always refused"
+              [ "Delete a database of another version, or one that cannot be opened, and build it again from",
+                "the node's files, as long as a first start; without it, the store refuses such a database"
               ]
           )
   pure Config {..}

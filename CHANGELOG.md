@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
+## [Unreleased]
+
+### Fixed
+
+- **Bootstrap memory during the coins and address-outputs step (`coinTables`)**:
+  sort and write `addr-out` buckets in C outside GHC's heap
+  (`haskoin_store_table_addr_outs`), schedule `addr-out` buckets under the
+  memory budget so skewed buckets run fewer at once or alone, and stream
+  `unspent` coin buckets strictly with bounded `ShortByteString` flushes
+  instead of retaining lazy lists of pinned byte strings.
+- **Bootstrap memory cap**: cap the bootstrap planning budget at
+  `1 GiB + 320 MiB * processors` (with a 4 GiB floor) so high-RAM machines
+  plan reasonably sized buckets instead of using half of host RAM.
+- **Container cgroup v2 memory detection**: check the cgroup v2 root
+  (`/sys/fs/cgroup/memory.max`) when `/proc/self/cgroup` reports `0::/` in a
+  private cgroup namespace, and count reclaimable page cache
+  (`active_file` + `inactive_file` from `memory.stat`) as available room.
+- **Bootstrap worker count**: read the capability count with
+  `getNumCapabilities` instead of `getNumProcessors` in `Prepare`, so
+  `+RTS -N<k>` bounds bootstrap concurrency.
+- **Read-only version check on Store 2 databases**: register a merge operator
+  for non-default column families (including Store 2's `spender`) during
+  `storedVersion`'s read-only open so databases with unflushed `spender` WAL
+  merge records cleanly report their version instead of failing with a false
+  RocksDB `Corruption` error.
+- **Database replacement with `--replace-old-database` / `REPLACE_OLD_DATABASE=true`**:
+  delete and rebuild the database whenever it is of a different version or
+  cannot be opened, without getting stuck trying to open or migrate an
+  incompatible database.
+
 ## [3.0.0] - 2026-12-17
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the

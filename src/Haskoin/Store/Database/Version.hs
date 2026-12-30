@@ -25,15 +25,13 @@
 --
 -- * __No database, or one of the current version__: it opens it. A new
 --   database is given the current version ('checkVersion').
--- * __An older version, and @--replace-old-database@__: the store deletes
+-- * __Another version, and @--replace-old-database@__: the store deletes
 --   the database and builds it again from the node's files, as on a first
 --   start ("Haskoin.Store.Prepare"). This is for a store that is updated
 --   unattended, such as the one of the Podman pod: without it, an update
 --   that changes the layout would leave a store that restarts for ever.
--- * __Any other version__: the store stops and changes nothing, with what
---   to do. A database of a newer version than the store's is always
---   refused, with the setting too: a newer release wrote it, and an older
---   one never deletes it.
+-- * __Any other version without the setting__: the store stops and changes
+--   nothing, with what to do.
 --
 -- = Reading the version without opening the database
 --
@@ -45,17 +43,19 @@
 -- they are, and reads the one key of the default family. Nothing of the
 -- data is written.
 --
--- The families that have a merge operator in the store's layout
--- ('Haskoin.Store.Database.Reader.layeredFamilyConfig') are opened with
--- it. A read-only open still reads the write-ahead log, into memory, and
--- a store that stops leaves the merge records of its last blocks there,
--- often in several log files, when other families were written to table
--- files since. Without the operator, RocksDB stops at the first merge
--- record, and refuses the database, since a family is ahead of where it
--- stopped (\"SST file is ahead of WALs\"), and the store did not
--- start. RocksDB may still start its own log of what it did
--- (@LOG@) again, and delete the table files that it had dropped from the
--- database before, as at any open.
+-- Each non-default family is opened with a merge operator: the one from
+-- the store's layout ('Haskoin.Store.Database.Reader.layeredFamilyConfig')
+-- if it has one, and 'Haskoin.Store.Database.Merge.historyOperator'
+-- otherwise (which covers families that had a merge operator in earlier
+-- releases, such as @spender@ in Store 2.0 to 2.3). A read-only open still
+-- reads the write-ahead log into memory, and a store that stops leaves the
+-- merge records of its last blocks there, often in several log files, when
+-- other families were written to table files since. Without an operator,
+-- RocksDB stops at the first merge record and refuses the database
+-- (\"SST file is ahead of WALs\" or \"Column family inconsistency\").
+-- Only the @default@ family is read here; RocksDB may still start its own
+-- log (@LOG@) again, and delete table files it had dropped before, as at
+-- any open.
 --
 -- 'checkVersion' still runs where the store opens its database
 -- ("Haskoin.Store.Manager.Fleet", "Haskoin.Store.Bootstrap"): it gives a
@@ -118,6 +118,7 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (allocaArray, peekArray, withArray, withArrayLen)
 import Foreign.Ptr (FunPtr, Ptr, nullPtr)
 import Foreign.Storable (peek, poke)
+import Haskoin.Store.Database.Merge (historyOperator)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), layeredFamilyConfig)
 import Haskoin.Store.Database.Types (VersionKey (..))
 import System.Directory (doesFileExist)
@@ -142,7 +143,7 @@ data VersionStep
   deriving (Eq, Show)
 
 -- | The decision, from whether the store was told to replace a database
--- of an older version (@--replace-old-database@) and the version that the
+-- of another version (@--replace-old-database@) and the version that the
 -- database records, if any ('storedVersion'). Pure: see the head of the
 -- module.
 versionStep :: Bool -> Maybe Word32 -> VersionStep
@@ -150,7 +151,7 @@ versionStep replaceOld = \case
   Nothing -> KeepDatabase
   Just v
     | v == currentVersion -> KeepDatabase
-    | v < currentVersion && replaceOld -> ReplaceDatabase v
+    | replaceOld -> ReplaceDatabase v
     | otherwise -> RefuseDatabase v
 
 -- | A database of another version than 'currentVersion': its version.
@@ -164,11 +165,9 @@ instance Exception VersionRefused where
   displayException (VersionRefused v) = versionRefusal False v
 
 -- | Why a store refuses a database of this version, and what to do, given
--- whether it runs with @--replace-old-database@: an older database can be
--- replaced with it, and a newer one is never deleted, which the text says
--- when the setting is on.
+-- whether it runs with @--replace-old-database@.
 versionRefusal :: Bool -> Word32 -> String
-versionRefusal replaceOld v
+versionRefusal _ v
   | v < currentVersion =
       unwords
         [ found "older",
@@ -178,18 +177,12 @@ versionRefusal replaceOld v
           "or remove the database folder, or point the store at a new data directory (--dir)."
         ]
   | otherwise =
-      unwords $
+      unwords
         [ found "newer",
           "a later release of haskoin-store wrote it. Nothing was changed.",
-          "Run that release, or remove the database folder, or point the store at a new data directory",
-          "(--dir), and let the store build it again."
+          "Run that release, start with --replace-old-database (REPLACE_OLD_DATABASE=true) to delete it and",
+          "build it again, or remove the database folder, or point the store at a new data directory (--dir)."
         ]
-          <> [ unwords
-                 [ "--replace-old-database deletes only a database of an older version,",
-                   "never one that a newer release wrote."
-                 ]
-             | replaceOld
-             ]
   where
     found which =
       unwords
@@ -237,14 +230,21 @@ storedVersion dir = do
           (failing "list the column families of" (c_list_families opts path countPtr))
           (\list -> peek countPtr >>= c_list_families_destroy list)
           (\list -> peek countPtr >>= \count -> peekArray (fromIntegral count) list >>= act)
-    -- the options of each family: the database's own, with the merge
-    -- operator of the family in the store's layout, if it has one
+    -- the options of each family: the database's own, with its merge
+    -- operator in the store's layout or 'historyOperator' for any other
+    -- non-default family (such as @spender@ in Store 2.0 to 2.3), so
+    -- read-only WAL replay accepts unflushed merge records in any family
     withFamilyOptions opts names act = go [] names
       where
         go acc [] = act (reverse acc)
         go acc (name : rest) = do
           family <- peekCString name
-          case lookup family (layeredFamilyConfig False) >>= (.mergeOperator) of
+          let mergeOp = case lookup family (layeredFamilyConfig False) >>= (.mergeOperator) of
+                Just op -> Just op
+                Nothing
+                  | family == "default" -> Nothing
+                  | otherwise -> Just historyOperator
+          case mergeOp of
             Nothing -> go (opts : acc) rest
             Just op ->
               bracket c_options_create c_options_destroy $ \o -> do

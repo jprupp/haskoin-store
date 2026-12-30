@@ -54,10 +54,11 @@
 -- Before it looks at the data, the store reads the version of its
 -- database and decides what to do with it ('settleVersion', with the
 -- decision of "Haskoin.Store.Database.Version"): keep it, refuse it and
--- stop, or, for one of an older version with @--replace-old-database@,
--- delete it and prepare as for an empty database, which is a bootstrap.
--- Every report of the preparation then says why the database is built
--- again, as for a bootstrap that did not end.
+-- stop, or, when @--replace-old-database@ is given and the database is of
+-- another version or cannot be opened, delete it and prepare as for an
+-- empty database, which is a bootstrap. Every report of the preparation
+-- then says why the database is built again, as for a bootstrap that did
+-- not end.
 --
 -- Once the database is accepted, kept or replaced, and before anything
 -- else, the store tells systemd that it has started ('acceptDatabase',
@@ -136,17 +137,16 @@ module Haskoin.Store.Prepare
   )
 where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (Exception (..), throwIO, try)
+import Control.Exception (Exception (..), IOException, throwIO, try)
 import Control.Monad (void, when)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import GHC.Conc (getNumProcessors)
 import Haskoin (BlockHeight, Network (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint, describeEndpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
@@ -386,7 +386,9 @@ replacedFolder folder = folder </> "db-replaced"
 
 -- | Decide what to do with the database in the folder of a network by its
 -- version, given @--replace-old-database@, and do it: see the head of the
--- module. First delete what a replacement cut short left. Gives why the
+-- module. First delete what a replacement cut short left. When
+-- @--replace-old-database@ is on and the database cannot be opened or is
+-- of another version, delete it and build it again. Gives why the
 -- database is built again, if it is replaced; throws t'DatabaseRefused',
 -- having changed nothing, if it is refused.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
@@ -397,28 +399,48 @@ settleVersion logger replaceOld folder = do
   when left $ do
     logWarn logger "A database that was being replaced was not wholly deleted: the store deletes the rest"
     removePathForcibly aside
-  found <- storedVersion dir
-  case versionStep replaceOld found of
-    KeepDatabase -> pure []
-    RefuseDatabase v -> throwIO (DatabaseRefused (T.pack (versionRefusal replaceOld v)))
-    ReplaceDatabase v -> do
-      let why =
-            T.unwords
-              [ "The database was of version",
-                T.pack (show v) <> ",",
-                "older than version",
-                T.pack (show currentVersion),
-                "that this store runs on, and --replace-old-database is on"
-              ]
-      logWarn logger . T.unwords $
-        [ why <> ":",
-          "the store deletes the database and builds it again from the node's files,",
-          "which takes as long as a first start"
-        ]
-      -- one step, after which no store opens it; then the deletion
-      renameDirectory dir aside
-      removePathForcibly aside
-      pure [why]
+  try (storedVersion dir) >>= \case
+    Left (e :: IOException)
+      | replaceOld -> do
+          let why =
+                T.unwords
+                  [ "The database could not be opened (" <> T.pack (displayException e) <> "),",
+                    "and --replace-old-database is on"
+                  ]
+          replaceDatabase logger dir aside why
+      | otherwise -> throwIO e
+    Right found ->
+      case versionStep replaceOld found of
+        KeepDatabase -> pure []
+        RefuseDatabase v -> throwIO (DatabaseRefused (T.pack (versionRefusal replaceOld v)))
+        ReplaceDatabase v -> do
+          let relation = if v < currentVersion then "older" else "newer"
+              why =
+                T.unwords
+                  [ "The database was of version",
+                    T.pack (show v) <> ",",
+                    relation,
+                    "than version",
+                    T.pack (show currentVersion),
+                    "that this store runs on, and --replace-old-database is on"
+                  ]
+          replaceDatabase logger dir aside why
+
+-- | Deletes an existing database folder in one rename step and removes
+-- the renamed copy, logging why it is replaced.
+replaceDatabase :: Logger -> FilePath -> FilePath -> Text -> IO [Text]
+replaceDatabase logger dir aside why = do
+  logWarn logger . T.unwords $
+    [ why <> ":",
+      "the store deletes the database and builds it again from the node's files,",
+      "which takes as long as a first start"
+    ]
+  -- one step, after which no store opens it; then the deletion
+  exists <- doesDirectoryExist dir
+  when exists $ do
+    renameDirectory dir aside
+    removePathForcibly aside
+  pure [why]
 
 -- | The first step of the preparation: delete what a bootstrap cut short
 -- left ('clearMarked'), then keep, replace or refuse the database by its
@@ -444,10 +466,22 @@ acceptDatabase logger replaceOld folder ready = do
 prepare :: PrepareConfig -> IO ()
 prepare cfg = do
   again <- acceptDatabase cfg.logger cfg.replaceOld cfg.folder cfg.ready
-  let rebuild = case again of
+  (state, extra) <-
+    try (databaseState cfg.net cfg.folder) >>= \case
+      Right s -> pure (s, [])
+      Left (e :: IOException)
+        | cfg.replaceOld -> do
+            let why =
+                  T.unwords
+                    [ "The database could not be opened (" <> T.pack (displayException e) <> "),",
+                      "and --replace-old-database is on"
+                    ]
+            (EmptyDatabase,) <$> replaceDatabase cfg.logger (cfg.folder </> "db") (replacedFolder cfg.folder) why
+        | otherwise -> throwIO e
+  let rebuild = case again <> extra of
         [] -> Nothing
         whys -> Just (T.intercalate "; " whys)
-  databaseState cfg.net cfg.folder >>= \case
+  case state of
     HasData -> logInfo cfg.logger "The database has data: the store follows its node from its best block"
     EmptyDatabase -> do
       logInfo cfg.logger "The database is empty: the store asks its node whether it has the chain"
@@ -531,7 +565,7 @@ prepare cfg = do
     build said = do
       cfg.report said
       shared <- nodeFolder cfg.net cfg.node.rpc cfg.node.blocks >>= either (throwIO . PrepareFailed . T.pack) pure
-      processors <- getNumProcessors
+      processors <- getNumCapabilities
       let settings =
             Settings
               { net = cfg.net,
