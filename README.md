@@ -104,18 +104,6 @@ Quadlet files, which need Podman 5.6. Nix and from source have a native
 installer of their own, with no containers.
 [docs/installing.md](docs/installing.md) has all four ways.
 
-### Building and testing
-
-```sh
-haskell-dev test    # build, then run all the tests
-haskell-dev docs    # build the documentation and check its comments
-```
-
-`haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools).
-[docs/development.md](docs/development.md) has the set-up, the benchmarks and
-how to contribute; [docs/testing.md](docs/testing.md) what each kind of test
-proves.
-
 ## Quick start
 
 Install it ([Installing](#installing)), then ask the store how it is:
@@ -520,8 +508,7 @@ Haskoin Store is three Haskell packages, each in its own repository:
   API (`Haskoin.Store.Api.Client`). Use it to talk to a Haskoin Store server
   from Haskell: it has no database.
 
-A change to the wire format is made in haskoin-client, released, and then
-picked up here. haskoin-client also holds every endpoint of the API as a value of
+haskoin-client defines every endpoint of the API as a value of
 [warpy](https://github.com/jprupp/warpy) (`Haskoin.Store.Api`): its path,
 parameters, body, answer and documentation. The client renders its requests
 from those values, the server makes its routes of them with
@@ -530,9 +517,8 @@ is generated from them, so the three cannot disagree.
 
 ## Development
 
-Pull requests are welcome. [docs/development.md](docs/development.md) has the
-set-up, the benchmarks, the releases and the rules for a change;
-[docs/testing.md](docs/testing.md) what each kind of test proves.
+See [development](docs/development.md) for Store benchmarks, profiling and releases.
+The [testing guide](docs/testing.md) explains what each test covers.
 
 ## Related projects
 

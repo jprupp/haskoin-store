@@ -2,20 +2,8 @@
 
 Read this when you build, run or write tests.
 
-- Build: `haskell-dev build`
-- All tests: `haskell-dev test`
-- One spec: `haskell-dev test Fleet.Redis` (a word of the module name;
-  `--match "/Haskoin.Store.Integration/Regtest Bitcoin Core/"` narrows it)
-- Documentation: `haskell-dev docs`
-- `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
-  shared with the other packages, and not a file of this repository. It must
-  be on the `PATH`. Its settings for this package are in `haskell-dev.toml`.
-  A change to the script itself is a change to jprupp/tools.
-- `stack build`, `stack test`, `stack haddock` and `stack bench` are the
-  release build. Do not mix them with `haskell-dev` in one checkout
-  ([testing.md](../testing.md), tier 3).
-- `haskell-dev` builds without optimisation. Never time the store with it:
-  the benchmarks run with `stack bench`, as the README says.
+See [testing.md](../testing.md) for commands and test tiers.
+
 - Compare the timings of two test runs only back to back, the old binary
   beside, on a quiet machine: another suite at once doubles the run, and
   the virtual machines of `ci-local` add half. `taskset` does not pin the

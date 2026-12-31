@@ -92,14 +92,9 @@ section of the home.
 | The checks of `/health`, metrics, `/dbstats`, memory, logs | [monitoring.md](monitoring.md) |
 | Troubleshooting an install | [installing.md](installing.md#troubleshooting) |
 
-## Notes for Claude
+## Notes for agents
 
-`docs/claude/` holds the procedures and reference for agents
-([index](claude/README.md)); they are written for agents, not as
-pages of this set: [build-and-test.md](claude/build-and-test.md),
-[concurrency-rules.md](claude/concurrency-rules.md),
-[node-files.md](claude/node-files.md) and
-[release-and-style.md](claude/release-and-style.md).
+See the [index of Store development notes](claude/README.md).
 
 ## Words used on every page
 

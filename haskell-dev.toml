@@ -1,21 +1,11 @@
-# What sets haskoin-store apart for haskell-dev, the development loop of
-# https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
+builder = "nix"
+werror = true
+test-timing = true
 
 # The test processes run at once, where `--jobs` is not given, and never
 # more than the machine has processors. Most of these tests drive nodes and
 # a Redis. Measure again before changing the count: the best
 # one depends on what the tests cost, not on the machine alone.
-# The project's own checks build with Nix: every `haskell-dev build`, `test`
-# and `docs` runs Cabal in the development shell of the flake of
-# jprupp/haskoin. `--stack` runs one of them with Stack instead, which is
-# what the release tests do.
-builder = "nix"
-
-werror = true
-
-# and warn of an added sleep or clock read in a test
-test-timing = true
-
 test-jobs = 12
 
 # The spec modules that take most of the time of the tests. Each of their

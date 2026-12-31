@@ -5,9 +5,6 @@ documentation.
 
 ## The nodes at a release
 
-"Always pin the latest node version whenever we release haskoin-store."
-(the owner, 2026-12-07). In practice, before a release:
-
 - Find the newest stable release of Bitcoin Core and of Bitcoin Cash Node
   from the projects' own sites (`bitcoincore.org`, `bitcoincashnode.org`
   with its GitLab and its `announcements` repository). No release
@@ -20,11 +17,6 @@ documentation.
 
 ## Database migrations
 
-"We may need those years from now. Since it takes only 22 minutes to
-initialise, or perhaps a little more on groot, we don't need migrations
-anymore." (the owner, 2026-12-26; it replaces his rule of 2026-12-08, which
-asked for them after 3.0.0.) In practice:
-
 - A change of the layout of the database (`storeVersion` of
   `Haskoin.Store.Database.Schema`) raises the version and says so in the
   CHANGELOG. It comes with no migration.
@@ -34,33 +26,13 @@ asked for them after 3.0.0.) In practice:
 - If first builds become slow again, ask the owner whether migrations are
   needed.
 
-## Keep the documentation up to date with every change
+## Changes across files
 
-Every change to this repository must update all the documentation it affects,
-in the same commit or pull request. A change is not finished until its
-documentation is. Before you finish, check each of these and update what the
-change touches:
-
-- `README.md`: features, installation steps, examples, configuration,
-  tutorials, module overview and caveats. Code examples must still compile
-  against the new code, and version numbers in examples must name the current
-  release.
-- `CHANGELOG.md`: describe the change under the next version.
-- The API reference (`/openapi.json`) is generated from the
-  endpoint definitions of haskoin-client (`Haskoin.Store.Api`). Update them
-  there whenever an endpoint, a parameter, a response field or an error
-  changes.
-- The configuration tables in `README.md`: keep them in step with the options
-  and environment variables in `app/Main.hs`.
-- Haddock in `src` and `app`: add it for every new declaration, and fix
-  comments that the change made wrong.
-
-The data types, their encodings, the endpoint definitions and the API client
-are in haskoin-client (`Haskoin.Store.*`), another repository. A change to them
-is made there and merged first; the submodules of jprupp/haskoin bring it here.
-
-If a change needs no documentation update, say so explicitly when you report
-the change, with the reason.
+- Keep the common options in `README.md` and the full tables in `docs/configuration.md` in step with
+  the options and environment variables in `app/Main.hs`.
+- The data types, encodings, endpoint definitions and API client live in haskoin-client
+  (`Haskoin.Store.*`). Change `Haskoin.Store.Api` for any change to the generated `/openapi.json`,
+  including errors. Test the packages together and merge the client first.
 
 ## How to write documentation here
 
@@ -86,10 +58,3 @@ speed. The rules:
 - Say how a claim is known with the four words of `docs/README.md`: by
   construction, checked, sampled, tested.
 - A new page is added to the table of `docs/README.md`.
-
-## Checks
-
-Build the documentation with `haskell-dev docs` and make sure it has no
-warnings about broken markup. The command ends with a check of the comments:
-a change must add nothing to what that check reports. A real problem is
-fixed in the comment.

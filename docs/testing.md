@@ -45,10 +45,10 @@ The Nix check has no shares: it runs the whole suite in one process.
 
 | Tier | Command | Needs | When |
 | --- | --- | --- | --- |
-| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run other programs | while editing |
+| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools | while editing |
 | [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | before a commit |
-| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | at the code freeze of a release |
-| [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
+| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, jprupp/tools, Podman | release freeze |
+| [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | as tier 1 | before each push to `master` |
 | [5. The suite on Ubuntu](#5-the-suite-on-ubuntu-in-a-virtual-machine-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | at the code freeze of a release |
 | [6. The suite built by Nix](#6-the-suite-built-by-nix) | `nix build '.?submodules=1#haskoin-store'` | Nix with flakes | to test a commit without Stack |
 | [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | Stack | after a change to the mirror |
@@ -66,18 +66,15 @@ haskell-dev test --match "/Haskoin.Store.Integration/Regtest Bitcoin Core/"
 haskell-dev test --seed 12345        # the same random cases again
 ```
 
-`haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools), which [development.md](development.md)
-says how to put on the `PATH`. By the `builder = "nix"` of `haskell-dev.toml` it builds with Cabal in the development
-shell of the flake. `test` builds the development build first, then runs each spec whose module name holds a word
-given, in processes of its own. `--match` takes a path of `describe` names between slashes, and runs it in one process
-with hspec's usual output.
+See the [workspace guide](https://github.com/jprupp/haskoin/blob/master/DEVELOPMENT.md)
+for setup. A word selects modules by name. `--match` selects a path of hspec groups
+and runs it in one process.
 
 **What it proves:** the tests you named pass on the development build. Nothing about the rest of the suite, nor about
 the code with optimisation, which is what users run.
 
-**Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless Podman for the specs that start a node or
-Valkey; without it, those tests fail. (Run by itself, the test program leaves them pending; `haskell-dev` sets
-`TESTBED_NO_SKIP=1`.)
+**Needs:** Nix with flakes and jprupp/tools on the `PATH`. The development shell supplies
+both nodes and Valkey. By default a missing program fails the test (`TESTBED_NO_SKIP=1`).
 
 To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Web.Paging/"
 --times`. `--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each
@@ -115,9 +112,6 @@ of the checks between releases.
 Ubuntu's libraries (tier 5), nor an installation (tier 7). The build from source with Stack on a fresh system is tried
 in tier 5 only; no virtual machine of tier 7 builds with Stack.
 
-Do not run `stack build` or `stack test` in the same checkout as `haskell-dev`: with no source changed, Stack keeps
-the objects of the other flags ([development.md](development.md)).
-
 ## 4. The gate before a push
 
 Between releases, before each push to `master`, the maintainer runs, in this order:
@@ -142,12 +136,11 @@ to the flake or to the pins may add:
 
 `ci-local` of [jprupp/tools](https://github.com/jprupp/tools) builds the store with Stack, runs the suite and builds
 the documentation on Ubuntu 26.04, with the C libraries that Ubuntu packages, on this machine. With `--vm` it does so
-in a virtual machine made from Ubuntu's cloud image; without it, in a rootless Podman container, where the tests run
-Podman inside Podman.
+in a virtual machine made from Ubuntu's cloud image. Run this from the Store repository.
 
 ```sh
 ci-local --vm --job os --apt "libsecp256k1-dev pkg-config zlib1g-dev" \
-  --docs ~/Source/haskoin/repos/haskoin-store
+  --docs .
 ```
 
 Its README, in jprupp/tools, gives every option. One machine is kept for each kind of job, so its caches stay between
@@ -221,10 +214,6 @@ updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is rea
 before it builds one.
 
 **Needs:** Nix with flakes on.
-
-`haskell-dev test --nix` (and `docs --nix`) is the loop of work on the same kind of build: the store at `-O0` against
-the libraries of the shipped store, run from the checkout as under Stack ([nix.md](nix.md), "haskell-dev with Nix",
-with its times beside Stack's).
 
 ## The model checker of the mirror
 
