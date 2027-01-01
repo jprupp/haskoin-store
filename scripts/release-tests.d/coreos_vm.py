@@ -20,7 +20,6 @@ user (the script itself is served from this computer: the checkout's, which GitH
 
 import json
 import re
-import shlex
 import subprocess
 import time
 

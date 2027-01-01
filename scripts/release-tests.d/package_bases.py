@@ -8,7 +8,6 @@ folder. Every image is verified against the checksum the distribution publishes 
 the stable stream's metadata names the image and its checksums, verified before and after the decompression.
 """
 
-import hashlib
 import re
 import subprocess
 from pathlib import Path
