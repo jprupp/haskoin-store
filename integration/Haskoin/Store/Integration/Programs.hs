@@ -50,4 +50,4 @@ curl = haskoin "curl" "curl"
 -- repository (its @scripts\/check-nix-pins@ compares
 -- the versions with those of the flake as it is).
 haskoin :: String -> String -> Program
-haskoin package = flake ("github:jprupp/haskoin/965c62c3b7e1327c584b839f6ebcda009cc8c20f#" <> package)
+haskoin package = flake ("github:jprupp/haskoin/84ce34311fd8153e334e4cd8e0dcf5fa72b5f723#" <> package)
