@@ -16,7 +16,7 @@ few lines of the system's configuration.
    The layouts are those of the pod:
    all three here, or a Redis or Valkey elsewhere (`redis`), or the store alone (`node.rpc`, `node.blocks`).
 2. The flake's check `nixos-module-eval` evaluates the module with all six networks enabled;
-   `scripts/release-tests nixos-native` runs it in a NixOS 26.11 machine of NixOS's own test framework.
+   `scripts/release-tests nixos-native` boots it in a NixOS 26.11 qcow2 virtual machine image built by Nix.
 3. The module is the NixOS way. On other systems, use the Podman pod or build with Stack
    ([installing.md](installing.md)).
 

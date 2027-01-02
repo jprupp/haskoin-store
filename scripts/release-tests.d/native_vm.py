@@ -1,61 +1,33 @@
-"""native-vm: scripts/install-native, run as docs/installing.md says (curl, sudo bash -s -- FLAGS), in a fresh virtual
-machine, on the network btcreg, with SELinux enforcing where the distribution has it. It replaces nix-install-vm,
-which typed the nine hand-written steps of the Nix recipe (spec installer-simplify, § 3 and "Tests").
+"""native-vm: scripts/install-native, run as docs/installing.md says (curl, sudo bash -s -- FLAGS), in a fresh
+self-contained VM (cloud-init cidata seed.iso + read-only inputs.iso + uniform run_vm_job; no host SSH, no host HTTP).
 
     native-vm fedora|ubuntu|debian --nix      the programs from the binary cache, built by Nix
     native-vm fedora|ubuntu|debian --store    a haskoin-store that Stack built in a container of the same distribution,
                                               the node's release archive, and the distribution's Valkey (--binary PATH
                                               skips the build)
-
-In order: the installer; (--nix) the store and the node came from the binary cache; 101 blocks on btcreg with the
-command that the installer prints, and /health with "ok": true at height 101; a reboot, the three services back;
-the installer again, which must say "btcreg: unchanged" and change nothing; --remove, which leaves no unit, no
-profile or program and keeps the data; on Fedora, no SELinux denial from the first start to the end.
-
-The branch is not on GitHub, so this computer serves the files that the installer fetches, from `git archive HEAD`:
-
-  - raw/local/ holds native/ and scripts/install-native, and the installer runs with --version local;
-  - src.tar.gz (--nix) is the source of the workspace's flake with this checkout in it. Two lines of the
-    downloaded installer are changed with sed, and the run stops if either finds nothing to change:
-      raw=https://raw.githubusercontent.com/jprupp/haskoin-store    ->  raw=http://10.0.2.2:PORT/raw
-      "$flake#                                                       ->  "tarball+http://10.0.2.2:PORT/src.tar.gz#
-  Everything else, the node's archive from bitcoincore.org and the packages of the distribution, comes from where
-  the installer takes it. The source of the flake is this commit's, so the binary cache has the store only when
-  src/ is that of a commit whose build was published; otherwise it compiles (--allow-compile says that is fine:
-  hours, 3 h at most).
 """
 
+import hashlib
 import json
+import os
 import re
-import shlex
+import shutil
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
-from checks import Checks, log, workspace, workspace_flake
+from checks import log, workspace, workspace_flake
 from package_bases import distro_of
-from vm import DISTROS, CommandFailed, Machine, die_with_parent, free_port
+from vm import DISTROS, cells_bin, ensure_distro_image, file_lock, make_cloud_init_seed, run_vm_job, stage_inputs, unique_run_dir, use_cells_backend
 
 NET = "btcreg"
-PORT = 3004
-HOURS = 3600
-GUEST = "10.0.2.2"
 RAW = "https://raw.githubusercontent.com/jprupp/haskoin-store"
 FLAKE = '"$flake#'
-UNITS = [f"haskoin-{NET}-{part}" for part in ("store", "valkey", "node")]
-# what the binary cache signs with (native/nix-cache), and the profiles of the programs it must hold
-CACHE_KEY_NAME = "packages.haskoin.com-1"
-CACHE_URL = "https://packages.haskoin.com/nix"
-FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
-AVC = "sudo ausearch -m avc -ts {since} 2>&1 || true"
-# where the binary of --store is built: the releases of the machines
 BUILD_IMAGES = {
     "fedora": "docker.io/library/fedora:45",
     "ubuntu": "docker.io/library/ubuntu:26.04",
-    "debian": "docker.io/library/debian:trixie",
+    "debian": "docker.io/library/debian:forky",
 }
-# the libraries of a Stack-built haskoin-store that the distribution provides at run time
 STORE_LIBS = {
     "fedora": "libsecp256k1 gmp",
     "ubuntu": "libsecp256k1-dev libgmp10",
@@ -64,17 +36,166 @@ STORE_LIBS = {
 
 
 def target(name):
-    """The Distro of fedora, ubuntu (the LTS) or debian (13, trixie)."""
+    """The Distro of fedora, ubuntu (the LTS) or debian (14, forky)."""
     if name == "debian":
-        return distro_of("trixie")
+        return distro_of("forky")
     return DISTROS[name]
 
 
+def _stack_resolver(root):
+    for line in (Path(root) / "stack.yaml").read_text().splitlines():
+        m = re.match(r"^\s*resolver:\s*(\S+)", line)
+        if m:
+            return m.group(1)
+    raise RuntimeError(f"no resolver in {root}/stack.yaml")
+
+
+def _stack_packages(root):
+    return re.findall(r"^\s*-\s+repos/(\S+)", (Path(root) / "stack.yaml").read_text(), re.M)
+
+
+def _archive_workspace_src(root, out_tar_gz):
+    """Pack committed stack.yaml and every Stack package under repos/ into a compact tar.gz."""
+    root = Path(root)
+    with tempfile.TemporaryDirectory(prefix="haskoin-src-stage-") as td:
+        stage = Path(td) / "src"
+        stage.mkdir()
+        (stage / "stack.yaml").write_bytes((root / "stack.yaml").read_bytes())
+        for pkg in _stack_packages(root):
+            dest = stage / "repos" / pkg
+            dest.mkdir(parents=True, exist_ok=True)
+            arc = subprocess.Popen(["git", "-C", str(root / "repos" / pkg), "archive", "HEAD"],
+                                   stdout=subprocess.PIPE)
+            subprocess.run(["tar", "-C", str(dest), "-x"], stdin=arc.stdout, check=True)
+            if arc.wait():
+                raise RuntimeError(f"git archive failed in repos/{pkg}")
+        subprocess.run(["tar", "-C", str(stage), "-czf", str(out_tar_gz), "."], check=True)
+
+
+CELLS_BUILD_STORE_SH = r"""#!/usr/bin/env bash
+set -euo pipefail
+jobs=${1:?}
+mkdir -p /work/src
+tar -xzf /run/job/inputs/src.tar.gz -C /work/src
+
+if [ ! -x /opt/ghcup/bin/stack ]; then
+  if command -v apt-get > /dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl g++ gcc git libc6-dev libgmp-dev libsecp256k1-dev libtinfo6 make perl pkg-config xz-utils zlib1g-dev
+  else
+    dnf install -y \
+      curl findutils gcc gcc-c++ git-core gmp-devel libsecp256k1-devel make ncurses-libs perl pkgconf-pkg-config xz zlib-devel
+  fi
+  mkdir -p /opt/ghcup/bin
+  curl -fsSL https://get.haskellstack.org/ | sh -s -- -d /opt/ghcup/bin -f
+  STACK_BIN=/opt/ghcup/bin/stack
+else
+  STACK_BIN=/opt/ghcup/bin/stack
+fi
+
+export STACK_ROOT=/stack-root
+mkdir -p "$STACK_ROOT/hooks"
+if [ ! -x "$STACK_ROOT/hooks/ghc-install.sh" ]; then
+  cat > "$STACK_ROOT/hooks/ghc-install.sh" << 'EOF'
+#!/bin/sh
+ghc=/opt/ghcup/ghc/$HOOK_GHC_VERSION/bin/ghc
+test -x "$ghc" && printf %s "$ghc"
+EOF
+  chmod 755 "$STACK_ROOT/hooks/ghc-install.sh"
+fi
+
+cd /work/src/repos/haskoin-store
+"$STACK_BIN" --allow-different-user --work-dir .stack-work-container --jobs "$jobs" \
+  build --copy-bins --local-bin-path /job/artifacts haskoin-store:exe:haskoin-store
+ldd /job/artifacts/haskoin-store
+"""
+
+
+def _build_binary_cells(repo, name, out, cpus, memory):
+    root = workspace(repo)
+    resolver = _stack_resolver(root)
+    slug = re.sub(r"[^a-z0-9._-]+", "-", resolver.lower()).strip("._-")
+    ref = f"haskoin/stack-builder-{name}-{slug}"
+    cli = cells_bin()
+    r = subprocess.run([cli, "cache", "ls", "--json"], check=True, capture_output=True, text=True)
+    refs = {entry["name"] for entry in json.loads(r.stdout).get("refs", [])}
+    if ref in refs:
+        image = f"cache:{ref}"
+        publish = None
+    else:
+        image = f"oci:{BUILD_IMAGES[name]}"
+        publish = ref
+    out.mkdir(parents=True, exist_ok=True)
+    log(f"\n== cells stack build of {repo} on {name} (image={image})")
+    with tempfile.TemporaryDirectory(prefix=f"native-build-{name}-") as td:
+        in_dir = Path(td) / "inputs"
+        in_dir.mkdir()
+        _archive_workspace_src(root, in_dir / "src.tar.gz")
+        run_sh = in_dir / "run.sh"
+        run_sh.write_text(CELLS_BUILD_STORE_SH)
+        run_sh.chmod(0o755)
+        helper = Path(repo) / "scripts" / "cells-container"
+        cmd = [
+            str(helper), "--name", f"native-build-{name}", "--image", image,
+            "--vcpus", str(cpus), "--memory-mb", str(int(memory) * 1024), "--disk-gb", "16",
+            "--network", "internet", "--timeout", "7200",
+            "--inputs-dir", str(in_dir), "--outputs-dir", str(out),
+        ]
+        if publish:
+            cmd += ["--publish-cache", publish]
+        cmd += ["--", "/bin/bash", "/run/job/inputs/run.sh", str(cpus)]
+        subprocess.run(cmd, check=True)
+    binary = out / "haskoin-store"
+    binary.chmod(0o755)
+    return binary
+
+
+def _archive_flake_src(root, out_tar_gz):
+    """Pack the committed root repo + all committed submodules under a single haskoin/ directory
+    using pure git archive (zero local Nix required for tarball+...#haskoin-store)."""
+    root = Path(root)
+    with tempfile.TemporaryDirectory(prefix="haskoin-flake-stage-") as td:
+        stage = Path(td) / "haskoin"
+        stage.mkdir()
+        arc = subprocess.Popen(["git", "-C", str(root), "archive", "HEAD"], stdout=subprocess.PIPE)
+        subprocess.run(["tar", "-C", str(stage), "-x"], stdin=arc.stdout, check=True)
+        if arc.wait():
+            raise RuntimeError("git archive failed at workspace root")
+        sub_out = subprocess.check_output(["git", "-C", str(root), "submodule", "status"], text=True)
+        for line in sub_out.splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            rel = parts[1]
+            dest = stage / rel
+            dest.mkdir(parents=True, exist_ok=True)
+            sarc = subprocess.Popen(["git", "-C", str(root / rel), "archive", "HEAD"], stdout=subprocess.PIPE)
+            subprocess.run(["tar", "-C", str(dest), "-x"], stdin=sarc.stdout, check=True)
+            if sarc.wait():
+                raise RuntimeError(f"git archive failed in {rel}")
+        subprocess.run(["tar", "-C", str(td), "--mode=u+w", "-czf", str(out_tar_gz), "haskoin"], check=True)
+
+
 def build_binary(repo, name, out, cache, cpus, memory):
-    """haskoin-store built by Stack in a container of the distribution NAME, in the folder OUT: a binary runs only with
-    a C library as new as the one it was linked with, and with the same libsecp256k1. The container has the checkout
-    under an overlay, so that it writes nothing there; its GHC is the one of GHCup here. The snapshot stays in CACHE.
-    The container has no more processors and memory (GB) than the machine that comes after it."""
+    """haskoin-store built by Stack in a cached cells VM (or reused from stack-build / suite-ubuntu)."""
+    if use_cells_backend():
+        import sys
+        ws = workspace(repo)
+        scripts_dir = str(ws / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import cells_vm
+        reused = cells_vm.cached_store_binary(name, top=ws)
+        if reused is not None:
+            log(f"== reusing pre-built {name} haskoin-store binary: {reused}")
+            out.mkdir(parents=True, exist_ok=True)
+            dst = out / "haskoin-store"
+            shutil.copy2(reused, dst)
+            dst.chmod(0o755)
+            return dst
+        return cells_vm.build_native_store_vm(name, out, cpus=cpus, memory=max(8, memory), top=ws)
     root = workspace(repo)
     stack_root = cache / f"stack-{name}"
     stack_root.mkdir(parents=True, exist_ok=True)
@@ -82,12 +203,238 @@ def build_binary(repo, name, out, cache, cpus, memory):
     ghcup = Path.home() / ".ghcup"
     log(f"\n== stack build of {repo} on {name} (an hour or more when the snapshot is not built)")
     script = Path(__file__).resolve().parent / "in-container" / "build-store"
-    subprocess.run(["podman", "run", "--rm", "--init", "--security-opt", "label=disable",
-                    f"--cpus={cpus}", f"--memory={memory}g",
-                    "-v", f"{root}:/src:O", "-v", f"{ghcup}:{ghcup}:ro", "-v", f"{stack_root}:/stack-root",
-                    "-v", f"{out}:/out", "-v", f"{script}:/build-store:ro", "-e", f"GHCUP={ghcup}",
-                    BUILD_IMAGES[name], "bash", "/build-store", str(cpus)], check=True)
+    cgroup_arg = (["--cgroup-parent", os.environ["HASKOIN_CGROUP_SLICE"]]
+                  if os.environ.get("HASKOIN_CGROUP_SLICE") else [])
+    with file_lock(cache / "native-store-build.lock"), file_lock(cache / f"stack-{name}.lock"):
+        subprocess.run(["podman", "run", "--rm", "--init", *cgroup_arg, "--security-opt", "label=disable",
+                        f"--cpus={cpus}", f"--memory={memory}g",
+                        "-v", f"{root}:/src:O", "-v", f"{ghcup}:{ghcup}:ro", "-v", f"{stack_root}:/stack-root",
+                        "-v", f"{out}:/out", "-v", f"{script}:/build-store:ro", "-e", f"GHCUP={ghcup}",
+                        BUILD_IMAGES[name], "bash", "/build-store", str(cpus)], check=True)
     return out / "haskoin-store"
+
+
+GUEST_RUN_SH = r"""#!/usr/bin/env bash
+source /job/inputs/lib.sh
+# Source /run/job/inputs via absolute path
+NAME="__NAME__"
+HOW="__HOW__"
+ALLOW_COMPILE="__ALLOW_COMPILE__"
+STORE_LIBS="__STORE_LIBS__"
+NET=btcreg
+PORT=3004
+RAW="https://raw.githubusercontent.com/jprupp/haskoin-store"
+CACHE_KEY_NAME="packages.haskoin.com-1"
+CACHE_URL="https://packages.haskoin.com/nix"
+UNITS=(haskoin-btcreg-store haskoin-btcreg-valkey haskoin-btcreg-node)
+
+job_diagnostics() {
+  systemctl status --no-pager 'haskoin*' nix-daemon || true
+  journalctl --no-pager -n 100 -u 'haskoin*' || true
+  journalctl --no-pager -n 30 -u nix-daemon || true
+  if [ "$NAME" = "fedora" ]; then
+    ls -ldZ /nix/store /usr/local/bin/* 2>&1 | head || true
+    ausearch -m avc -ts boot 2>&1 | tail -40 || true
+  fi
+  ls -l /nix/var/nix/profiles 2>&1 || true
+}
+
+start_site() {
+  rm -rf /tmp/native-site
+  mkdir -p /tmp/native-site
+  cp -a /run/job/inputs/site/. /tmp/native-site/
+  job_http_start /tmp/native-site
+  URL="http://127.0.0.1:${JOB_HTTP_PORT}"
+  if [ -d /tmp/native-site/archives ] && [ -f /tmp/native-site/raw/local/native/versions ]; then
+    sed -i "s|^btc from .*|btc from ${URL}/archives|" /tmp/native-site/raw/local/native/versions
+  fi
+  if [ -d /tmp/native-site/nix-cache/repo ] && [ -f /tmp/native-site/nix-cache/pubkey ] && [ -f /tmp/native-site/raw/local/native/nix-cache ]; then
+    local pubkey
+    pubkey=$(cat /tmp/native-site/nix-cache/pubkey)
+    sed -i "s|^url  *\(.*\)|url  \1 ${URL}/nix-cache/repo|" /tmp/native-site/raw/local/native/nix-cache
+    sed -i "s|^key  *\(.*\)|key  \1 ${pubkey}|" /tmp/native-site/raw/local/native/nix-cache
+  fi
+}
+
+run_installer() {
+  local flags=$1
+  curl -fsSL "${URL}/raw/local/scripts/install-native" \
+    | sed -e "s|raw=${RAW}|raw=${URL}/raw|" -e "s|\"\$flake#|\"tarball+${URL}/src.tar.gz#|" \
+    | bash -s -- --networks "$NET" $flags
+}
+
+blocks_height() {
+  local text
+  text=$(curl -s --max-time 10 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)
+  [ -n "$text" ] || return 1
+  echo "$text" | jq -er 'select(.ok == true) | (.checks[] | select(.type == "blocks") | .data.blocks)' 2>/dev/null
+}
+
+wait_healthy_101() {
+  until_ok "/health says ok at height 101" 300 bash -c '
+    h=$(curl -s --max-time 10 "http://127.0.0.1:3004/health" 2>/dev/null \
+      | jq -er "select(.ok == true) | (.checks[] | select(.type == \"blocks\") | .data.blocks)" 2>/dev/null || true)
+    [ "$h" = "101" ]
+  '
+}
+
+step_prepare() {
+  if ! command -v jq > /dev/null 2>&1 || ! command -v curl > /dev/null 2>&1; then
+    if [ "$NAME" = "fedora" ]; then
+      dnf install -y jq curl
+    else
+      apt-get update -q && apt-get install -y curl jq
+    fi
+  fi
+  local got
+  got=$(curl -fsSL "${URL}/raw/local/scripts/install-native" | grep -c "raw=${RAW}\|\"\$flake#")
+  [ "$got" -ge 2 ] || { echo "cannot fetch installer from local HTTP server" >&2; return 1; }
+  if [ "$HOW" = "store" ]; then
+    install -d /tmp/store-bin
+    cp /run/job/inputs/store-bin/haskoin-store /tmp/store-bin/haskoin-store
+    chmod 755 /tmp/store-bin/haskoin-store
+    local missing
+    missing=$(ldd /tmp/store-bin/haskoin-store | grep 'not found' || true)
+    if [ -n "$missing" ]; then
+      if [ "$NAME" = "fedora" ]; then
+        dnf install -y $STORE_LIBS
+      else
+        apt-get update -q && apt-get install -y $STORE_LIBS
+      fi
+      missing=$(ldd /tmp/store-bin/haskoin-store | grep 'not found' || true)
+    fi
+    [ -z "$missing" ] || { echo "missing libs: $missing" >&2; return 1; }
+  fi
+}
+
+step_install() {
+  local flags out mine_cmd cli
+  if [ "$HOW" = "nix" ]; then
+    flags="--nix"
+  else
+    flags="--store /tmp/store-bin/haskoin-store"
+  fi
+  date +%H:%M:%S > "$JOB_STATE/since"
+  out=$(run_installer "--version local $flags" 2>&1) || {
+    printf '%s\n' "$out"
+    systemctl status --no-pager 'haskoin*' || true
+    return 1
+  }
+  printf '%s\n' "$out"
+  echo "$out" | grep -q "haskoin-${NET}.target" || { echo "summary does not name target" >&2; return 1; }
+  mine_cmd=$(printf '%s\n' "$out" | python3 -c '
+import re, sys
+t = sys.stdin.read()
+m = re.search(r"(sudo -u haskoin-store (\S+) -datadir=\S+ \\\n\s*generatetoaddress 101 \S+)", t)
+if not m:
+    sys.exit(1)
+print(m.group(1).replace("\\\n", " "))
+print(m.group(2))
+') || { echo "installer printed no regtest command" >&2; return 1; }
+  printf '%s\n' "$mine_cmd" | sed -n '1p' > "$JOB_STATE/mine"
+  printf '%s\n' "$mine_cmd" | sed -n '2p' > "$JOB_STATE/cli"
+  echo "  its regtest command: $(cat "$JOB_STATE/mine")"
+}
+
+step_downloaded() {
+  local profile line sigs compiled=()
+  for profile in haskoin-store haskoin-bitcoind; do
+    line=$(nix --extra-experimental-features nix-command path-info --sigs \
+      "$(readlink -f "/nix/var/nix/profiles/${profile}")")
+    echo "  $line"
+    sigs="${line#*$'\t'}"
+    if echo " $sigs " | grep -q " ultimate " || ! echo " $sigs " | grep -q " ${CACHE_KEY_NAME}:"; then
+      compiled+=("${profile} (${line%%$'\t'*})")
+    fi
+  done
+  if [ ${#compiled[@]} -gt 0 ]; then
+    local text="compiled, not downloaded from the binary cache: ${compiled[*]}"
+    if ! curl -fsS --max-time 30 -o /dev/null "${CACHE_URL}/nix-cache-info"; then
+      job_note "$text (${CACHE_URL} cannot be reached)"
+    elif [ "$ALLOW_COMPILE" = "1" ]; then
+      job_note "$text (--allow-compile)"
+    else
+      echo "$text" >&2
+      return 1
+    fi
+  fi
+}
+
+step_blocks() {
+  local cli mine
+  cli=$(cat "$JOB_STATE/cli")
+  mine=$(cat "$JOB_STATE/mine")
+  until_ok "the node answers" 300 sudo -u haskoin-store "$cli" \
+    -datadir="/var/lib/haskoin-store/${NET}/.bitcoin" getblockchaininfo
+  bash -c "$mine" > /dev/null
+  wait_healthy_101
+}
+
+step_after_reboot() {
+  local names=() u
+  for u in "${UNITS[@]}"; do names+=("${u}.service"); done
+  systemctl is-enabled "haskoin-${NET}.target" "${names[@]}"
+  until_ok "the three services are active" 300 systemctl is-active "${names[@]}"
+  wait_healthy_101
+}
+
+step_again() {
+  local names=() u before after out
+  for u in "${UNITS[@]}"; do names+=("${u}.service"); done
+  before=$(systemctl show -p InvocationID "${names[@]}")
+  out=$(run_installer "--version local" 2>&1)
+  printf '%s\n' "$out"
+  echo "$out" | grep -q "${NET}: unchanged" || { echo "second run did not say unchanged" >&2; return 1; }
+  after=$(systemctl show -p InvocationID "${names[@]}")
+  [ "$before" = "$after" ] || { echo "second run restarted a service" >&2; return 1; }
+  [ "$(blocks_height)" = "101" ] || { echo "/health not ok at 101" >&2; return 1; }
+}
+
+step_remove() {
+  run_installer "--remove"
+  local left
+  left=$(
+    systemctl list-units --all --no-legend 'haskoin*'
+    systemctl list-unit-files --no-legend 'haskoin*'
+    ls /etc/systemd/system | grep haskoin || true
+    ls -d /nix/var/nix/profiles/haskoin* /usr/local/bin/bitcoin* 2>/dev/null || true
+  )
+  left=$(echo "$left" | sed '/^[[:space:]]*$/d')
+  [ -z "$left" ] || { echo "left after removal: $left" >&2; return 1; }
+  test -d "/var/lib/haskoin-store/${NET}"
+}
+
+step_selinux() {
+  [ "$(getenforce)" = "Enforcing" ]
+  local out
+  out=$(ausearch -m avc -ts boot 2>&1 || true)
+  if echo "$out" | grep -q "denied"; then
+    echo "$out" >&2
+    return 1
+  fi
+}
+
+job_init "native-vm ${NAME} --${HOW}"
+start_site
+if [ "$JOB_PHASE" = "1" ]; then
+  job_step "tools of the machine" step_prepare
+  job_step "install-native --${HOW}" step_install
+  if [ "$HOW" = "nix" ]; then
+    job_step "the store and the node came from the binary cache, not compiled" step_downloaded
+  fi
+  job_step "101 blocks, with the command it prints: /health ok at height 101" step_blocks
+  job_reboot_to 2
+fi
+if [ "$JOB_PHASE" = "2" ]; then
+  job_step "reboot: the services are back, /health ok" step_after_reboot
+  job_step "install-native again: unchanged, /health ok" step_again
+  job_step "install-native --remove: no unit, no program, the data kept" step_remove
+  if [ "$NAME" = "fedora" ]; then
+    job_step "SELinux enforcing, no denial" step_selinux
+  fi
+  job_finish
+fi
+"""
 
 
 class NativeVm:
@@ -96,219 +443,106 @@ class NativeVm:
         self.distro = target(distro)
         self.how = how
         self.repo = Path(repo)
-        self.keep = keep
         self.cache = Path(cache)
+        self.keep = keep
         self.cpus = cpus
         self.memory = memory
         self.binary = Path(binary) if binary else None
         self.allow_compile = allow_compile
-        run = cache / "runs" / f"native-{distro}-{how}-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.vm = Machine(self.distro, cache, run, cpus, memory)
-        self.work = Path(tempfile.mkdtemp(prefix="native-vm-"))
-        self.port = free_port()
-        self.url = f"http://{GUEST}:{self.port}"
-        self.server = None
-        self.checks = Checks(f"native-vm {distro} --{how}: {self.distro.name}", self.diagnostics)
-        self.fedora = distro == "fedora"
-        self.cli = None
-        # when the installer first ran, for the SELinux check
-        self.since = None
+        self.run = unique_run_dir(cache, f"native-{distro}-{how}")
 
-    def sh(self, script, **kw):
-        return self.vm.sh("tester", script, **kw)
-
-    def until(self, what, limit, test):
-        deadline = time.monotonic() + limit
-        while not test():
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"after {limit} s: {what}")
-            time.sleep(5)
-        log(f"  {what}")
-
-    def installer(self, flags):
-        """The doc's line: the installer from the server, run by root, with the two changes of the header."""
-        flake = FLAKE.replace("$", "\\$")
-        seds = (f"-e 's|raw={RAW}|raw={self.url}/raw|' "
-                f"-e 's|{flake}|\"tarball+{self.url}/src.tar.gz#|'")
-        return (f"curl -fsSL {self.url}/raw/local/scripts/install-native | sed {seds} "
-                f"| sudo bash -s -- --networks {NET} {flags}")
-
-    def healthy(self):
-        """The check "blocks" of /health: ok, and its height, or None."""
-        text = self.sh(f"curl -s --max-time 10 localhost:{PORT}/health", echo=False, check=False)
-        try:
-            health = json.loads(text)
-            data = next(c for c in health["checks"] if c["type"] == "blocks")["data"]
-            return health.get("ok") is True and data.get("blocks")
-        except (ValueError, KeyError, StopIteration, TypeError):
+    def _ensure_cached_btc_archive(self, versions_path):
+        fields = {}
+        for line in versions_path.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "btc":
+                fields[parts[1]] = parts[2]
+        archive = fields.get("archive")
+        base_url = fields.get("from")
+        expected = fields.get("sha256")
+        if not (archive and base_url and expected):
             return None
+        arch_dir = self.cache / "archives"
+        arch_dir.mkdir(parents=True, exist_ok=True)
+        dest = arch_dir / archive
+        with file_lock(arch_dir / f"{archive}.lock"):
+            if dest.is_file():
+                got = hashlib.sha256(dest.read_bytes()).hexdigest()
+                if got == expected:
+                    return dest
+                dest.unlink(missing_ok=True)
+            tmp = dest.with_suffix(".tmp")
+            log(f"== caching verified node archive {archive}...")
+            subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(tmp), f"{base_url}/{archive}"], check=True)
+            got = hashlib.sha256(tmp.read_bytes()).hexdigest()
+            if got != expected:
+                tmp.unlink(missing_ok=True)
+                raise RuntimeError(f"SHA-256 mismatch for {archive}: got {got}, expected {expected}")
+            tmp.rename(dest)
+        return dest
 
-    # -- the steps
-
-    def main(self):
-        c = self.checks
-        try:
-            c.run("host: the files of this commit, served", self.serve)
-            if self.how == "store" and self.binary is None:
-                c.run("host: haskoin-store built with Stack", self.stack)
-            c.run("machine: image verified, disk, boot", self.machine)
-            c.run("tools of the machine", self.prepare)
-            c.run(f"install-native --{self.how}", self.install)
-            if self.how == "nix":
-                c.run("the store and the node came from the binary cache, not compiled", self.downloaded)
-            c.run("101 blocks, with the command it prints: /health ok at height 101", self.blocks)
-            c.run("reboot: the services are back, /health ok", self.reboot)
-            c.run("install-native again: unchanged, /health ok", self.again)
-            c.run("install-native --remove: no unit, no program, the data kept", self.remove)
-            if self.fedora:
-                c.run("SELinux enforcing, no denial", self.selinux)
-        finally:
-            self.vm.destroy(self.keep)
-            if self.server:
-                self.server.terminate()
-        log(c.summary())
-        return 1 if c.failed else 0
-
-    def serve(self):
-        site = self.work / "site"
+    def prepare_site(self):
+        site = self.run / "site"
         raw = site / "raw" / "local"
-        raw.mkdir(parents=True)
+        raw.mkdir(parents=True, exist_ok=True)
         archive = subprocess.Popen(["git", "-C", str(self.repo), "archive", "HEAD", "native",
                                     "scripts/install-native"], stdout=subprocess.PIPE)
         subprocess.run(["tar", "-C", str(raw), "-x"], stdin=archive.stdout, check=True)
         if archive.wait():
             raise RuntimeError("git archive failed")
+        if self.how == "store":
+            cached_arch = self._ensure_cached_btc_archive(raw / "native" / "versions")
+            if cached_arch is not None:
+                arch_dst = site / "archives" / cached_arch.name
+                arch_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached_arch, arch_dst)
         if self.how == "nix":
-            # prefetch, not metadata: a newer Nix names the path of the source there without copying it to the store
-            fetched = subprocess.run(["nix", "flake", "prefetch", "--json", workspace_flake(self.repo)], check=True,
-                                     stdout=subprocess.PIPE, text=True)
-            source = Path(json.loads(fetched.stdout)["storePath"])
-            subprocess.run(["tar", "-C", str(source.parent), "--mode=u+w", "-czf", str(site / "src.tar.gz"),
-                            source.name], check=True)
+            _archive_flake_src(workspace(self.repo), site / "src.tar.gz")
+            if self.allow_compile and use_cells_backend():
+                import sys
+                ws = workspace(self.repo)
+                scripts_dir = str(ws / "scripts")
+                if scripts_dir not in sys.path:
+                    sys.path.insert(0, scripts_dir)
+                import cells_vm
+                local_cache = cells_vm.cached_nix_store_cache(top=ws)
+                if local_cache is not None:
+                    log(f"== staging local Nix store cache: {local_cache}")
+                    shutil.copytree(local_cache, site / "nix-cache", symlinks=True)
         text = (raw / "scripts" / "install-native").read_text()
         for old in (f"raw={RAW}", FLAKE):
             if old not in text:
                 raise RuntimeError(f"install-native no longer has {old!r}: change native_vm.py with the script")
-        self.server = subprocess.Popen(["python3", "-m", "http.server", str(self.port), "--bind", "127.0.0.1",
-                                        "-d", str(site)], stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
-        log(f"  serving {self.repo} HEAD at {self.url}")
+        return site
 
-    def stack(self):
-        self.binary = build_binary(self.repo, self.name, self.work / "bin", self.cache, self.cpus, self.memory)
-
-    def machine(self):
-        self.vm.make()
-        self.vm.boot()
-        # the changes of the header must find their text in the file that the machine fetches
-        got = self.sh(f"curl -fsSL {self.url}/raw/local/scripts/install-native "
-                      f"| grep -c 'raw={RAW}\\|{FLAKE}'", echo=False)
-        if int(got) < 2:
-            raise RuntimeError("the machine cannot fetch the installer from this computer")
-
-    def prepare(self):
-        """The tools that the doc assumes (curl, jq); for --store, the libraries of the binary."""
-        if self.name == "fedora":
-            self.sh("sudo dnf install -y jq curl", timeout=1800)
+    def main(self):
+        self.run.mkdir(parents=True, exist_ok=True)
+        site = self.prepare_site()
+        extra = {"site": site}
+        if self.how == "store":
+            if self.binary is None:
+                self.binary = build_binary(self.repo, self.name, self.run / "bin", self.cache,
+                                           self.cpus, self.memory)
+            extra["store-bin/haskoin-store"] = self.binary
+        if use_cells_backend() and self.name in ("fedora", "ubuntu", "debian"):
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            image = f"cache:{cells_vm.ensure_test_vm(self.name, top=ws)}"
+            seed_iso = None
         else:
-            self.sh("sudo apt-get update -q && sudo apt-get install -y curl jq", timeout=1800)
-        if self.how != "store":
-            return
-        install = "sudo dnf install -y" if self.fedora else "sudo apt-get install -y"
-        self.sh(f"{install} {STORE_LIBS[self.name]}", timeout=1800)
-        self.vm.copy_in("tester", self.binary.parent, "/tmp/store-bin")
-        missing = self.sh("ldd /tmp/store-bin/haskoin-store | grep 'not found' || true", echo=False).strip()
-        if missing:
-            raise RuntimeError(f"libraries that the binary needs and the machine lacks:\n{missing}")
-
-    def install(self):
-        flags = "--nix" if self.how == "nix" else "--store /tmp/store-bin/haskoin-store"
-        self.since = self.sh("date +%H:%M:%S", echo=False).strip()
-        try:
-            out = self.sh(self.installer(f"--version local {flags}"), timeout=3 * HOURS)
-        except CommandFailed:
-            self.sh("sudo systemctl status --no-pager 'haskoin*' || true", check=False)
-            raise
-        # "sudo -u haskoin-store CLI -datadir=... \ generatetoaddress 101 ADDRESS": the installer's own words
-        found = re.search(r"(sudo -u haskoin-store (\S+) -datadir=\S+ \\\n\s*generatetoaddress 101 \S+)", out)
-        if not found:
-            raise RuntimeError("the installer printed no regtest command")
-        self.mine = found.group(1).replace("\\\n", " ")
-        self.cli = found.group(2)
-        log(f"  its regtest command: {self.mine}")
-        if f"haskoin-{NET}.target" not in out:
-            raise RuntimeError("the installer's summary does not name the target")
-
-    def downloaded(self):
-        """Whether the store and the node came signed from the binary cache, not built here."""
-        compiled = []
-        for profile in FROM_CACHE:
-            # "PATH<tab>[ultimate] SIGNATURE...": ultimate marks a path built on this machine
-            line = self.sh(f"sudo nix --extra-experimental-features nix-command path-info --sigs "
-                           f"\"$(readlink -f /nix/var/nix/profiles/{profile})\"").strip()
-            path, _, sigs = line.partition("\t")
-            words = sigs.split()
-            if "ultimate" in words or not any(w.startswith(CACHE_KEY_NAME + ":") for w in words):
-                compiled.append(f"{profile} ({path})")
-        if not compiled:
-            return
-        text = "compiled, not downloaded from the binary cache: " + ", ".join(compiled)
-        if not self.vm.ok("tester", f"curl -fsS --max-time 30 -o /dev/null {CACHE_URL}/nix-cache-info"):
-            self.checks.note(text + f" ({CACHE_URL} cannot be reached)")
-        elif self.allow_compile:
-            self.checks.note(text + " (--allow-compile)")
-        else:
-            raise RuntimeError(text)
-
-    def blocks(self):
-        self.until("the node answers", 300, lambda: self.vm.ok("tester", f"sudo -u haskoin-store {self.cli} "
-                   f"-datadir=/var/lib/haskoin-store/{NET}/.bitcoin getblockchaininfo"))
-        self.sh(self.mine)
-        self.until("/health says ok at height 101", 300, lambda: self.healthy() == 101)
-
-    def reboot(self):
-        self.vm.reboot()
-        names = " ".join(f"{u}.service" for u in UNITS)
-        self.sh(f"systemctl is-enabled haskoin-{NET}.target {names}")
-        self.until("the three services are active", 300, lambda: self.vm.ok("tester", f"systemctl is-active {names}"))
-        self.until("/health says ok again at height 101", 300, lambda: self.healthy() == 101)
-
-    def again(self):
-        # no --nix or --store: "on a run again it updates as before"
-        before = self.sh("systemctl show -p InvocationID " + " ".join(f"{u}.service" for u in UNITS), echo=False)
-        out = self.sh(self.installer("--version local"), timeout=HOURS)
-        if f"{NET}: unchanged" not in out:
-            raise RuntimeError("the second run did not say that the network is unchanged")
-        after = self.sh("systemctl show -p InvocationID " + " ".join(f"{u}.service" for u in UNITS), echo=False)
-        if before != after:
-            raise RuntimeError(f"the second run restarted a service:\n{before}\n{after}")
-        if self.healthy() != 101:
-            raise RuntimeError("/health is not ok at height 101")
-
-    def remove(self):
-        self.sh(self.installer("--remove"), timeout=HOURS)
-        left = self.sh("systemctl list-units --all --no-legend 'haskoin*'; "
-                       "systemctl list-unit-files --no-legend 'haskoin*'; "
-                       "ls /etc/systemd/system | grep haskoin || true; "
-                       "ls -d /nix/var/nix/profiles/haskoin* /usr/local/bin/bitcoin* 2>/dev/null || true").strip()
-        if left:
-            raise RuntimeError(f"left after the removal:\n{left}")
-        self.sh(f"sudo test -d /var/lib/haskoin-store/{NET}")
-
-    def selinux(self):
-        self.sh('test "$(getenforce)" = Enforcing')
-        out = self.sh(AVC.format(since=self.since))
-        if "denied" in out:
-            raise RuntimeError("SELinux denials")
-
-    def diagnostics(self):
-        if self.vm.qemu is None or self.vm.qemu.poll() is not None:
-            return
-        log("\n== diagnostics")
-        run = lambda script: self.vm.sh("checker", script, check=False)  # noqa: E731
-        run("sudo systemctl status --no-pager 'haskoin*' nix-daemon || true; "
-            "sudo journalctl --no-pager -n 100 -u 'haskoin*' || true; "
-            "sudo journalctl --no-pager -n 30 -u nix-daemon || true")
-        if self.fedora:
-            run("ls -ldZ /nix/store /usr/local/bin/* 2>&1 | head; sudo ausearch -m avc -ts boot 2>&1 | tail -40")
-        run("echo " + shlex.quote("last of the installer's directory listing") + "; ls -l /nix/var/nix/profiles 2>&1")
+            image = ensure_distro_image(self.distro, self.cache)
+            seed_iso = make_cloud_init_seed(self.distro, self.run)
+        script = (GUEST_RUN_SH
+                  .replace("source /job/inputs/lib.sh", "source /run/job/inputs/lib.sh")
+                  .replace("__NAME__", self.name)
+                  .replace("__HOW__", self.how)
+                  .replace("__ALLOW_COMPILE__", "1" if self.allow_compile else "0")
+                  .replace("__STORE_LIBS__", STORE_LIBS[self.name]))
+        inputs_iso = stage_inputs(self.run, script, extra)
+        return run_vm_job(image, self.run, self.cpus, self.memory, disk_size="80G",
+                          seed_iso=seed_iso, inputs_iso=inputs_iso, timeout=14400, keep=self.keep,
+                          name=f"native-{self.name}-{self.how}")

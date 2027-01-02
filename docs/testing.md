@@ -263,8 +263,8 @@ of NixOS, and the Podman pod in virtual machines:
   answers, the passwords in no output, a run again restarts nothing, `--remove` keeps the volumes, and the move to
   the machine's Valkey and back. The system mode on Fedora is the package path now, tried by `package-vm`; the
   Quadlet path in system mode, under SELinux, is tried by `coreos-vm`.
-- `package-vm TARGET`: the packages of [packages.md](packages.md) from a repository served by the host and signed
-  with a throwaway key. `btcreg` by the recipe of the documents and `bchreg` by the script's system mode: healthy
+- `package-vm TARGET`: the packages of [packages.md](packages.md) from pre-signed repository snapshots served
+  locally inside the guest with a throwaway key. `btcreg` by the recipe of the documents and `bchreg` by the script's system mode: healthy
   at 101 blocks, back after a reboot, an upgrade to a second version, an outside Valkey and node with the drop-ins
   of packages.md, `--remove` keeping the volumes, and on Debian and Ubuntu a purge that deletes exactly the volumes
   of the package. SELinux enforcing on Fedora, no denial. The freeze runs every target.
@@ -297,11 +297,16 @@ of NixOS, and the Podman pod in virtual machines:
 4. The benchmarks are in the list too, but a person reads their figures: they are not part of `all`.
 5. The script exits 0 only if every test that it ran passed.
 
-**Needs:** Python 3, QEMU with KVM (`qemu-system-x86_64`, `qemu-img`, a usable `/dev/kvm`), `genisoimage`, ssh,
-`ssh-keygen`, curl, tar and git; for `pins`, Stack and Nix with flakes; for `shuffled-listings`, haskell-dev and Nix
+**Needs:** Python 3, QEMU with KVM (`qemu-system-x86_64`, `qemu-img`, a usable `/dev/kvm`), `genisoimage`, curl,
+tar and git; for `pins`, Stack and Nix with flakes; for `shuffled-listings`, haskell-dev and Nix
 with flakes; for the pod tests, Nix. Nothing is installed on the host, and nothing runs there as root. The cloud
 images are kept between runs in `~/.cache/haskoin-release-tests/images` (or the folder of `--cache`). A run's folder
-is deleted at its end, unless `--keep`. The virtual machines run one at a time.
+is deleted at its end, unless `--keep`. Every virtual machine runs self-contained from a standard overlay disk,
+CD-ROM seed ISO, and read-only inputs ISO with no host SSH or host HTTP server. By default (`HASKOIN_VM_BACKEND=cells`),
+all checks — including builds, suites, documentation, packaging, Nix checks, benchmarks, and all 18 distribution
+install VMs — run inside cached virtual machines dispatched by `bin/cells` (`scripts/cells_vm.py`), requiring only
+`git`, `python3`, `genisoimage`, and `bin/cells` on the submitting host (no local Nix, GHCup, Stack, Cabal, or Podman).
+Pass `--local` (or `HASKOIN_VM_BACKEND=local`) only when intentionally running locally without `cells`.
 
 ### The fast checks of the packages
 

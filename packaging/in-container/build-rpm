@@ -17,7 +17,9 @@ SRC=/src IMAGE=/image.tar
 . "$SRC/packaging/in-container/meta.sh"
 : "${UPSTREAM:?}" "${REVISION:?}" "${TAG:?}"
 
-dnf install -y -q rpm-build rpmlint rpm-sign systemd-rpm-macros > /dev/null
+if ! command -v rpmbuild > /dev/null || ! command -v rpmlint > /dev/null; then
+  dnf install -y -q rpm-build rpmlint rpm-sign systemd-rpm-macros > /dev/null
+fi
 
 top=/tmp/rpmbuild
 mkdir -p "$top/SPECS" /out/reports
@@ -44,7 +46,7 @@ for pkg in $(packages); do
       echo '%define _binary_payload w1.zstdio'
     fi
     if [ "$(kind "$pkg")" = container ]; then
-      echo "Requires: podman >= 5.4"
+      echo "Requires: podman >= 5.6"
       echo "Requires: systemd"
       echo "Obsoletes: haskoin-store-pod-common"
     fi

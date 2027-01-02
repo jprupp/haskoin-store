@@ -16,8 +16,10 @@ SRC=/src IMAGE=/image.tar
 . "$SRC/packaging/in-container/meta.sh"
 : "${VERSION:?}" "${TAG:?}"
 
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends lintian > /dev/null
+if ! command -v lintian > /dev/null; then
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends lintian > /dev/null
+fi
 
 work=$(mktemp -d)
 mkdir -p /out/reports
@@ -38,7 +40,7 @@ for pkg in $(packages); do
     echo "Installed-Size: $(du -sk "$root" | cut -f1)"
     deps=()
     if [ "$(kind "$pkg")" = container ]; then
-      deps=("podman (>= 5.4)" systemd)
+      deps=("podman (>= 5.6)" systemd)
       echo "Conflicts: haskoin-store-pod-common"
     fi
     for r in $(requires "$pkg"); do deps+=("$r (= $VERSION)"); done

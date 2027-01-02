@@ -7,14 +7,14 @@
 #
 # NAME is a script of check.d/ (packages-build, packages-repo, packages-install,
 # packages-publish, packages-hooks), with its argument if it has one
-# ("packages-install trixie"; with none named, packages-install runs once for
+# ("packages-install forky"; with none named, packages-install runs once for
 # each of the seven targets); with no name, all of them. The work folder
 # (default ~/.cache/haskoin-work/packaging-check) keeps
 # the packages that packages-build made, for the tests after it. It takes long.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-commit=HEAD work=${XDG_CACHE_HOME:-$HOME/.cache}/haskoin-work/packaging-check names=()
+commit=HEAD work="" names=()
 while [ $# -gt 0 ]; do
   case $1 in
     --commit) commit=${2:?}; shift 2 ;;
@@ -34,9 +34,10 @@ if [ ${#names[@]} -eq 0 ]; then
     fi
   done
 fi
-mkdir -p "$work"
 export PKG_COMMIT PKG_WORK PKG_REPO PKG_HERE
 PKG_COMMIT=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
+[ -n "$work" ] || work=${XDG_CACHE_HOME:-$HOME/.cache}/haskoin-work/packaging-check/$PKG_COMMIT
+mkdir -p "$work"
 PKG_WORK=$(cd "$work" && pwd) PKG_REPO=$repo PKG_HERE=$here
 failed=()
 for n in "${names[@]}"; do

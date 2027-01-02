@@ -292,7 +292,7 @@ farBehind occupied bed = withRamDir $ \dir -> do
             base
               { push = \line -> do
                   let said = B8.unpack (fromLogStr line)
-                  when (any (`isInfixOf` said) alarms) (modifyIORef' warned (said :))
+                  when (any (`isInfixOf` said) alarms) (atomicModifyIORef' warned (\ws -> (said : ws, ())))
                   base.push line
               } ::
               Logger
@@ -494,7 +494,7 @@ deeperThanLag bed = withRamDir $ \dir -> do
         base
           { push = \line -> do
               let said = B8.unpack (fromLogStr line)
-              when ("No longer healthy" `isInfixOf` said) (modifyIORef' warned (said :))
+              when ("No longer healthy" `isInfixOf` said) (atomicModifyIORef' warned (\ws -> (said : ws, ())))
               base.push line
           } ::
           Logger

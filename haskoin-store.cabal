@@ -307,7 +307,7 @@ library
   if flag(fallback-certificates)
     cpp-options: -DFALLBACK_CERTIFICATES
     build-depends:
-        template-haskell >=2.23.0.0 && <2.24
+        template-haskell >=2.23.0.0 && <2.25
 
 library integration
   exposed-modules:

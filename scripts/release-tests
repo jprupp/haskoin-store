@@ -40,7 +40,7 @@ and --max-jobs, and its machine is its own, 4 processors and 4 GB):
                    the store at -O2)
 
 package-vm builds the packages of this commit (packaging/build, the checkout's own image) and serves them from
-this computer, signed by a throwaway key (packaging/repo): nothing comes from groot or a registry. coreos-vm
+this computer, signed by a throwaway key (packaging/repo): nothing comes from a package server or a registry. coreos-vm
 turns coreos/haskoin-btcreg.bu into Ignition with Butane (from Nix); its pods pull the image from ghcr.io.
 
 The pod tests build the image and the Quadlet tarballs of this checkout
@@ -82,6 +82,7 @@ from package_vm import PackageVm  # noqa: E402
 from coreos_vm import CoreosVm  # noqa: E402
 from microos_vm import MicroosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
+from pod_smoke_vm import PodSmokeVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
 from shuffled_listings import ShuffledListings  # noqa: E402
 
@@ -137,10 +138,10 @@ TESTS = [
          "denial if SELinux enforces. On ubuntu, --mode user also starts from no Podman and installs podman, "
          "passt and uidmap"),
     Test("microos-vm", "run", "30 min",
-         "openSUSE MicroOS booted by Combustion (microos/haskoin-btcreg.combustion, by QEMU's fw_cfg, with the "
-         "test's own user and key): the pod runs with no command typed; then scripts/install-pod as that user "
-         "takes over in system mode, the Quadlet path, installing nothing (no package, no snapshot) and saying "
-         "that MicroOS updates itself; a reboot; --remove keeps the volumes; no SELinux denial"),
+         "openSUSE MicroOS booted by Combustion (microos/haskoin-btcreg.combustion on a COMBUSTION CD-ROM ISO): "
+         "the pod runs with no command typed; then scripts/install-pod takes over in system mode, the Quadlet "
+         "path, installing nothing (no package, no snapshot) and saying that MicroOS updates itself; a reboot; "
+         "--remove keeps the volumes; no SELinux denial"),
     Test("coreos-vm", "run", "30 min",
          "Fedora CoreOS (stable) booted by Ignition from the Butane example of btcreg: the pod runs with no "
          "command; scripts/install-pod as core in system mode (image-based, no package manager) for bchreg and "
@@ -171,8 +172,8 @@ TESTS = [
          "up by the documented steps (valkey.container deleted, the drop-in, the podman secret), healthy at "
          "the same block"),
     Test("nixos-native", "run", "3 min once the store is built",
-         "the NixOS module of the flake (docs/nixos.md), in a machine of NixOS 26.11 made by NixOS's "
-         "test framework from this machine's Nix: regtest's node, Valkey and store as services of the "
+         "the NixOS module of the flake (docs/nixos.md), in a bootable NixOS 26.11 qcow2 image built by "
+         "this machine's Nix: regtest's node, Valkey and store as services of the "
          "machine from one line of configuration, as haskoin-store, healthy; back after a reboot; with a "
          "Redis elsewhere; the store alone, following a node by its RPC URL and blocks folder; the "
          "lines removed, all stopped and the data kept (needs Nix with flakes)"),
@@ -193,14 +194,18 @@ ALL = [
     "shuffled-listings",
     "pod-vm ubuntu",
     "pod-vm fedora",
+    "pod-valkey-vm",
+    "pod-smoke debian",
     "pod-install-vm ubuntu",
     "pod-install-vm tumbleweed",
-    "package-vm trixie",
+    "package-vm forky",
     "package-vm resolute",
     "package-vm fedora45",
+    "outside-vm fedora",
     "coreos-vm",
     "microos-vm",
-    "pod-valkey-vm",
+    "native-vm fedora --nix",
+    "native-vm ubuntu --nix",
     "nixos-native",
 ]
 
@@ -225,7 +230,7 @@ def cmd_mirror_model(_args):
 
 
 def cmd_shuffled_listings(args):
-    return ShuffledListings(REPO, args.orders, args.jobs).main()
+    return ShuffledListings(REPO, args.orders, args.jobs, stack_mode=args.stack).main()
 
 
 def cache_dir(args):
@@ -238,6 +243,10 @@ def cache_dir(args):
 def cmd_pod_vm(args):
     mode = "valkey" if args.command == "pod-valkey-vm" else ("user" if args.distro == "ubuntu" else "system")
     return PodVm(mode, args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
+
+
+def cmd_pod_smoke(args):
+    return PodSmokeVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
 
 
 def cmd_pod_install_vm(args):
@@ -281,7 +290,11 @@ def cmd_bench_web(args):
 
 
 def cmd_bench_import(args):
-    return subprocess.run(["stack", "bench", "haskoin-store:bench:haskoin-store-bench"] + args.rest,
+    if os.environ.get("BIN"):
+        extra = args.rest or ["import", "+RTS", "-N4", "-A64m"]
+        return subprocess.run([os.environ["BIN"]] + extra, cwd=REPO).returncode
+    extra = args.rest or ["--ba", "import +RTS -N4 -A64m"]
+    return subprocess.run(["stack", "bench", "haskoin-store:bench:haskoin-store-bench"] + extra,
                           cwd=REPO).returncode
 
 
@@ -316,6 +329,7 @@ def make_parser():
     q = sub.add_parser("shuffled-listings", help="the specs that use folders, each folder listed in many orders")
     q.add_argument("--orders", type=int, default=40, help="how many orders (default 40)")
     q.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="how many at once (default 8)")
+    q.add_argument("--stack", action="store_true", help="use the optimised Stack spec binary instead of the Nix dev build")
     q.set_defaults(fn=cmd_shuffled_listings)
 
     def vm_options(q):
@@ -327,7 +341,11 @@ def make_parser():
     q = sub.add_parser("pod-vm", help="the pod: for one user on ubuntu, for the machine on fedora, in a VM")
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
-    q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=6)
+    q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=4)
+    q = sub.add_parser("pod-smoke", help="tiny pod-start smoke test on ubuntu (user), fedora (system+SELinux), or debian")
+    q.add_argument("distro", choices=["ubuntu", "fedora", "debian"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_pod_smoke, cpus=4, memory=4)
     q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM, in user mode on ubuntu; the "
                                               "script and the image come from the net")
     q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "tumbleweed"])
@@ -340,20 +358,20 @@ def make_parser():
     q.add_argument("--mode", choices=["user", "system"],
                    help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
     vm_options(q)
-    q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
+    q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=4)
     q = sub.add_parser("package-vm", help="the distribution packages of one target, in a VM; a repository of "
                                           "this computer, a throwaway key")
-    q.add_argument("target", choices=["trixie", "forky", "sid", "resolute", "stonking", "fedora45", "rawhide",
+    q.add_argument("target", choices=["forky", "sid", "resolute", "stonking", "fedora45", "rawhide",
                                          "ubuntu", "fedora"])
     q.add_argument("--stop-after", type=int, help="stop after this many steps (for trying the test)")
     vm_options(q)
-    q.set_defaults(fn=cmd_package_vm, cpus=4, memory=6)
+    q.set_defaults(fn=cmd_package_vm, cpus=4, memory=4)
     q = sub.add_parser("microos-vm", help="openSUSE MicroOS booted by Combustion: the example and the script")
     vm_options(q)
-    q.set_defaults(fn=cmd_microos_vm, cpus=4, memory=6)
+    q.set_defaults(fn=cmd_microos_vm, cpus=4, memory=4)
     q = sub.add_parser("coreos-vm", help="Fedora CoreOS booted by Ignition: the Butane example and the script")
     vm_options(q)
-    q.set_defaults(fn=cmd_coreos_vm, cpus=4, memory=6)
+    q.set_defaults(fn=cmd_coreos_vm, cpus=4, memory=4)
     q = sub.add_parser("native-vm", help="scripts/install-native in a VM, on btcreg: --nix or --store")
     q.add_argument("distro", choices=["fedora", "ubuntu", "debian"])
     how = q.add_mutually_exclusive_group(required=True)
@@ -364,12 +382,12 @@ def make_parser():
     q.add_argument("--allow-compile", action="store_true",
                    help="a note, not a failure, when Nix compiled the store or the node")
     vm_options(q)
-    q.set_defaults(fn=cmd_native_vm, cpus=4, memory=8)
+    q.set_defaults(fn=cmd_native_vm, cpus=4, memory=4)
     q = sub.add_parser("outside-vm", help="an outside Valkey and node, set up as the docs say, and install-pod "
                                           "--outside, on Fedora 45")
     q.add_argument("distro", choices=["fedora"])
     vm_options(q)
-    q.set_defaults(fn=cmd_outside_vm, cpus=4, memory=8)
+    q.set_defaults(fn=cmd_outside_vm, cpus=4, memory=4)
     q = sub.add_parser("nix-probe-vm", help="Fedora's Nix with SELinux enforcing and no rule of ours: do the three "
                                             "services run, with which denials")
     q.add_argument("--ref", default="master", help="the tag, branch or commit of the flake reference (default master)")
@@ -377,12 +395,12 @@ def make_parser():
     q.set_defaults(fn=cmd_nix_probe_vm, cpus=8, memory=16)
     q = sub.add_parser("pod-valkey-vm", help="two pods' stores on the machine's Valkey, in a VM of Ubuntu")
     vm_options(q)
-    q.set_defaults(fn=cmd_pod_vm, distro="ubuntu", cpus=4, memory=6)
-    for name, text in [("nixos-native", "the NixOS module's services, in a machine of NixOS's test framework")]:
+    q.set_defaults(fn=cmd_pod_vm, distro="ubuntu", cpus=4, memory=4)
+    for name, text in [("nixos-native", "the NixOS module's services, in a bootable NixOS 26.11 qcow2 image")]:
         q = sub.add_parser(name, help=text)
         q.add_argument("--keep", action="store_true", help="keep the run's folder, with the machine's disk")
         q.add_argument("--cache", help="the folder of the runs")
-        q.add_argument("--max-jobs", type=int, default=2, help="packages that Nix builds at once")
+        q.add_argument("--max-jobs", type=int, default=1, help="packages that Nix builds at once")
         q.set_defaults(fn=cmd_nixos)
     q = sub.add_parser("all", help="every test of kind run, one after another")
     vm_options(q)

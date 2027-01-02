@@ -68,8 +68,8 @@ installs Podman if it is missing, and starts the pods. [pod.md](pod.md) has the 
 
 What it installs depends on the system:
 
-- **Debian 13 and later, Ubuntu 26.04 and later, Fedora 45 and later**: the [packages](#packages-by-hand) (`.deb`
-  or `.rpm`), which update with the system. They need Podman 5.4, which these systems have.
+- **Debian 14 (forky) and later, Ubuntu 26.04 and later, Fedora 45 and later**: the [packages](#packages-by-hand) (`.deb`
+  or `.rpm`), which update with the system. They need Podman 5.6 or newer, which these systems have.
 - **Other distributions**: Podman's unit files (Quadlet files), which need Podman 5.6 or newer; the pod updates
   when you say ([Updating](#updating)).
 - **Fedora CoreOS and openSUSE MicroOS**: the same files, and no package (see their sections below).
@@ -104,7 +104,7 @@ API to other machines, open its port (Fedora: `sudo firewall-cmd --permanent --a
 `sudo firewall-cmd --reload`).
 
 **For you alone (user mode).** `--mode user` runs the pods under your own user, with Podman's files in
-`~/.config/containers/systemd/`, on any distribution with Podman 5.6 (not Debian 13, which has 5.4). Log in as that
+`~/.config/containers/systemd/`, on any distribution with Podman 5.6 or newer. Log in as that
 user directly or over SSH, not with `su` or `sudo -u`: the pods run under that user's own systemd. The installer
 turns on **lingering** (your systemd runs with nobody logged in), so the pods start at boot.
 

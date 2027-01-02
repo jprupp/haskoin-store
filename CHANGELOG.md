@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
-## 4.0.0 (unreleased)
+## [4.0.0] - 2026-12-31
 
 ### Added
 
@@ -507,7 +507,7 @@ names (README, "Using it from Haskell").
   the image's commit and starts the pods; run again, it updates them; `--remove` takes them away, keeping the
   data ([docs/installing.md](docs/installing.md#the-installer)).
 - **Packages for Debian, Ubuntu and Fedora** ([docs/packages.md](docs/packages.md)): `.deb` and `.rpm` files in
-  signed repositories at `packages.haskoin.com`, for Debian 13, testing and unstable, Ubuntu 26.04 and 26.10, and
+  signed repositories at `packages.haskoin.com`, for Debian testing (forky) and unstable (sid), Ubuntu 26.04 and 26.10, and
   Fedora 45 and Rawhide, on x86-64. `apt install haskoin-store-btc` or `dnf install haskoin-store-btc` gives the
   pod of a network: the store, its Valkey (`haskoin-store-valkey-btc`), its node (`haskoin-store-bitcoind-btc`) and
   the image (`haskoin-store-container`), with the services named like the packages. Debian and Ubuntu start the pod

@@ -33,7 +33,7 @@ set -euo pipefail
 die() { echo "packaging/build: $*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-commit="" release="" revision="" image="" out="" cpus=8 memory=8g prefix=haskoin-pkg
+commit="" release="" revision="" image="" out="" cpus=4 memory=4g prefix="haskoin-pkg-$$"
 while [ $# -gt 0 ]; do
   case $1 in
     --commit) commit=${2:?}; shift 2 ;;
@@ -64,6 +64,7 @@ echo "packaging/build: version $version, channel $channel, image localhost/hasko
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 case $out in /tmp | /tmp/*) die "not under /tmp: give --out another folder" ;; esac
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
 work=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/packaging-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
@@ -92,18 +93,64 @@ fi
 rm -rf "$out/reports"
 rm -f "$out"/*.deb "$out"/*.rpm "$out/build.info"
 mkdir -p "$out/reports"
+cgroup_arg=()
+[ -z "${HASKOIN_CGROUP_SLICE:-}" ] || cgroup_arg=(--cgroup-parent="$HASKOIN_CGROUP_SLICE")
 run() { # run KIND IMAGE SCRIPT [env]
   local kind=$1 img=$2 script=$3
   shift 3
-  podman run --rm --name "$prefix-$kind" --security-opt label=disable --cpus "$cpus" --memory "$memory" \
-    -v "$work/src:/src:ro" -v "$work/image.tar:/image.tar:ro" -v "$out:/out" \
+  if [ "${HASKOIN_CONTAINER_BACKEND:-}" = cells ]; then
+    local cdir=$work/cells-$kind cout=$work/cells-out-$kind mem_mb
+    mkdir -p "$cdir" "$cout"
+    ln -s "$work/src" "$cdir/src"
+    ln -s "$work/image.tar" "$cdir/image.tar"
+    cat > "$cdir/run.sh" <<RUNSH
+#!/usr/bin/env bash
+set -euo pipefail
+ln -s /run/job/inputs/src /src
+ln -s /run/job/inputs/image.tar /image.tar
+ln -s /job/artifacts /out
+exec /src/packaging/in-container/$script
+RUNSH
+    chmod 755 "$cdir/run.sh"
+    mem_mb=$(python3 -c '
+import sys
+s = sys.argv[1].strip().lower()
+if s.endswith("g"): print(int(float(s[:-1]) * 1024))
+elif s.endswith("m"): print(int(float(s[:-1])))
+else: print(2048)
+' "$memory")
+    local env_args=(--env "TAG=$tag")
+    while [ $# -gt 0 ]; do
+      case $1 in
+        -e) env_args+=(--env "$2"); shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    "$repo/scripts/cells-container" --name "pkg-build-$kind" --image "oci:$img" \
+      --vcpus "$cpus" --memory-mb "$mem_mb" --disk-gb 4 --network internet \
+      "${env_args[@]}" --inputs-dir "$cdir" --outputs-dir "$cout" -- \
+      /bin/bash /run/job/inputs/run.sh > "$out/reports/build-$kind.log" 2>&1 ||
+      { tail -20 "$out/reports/build-$kind.log" >&2; die "the $kind build failed: $out/reports/build-$kind.log"; }
+    shopt -s nullglob
+    local f
+    for f in "$cout"/*."$kind"; do cp -a "$f" "$out/"; done
+    return 0
+  fi
+  podman run --rm --name "$prefix-$kind" "${cgroup_arg[@]}" --security-opt label=disable --cpus "$cpus" \
+    --memory "$memory" -v "$work/src:/src:ro" -v "$work/image.tar:/image.tar:ro" -v "$out:/out" \
     -e TAG="$tag" "$@" "$img" "/src/packaging/in-container/$script" > "$out/reports/build-$kind.log" 2>&1 ||
     { tail -20 "$out/reports/build-$kind.log" >&2; die "the $kind build failed: $out/reports/build-$kind.log"; }
 }
 # one container at a time writes to reports/ and out/: the names differ
-run deb docker.io/library/debian:stable build-deb -e VERSION="$version" &
+deb_img=docker.io/library/debian:stable
+rpm_img=docker.io/library/fedora:45
+if [ "${HASKOIN_CONTAINER_BACKEND:-}" != cells ]; then
+  podman image exists localhost/haskoin-pkg-deb:latest 2> /dev/null && deb_img=localhost/haskoin-pkg-deb:latest
+  podman image exists localhost/haskoin-pkg-rpm:latest 2> /dev/null && rpm_img=localhost/haskoin-pkg-rpm:latest
+fi
+run deb "$deb_img" build-deb -e VERSION="$version" &
 deb=$!
-run rpm docker.io/library/fedora:45 build-rpm -e UPSTREAM="$upstream" -e REVISION="$rev" &
+run rpm "$rpm_img" build-rpm -e UPSTREAM="$upstream" -e REVISION="$rev" &
 rpm=$!
 status=0
 wait "$deb" || status=1

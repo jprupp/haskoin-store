@@ -8,7 +8,7 @@ module Haskoin.Store.Web.AdmissionSpec (spec) where
 import Control.Concurrent (myThreadId, threadCapability)
 import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync, withAsyncOn)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, orElse, readTVar)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, orElse, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), finally, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
@@ -24,24 +24,26 @@ spec = describe "the limit on the requests answered at once" $ do
   it "runs no more than its slots at once, and everything in the end" $ do
     (clock, _) <- handClock
     a <- newAdmissionWith clock (fixed 3 100)
-    now <- newIORef (0 :: Int)
-    most <- newIORef (0 :: Int)
+    now <- newTVarIO (0 :: Int)
+    most <- newTVarIO (0 :: Int)
     -- each request runs until the test lets them go: three run, the
     -- others wait in line
     go <- newEmptyMVar
     requests <- async . forConcurrently [1 :: Int .. 40] $ \_ ->
       admitted a (const (return False)) $ do
-        n <- atomicModifyIORef' now (\n -> (n + 1, n + 1))
-        modifyIORef' most (max n)
+        atomically $ do
+          n <- (+ 1) <$> readTVar now
+          writeTVar now n
+          modifyTVar' most (max n)
         readMVar go
-        atomicModifyIORef' now (\m -> (m - 1, ()))
+        atomically $ modifyTVar' now (subtract 1)
         return True
     settle a 3 37
-    readIORef now `shouldReturn` 3
+    timeout 60000000 (atomically (readTVar now >>= check . (== 3))) `shouldReturn` Just ()
     putMVar go ()
     done <- wait requests
     done `shouldSatisfy` and
-    readIORef most `shouldReturn` 3
+    readTVarIO most `shouldReturn` 3
     l <- load a
     (l.busy, l.waiting, l.refused) `shouldBe` (0, 0, Refusals 0 0 0)
 
@@ -53,7 +55,7 @@ spec = describe "the limit on the requests answered at once" $ do
     first <- async (admitted a (const (return ())) (takeMVar gate))
     settle a 1 0
     rest <- forM [1 :: Int .. 5] $ \i -> do
-      t <- async (admitted a (const (return ())) (modifyIORef' order (<> [i])))
+      t <- async (admitted a (const (return ())) (atomicModifyIORef' order (\xs -> (xs <> [i], ()))))
       settle a 1 i
       return t
     putMVar gate ()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test of measure.py with a dummy HTTP server and a fake store; no real chain.
    python3 -I scripts/test-measure.py"""
-import json, os, shutil, stat, subprocess, sys, tempfile, threading
+import json, os, shutil, socket, stat, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -94,8 +94,11 @@ HTTPServer((a["--host"], int(a["--port"])), H).serve_forever()
 ''')
 fake.chmod(0o755)
 (t / "cookie").write_text("__cookie__:cookie-secret\n")
+with socket.socket() as _s:
+    _s.bind(("127.0.0.1", 0))
+    _port = str(_s.getsockname()[1])
 sa = ["--store-bin", str(fake), "--net", "fake", "--node-rpc", "http://127.0.0.1:1", "--cookie-file", str(t / "cookie"),
-      "--node-blocks", str(t / "blocks"), "--redis-url", "unix:/nonexistent", "--host", "127.0.0.1", "--port", "38911",
+      "--node-blocks", str(t / "blocks"), "--redis-url", "unix:/nonexistent", "--host", "127.0.0.1", "--port", _port,
       "--timeout", "30", "--poll", "0.3"]
 (t / "full").mkdir(); (t / "full" / "f").write_text("x")
 r = run("build", *sa, "--dir", str(t / "full"), "--log", str(t / "b.log"), "--details", str(t / "b.json"))

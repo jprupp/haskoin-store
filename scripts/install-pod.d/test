@@ -482,7 +482,7 @@ pm_called() { grep -qE '^(root )?(apt-get|dnf) ' "$STUB_LOG"; }
 
 # P1. each target, system mode: key, repository file, install, no Quadlet file; P8. Fedora boots and starts the
 # pod, Debian and Ubuntu do neither
-for t in debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46; do
+for t in debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46; do
   fam=${t%:*} rel=${t#*:}
   fresh "P1-$fam-$rel"
   target "$fam" "$rel"
@@ -522,13 +522,13 @@ Signed-By:" ]
   check "no pre-release file" [ -z "$(find "$STUB_ROOT/etc" -name '*-pre.*')" ]
 done
 fresh P1-key
-target debian trixie
+target debian forky
 printf 'another key\n' > "$T/key"
 HASKOIN_PACKAGES_KEY=$T/key run --mode system --networks btcreg
 check "HASKOIN_PACKAGES_KEY" [ "$(signed_by "$STUB_ROOT/$apt_list")" = "another key" ]
 
 # P2. each target, user mode: the Quadlet path, no package manager
-for t in debian:trixie ubuntu:resolute fedora:45; do
+for t in debian:forky ubuntu:resolute fedora:45; do
   fresh "P2-${t/:/-}"
   target "${t%:*}" "${t#*:}"
   run --mode user --networks btcreg
@@ -552,12 +552,12 @@ done
 
 # P3b. --pre-release; no release yet; the script's pod of a network; old pod packages in state rc
 fresh P3b-pre
-target debian trixie
+target debian forky
 run --mode system --networks btcreg --pre-release
 check "status" ok
 check "both files" [ "$(grep '^Suites' "$STUB_ROOT"/etc/apt/sources.list.d/*.sources | sort | paste -sd ,)" = \
-  "$STUB_ROOT/etc/apt/sources.list.d/haskoin-store-pre.sources:Suites: trixie-pre,$(:
-  )$STUB_ROOT/etc/apt/sources.list.d/haskoin-store.sources:Suites: trixie" ]
+  "$STUB_ROOT/etc/apt/sources.list.d/haskoin-store-pre.sources:Suites: forky-pre,$(:
+  )$STUB_ROOT/etc/apt/sources.list.d/haskoin-store.sources:Suites: forky" ]
 run --mode system --networks btcreg
 check "without --pre-release: kept" has "$STUB_ROOT/etc/apt/sources.list.d/haskoin-store-pre.sources"
 check "and said" grep -q 'haskoin-store-pre.sources adds the pre-releases, and stays' "$T/out"
@@ -640,7 +640,7 @@ kept
 
 # P6. an outside Valkey: the secret and drop-in first, then the store's and node's packages, no recommended ones
 fresh P6-outside
-target debian trixie
+target debian forky
 outfile "$SF" "REDIS_URL=$url"
 run --mode system --networks btcreg --outside
 check "status" ok
@@ -669,7 +669,7 @@ check "Fedora: no weak dependencies" \
   )haskoin-store-btcreg haskoin-store-bitcoind-btcreg" "$STUB_LOG"
 # an outside node: its drop-in, no node's package; then the pod's own node: its package, not a purge
 fresh P6-node
-target debian trixie
+target debian forky
 outfile "$SF" "NODE_RPC=$node" "NODE_BLOCKS=$blk"
 run --mode system --networks btcreg --outside
 check "node: status" ok
@@ -694,7 +694,7 @@ check "outside again: no purge" eval '! grep -q "apt-get purge" "$STUB_LOG"'
 
 # P7. --rpc-user: the node's drop-in after the install, from the installed unit; one restart
 fresh P7-rpc
-target debian trixie
+target debian forky
 run --mode system --networks btcreg --rpc-user alice
 check "status" ok
 conf=$QR/haskoin-store-bitcoind-btcreg.container.d/rpcauth.conf
@@ -714,7 +714,7 @@ check "the RPC port of the node's package" \
 check "the password in no output" eval '! grep -qF "$pw" "$T/out" "$STUB_LOG"'
 
 # P9. run again: an upgrade, nothing else
-for t in debian:trixie fedora:45; do
+for t in debian:forky fedora:45; do
   fresh "P9-${t%:*}"
   target "${t%:*}" "${t#*:}"
   run --mode system --networks btcreg
@@ -732,7 +732,7 @@ for t in debian:trixie fedora:45; do
 done
 
 # P10. --remove: a plain removal, no purge run, the warning
-for t in debian:trixie fedora:45; do
+for t in debian:forky fedora:45; do
   fresh "P10-${t%:*}"
   target "${t%:*}" "${t#*:}"
   run --mode system --networks btcreg --rpc-user alice
@@ -754,7 +754,7 @@ done
 
 # P11. section 9's table, the rows the script plays (the rest are P3b and P9)
 fresh P11-table
-target debian trixie
+target debian forky
 STUB_LOADED=user:haskoin-btcreg-pod.service run --mode system --networks btcreg
 check "the user's pod, system mode" refused "installed in the other mode"
 check "the user's pod: nothing done" eval '! pm_called'
@@ -805,7 +805,7 @@ check "a missing drive" refused "no such drive"
 run --mode user --networks btcreg --node-drive relative
 check "a relative path" refused "not a path"
 fresh 18-drives-pkg
-target debian trixie
+target debian forky
 nd=$T/node-drive sd=$T/store-drive
 mkdir -p "$nd" "$sd"
 run --mode system --networks btcreg --node-drive "$nd" --store-drive "$sd"

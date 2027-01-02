@@ -68,10 +68,11 @@ def specs(tests):
 
 
 class ShuffledListings:
-    def __init__(self, repo, orders, jobs):
+    def __init__(self, repo, orders, jobs, stack_mode=False):
         self.repo = repo
         self.orders = orders
         self.jobs = jobs
+        self.stack_mode = stack_mode
 
     def main(self):
         checks = Checks("shuffled-listings")
@@ -90,15 +91,25 @@ class ShuffledListings:
         return 1 if checks.failed else 0
 
     def build(self):
-        subprocess.run(["haskell-dev", "build", "--nix"], cwd=self.repo, check=True)
-        out = subprocess.run(["nix", "develop", "--accept-flake-config", f"{workspace_flake(self.repo)}#haskoin-store",
-                              "-c", "env", "-0"], cwd=self.repo, check=True, stdout=subprocess.PIPE).stdout
-        self.env = dict(v.split("=", 1) for v in os.fsdecode(out).split("\0") if "=" in v)
-        built = [p for p in self.repo.glob("dist-haskell-dev-nix/build/*/*/*/t/spec/noopt/build/spec/spec")
-                 if p.is_file()]
-        if not built:
-            raise RuntimeError("haskell-dev built no test program in dist-haskell-dev-nix")
-        self.spec = max(built, key=lambda p: p.stat().st_mtime)
+        if self.stack_mode:
+            dist = subprocess.run(["stack", "path", "--dist-dir"], cwd=self.repo, check=True,
+                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+            spec = self.repo / dist / "build" / "spec" / "spec"
+            if not spec.is_file():
+                subprocess.run(["stack", "build", "--test", "--no-run-tests", "haskoin-store:test:spec"],
+                               cwd=self.repo, check=True)
+            self.env = dict(os.environ)
+            self.spec = spec
+        else:
+            subprocess.run(["haskell-dev", "build", "--nix"], cwd=self.repo, check=True)
+            out = subprocess.run(["nix", "develop", "--accept-flake-config", f"{workspace_flake(self.repo)}#haskoin-store",
+                                  "-c", "env", "-0"], cwd=self.repo, check=True, stdout=subprocess.PIPE).stdout
+            self.env = dict(v.split("=", 1) for v in os.fsdecode(out).split("\0") if "=" in v)
+            built = [p for p in self.repo.glob("dist-haskell-dev-nix/build/*/*/*/t/spec/noopt/build/spec/spec")
+                     if p.is_file()]
+            if not built:
+                raise RuntimeError("haskell-dev built no test program in dist-haskell-dev-nix")
+            self.spec = max(built, key=lambda p: p.stat().st_mtime)
         self.library = self.work / "listings.so"
         # the compiler of the development shell, for its C library
         subprocess.run([self.env.get("CC", "cc"), "-O1", "-Wall", "-Werror", "-shared", "-fPIC", "-o", self.library,
@@ -130,11 +141,13 @@ class ShuffledListings:
         log(f"{len(modules)} specs, {self.orders} orders, {self.jobs} at once")
         matches = [a for m in modules for a in ("--match", f"/{m.removesuffix('Spec')}/")]
 
+        rts = ["+RTS", "-N1", "-RTS"] if self.jobs > 1 else []
+
         def run(order):
             folder = self.work / str(order)
             folder.mkdir()
             start = time.monotonic()
-            done = subprocess.run([self.spec, "--no-color", *matches], cwd=self.repo, env=self.shuffled(order, folder),
+            done = subprocess.run([self.spec, "--no-color", *matches, *rts], cwd=self.repo, env=self.shuffled(order, folder),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, errors="replace")
             shutil.rmtree(folder, ignore_errors=True)

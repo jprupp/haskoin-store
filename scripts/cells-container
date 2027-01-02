@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run one rootless container job on the fleet cells runner (requirements.runtime = "container").
+
+Usage:
+    cells-container --name NAME --image FROM [--vcpus N] [--memory-mb M] [--disk-gb D]
+                    [--network none|internet] [--timeout S] [--workdir DIR]
+                    [--env K=V]... [--inputs-dir DIR] [--outputs-dir DIR]
+                    [--publish-cache REF] -- CMD [ARGS...]
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+
+def cells_bin():
+    found = shutil.which("cells")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "cells"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    raise SystemExit("cells-container: 'cells' CLI not found on PATH or ~/.local/bin")
+
+
+def toml_str(value):
+    return json.dumps(str(value))
+
+
+def pack_inputs_tar(src_dir, out_tar):
+    """Pack src_dir into a safe tar (regular files & dirs only; symlinks dereferenced)."""
+    src_dir = Path(src_dir).resolve()
+    with tarfile.open(out_tar, "w", dereference=True) as tf:
+        for root, dirs, files in os.walk(src_dir, followlinks=True):
+            dirs.sort()
+            files.sort()
+            rel_root = Path(root).relative_to(src_dir)
+            for d in dirs:
+                p = Path(root) / d
+                rel = str(rel_root / d) if rel_root != Path(".") else d
+                ti = tarfile.TarInfo(rel)
+                ti.type = tarfile.DIRTYPE
+                ti.mode = 0o755
+                tf.addfile(ti)
+            for f in files:
+                p = Path(root) / f
+                if not p.is_file():
+                    continue
+                rel = str(rel_root / f) if rel_root != Path(".") else f
+                st = p.stat()
+                ti = tarfile.TarInfo(rel)
+                ti.size = st.st_size
+                ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                with p.open("rb") as fh:
+                    tf.addfile(ti, fh)
+
+
+def write_job_toml(bundle, args, cmd, has_inputs):
+    lines = [
+        "[job]",
+        'project = "haskoin"',
+        "priority = 50",
+        f"timeout_sec = {int(args.timeout)}",
+        "boot_timeout_sec = 300",
+        "max_preemptions = 3",
+        "",
+        "[resources]",
+        f"vcpus = {int(args.vcpus)}",
+        f"memory_mb = {int(args.memory_mb)}",
+        f"disk_gb = {int(args.disk_gb)}",
+        "",
+        "[requirements]",
+        'runtime = "container"',
+        'need = ["podman"]',
+        "avoid_production = true",
+        "",
+        "[image]",
+        f"from = {toml_str(args.image)}",
+        "",
+        "[container]",
+        "command = [" + ", ".join(toml_str(x) for x in cmd) + "]",
+        f"workdir = {toml_str(args.workdir)}",
+    ]
+    if args.env:
+        pairs = []
+        for item in args.env:
+            if "=" not in item:
+                raise SystemExit(f"cells-container: bad --env {item!r}, expected K=V")
+            k, v = item.split("=", 1)
+            pairs.append(f"{toml_str(k)} = {toml_str(v)}")
+        lines.append("env = { " + ", ".join(pairs) + " }")
+    if has_inputs:
+        lines.append('inputs_tar = "inputs/inputs.tar"')
+    lines.append(f"network = {toml_str(args.network)}")
+    lines += [
+        "",
+        "[outputs]",
+        f"enabled = {'true' if args.outputs_dir else 'false'}",
+    ]
+    if args.publish_cache:
+        lines += [
+            "",
+            "[cache]",
+            f"publish = {toml_str(args.publish_cache)}",
+            "keep_layers = false",
+        ]
+    (Path(bundle) / "job.toml").write_text("\n".join(lines) + "\n")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--name", required=True)
+    p.add_argument("--image", required=True)
+    p.add_argument("--vcpus", type=int, default=2)
+    p.add_argument("--memory-mb", type=int, default=2048)
+    p.add_argument("--disk-gb", type=int, default=4)
+    p.add_argument("--network", choices=("none", "internet"), default="none")
+    p.add_argument("--timeout", type=int, default=1800)
+    p.add_argument("--workdir", default="/work")
+    p.add_argument("--env", action="append", default=[])
+    p.add_argument("--inputs-dir")
+    p.add_argument("--outputs-dir")
+    p.add_argument("--publish-cache")
+    p.add_argument("cmd", nargs=argparse.REMAINDER)
+    args = p.parse_args(argv)
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise SystemExit("cells-container: command required after --")
+
+    cli = cells_bin()
+    slug = re.sub(r"[^a-z0-9._-]+", "-", args.name.lower()).strip("._-") or "ctr"
+    job_id = f"haskoin-{slug[:34]}-{int(time.time())}-{os.getpid() % 100000}"[:64].rstrip("._-")
+
+    bundle = Path(tempfile.mkdtemp(prefix=f"cells-ctr-{slug[:16]}-"))
+    proc = None
+    cancelled = False
+
+    def cancel_remote():
+        nonlocal cancelled
+        if cancelled:
+            return
+        cancelled = True
+        subprocess.run([cli, "cancel", job_id], capture_output=True, text=True)
+
+    prev_term = signal.getsignal(signal.SIGTERM)
+
+    def on_term(signum, frame):
+        cancel_remote()
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, on_term)
+    t0 = time.monotonic()
+    try:
+        has_inputs = False
+        if args.inputs_dir:
+            (bundle / "inputs").mkdir(parents=True, exist_ok=True)
+            pack_inputs_tar(args.inputs_dir, bundle / "inputs" / "inputs.tar")
+            has_inputs = True
+        write_job_toml(bundle, args, cmd, has_inputs)
+        print(
+            f"cells submit {job_id} (runtime=container, image={args.image}, "
+            f"vcpus={args.vcpus}, mem={args.memory_mb}M, net={args.network})",
+            flush=True,
+        )
+        proc = subprocess.Popen(
+            [cli, "submit", str(bundle), "--job-id", job_id, "--wait", "--follow"],
+            stdin=subprocess.DEVNULL,
+        )
+        rc = proc.wait()
+        elapsed = round(time.monotonic() - t0)
+        st = subprocess.run([cli, "status", job_id, "--json"], capture_output=True, text=True)
+        if st.returncode == 0:
+            try:
+                info = json.loads(st.stdout)
+                print(
+                    f"cells job {job_id}: state={info.get('state')} exit={info.get('exit_code')} "
+                    f"host={info.get('host') or '-'} reason={info.get('reason') or '-'} wall={elapsed}s",
+                    flush=True,
+                )
+            except json.JSONDecodeError:
+                pass
+        if rc == 0 and args.outputs_dir:
+            out_dir = Path(args.outputs_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            r_out = subprocess.run([cli, "outputs", job_id, str(out_dir)])
+            if r_out.returncode != 0:
+                return r_out.returncode
+        return 0 if rc == 0 else 1
+    except KeyboardInterrupt:
+        cancel_remote()
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        if proc is not None and proc.poll() is None:
+            cancel_remote()
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(bundle, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

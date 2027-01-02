@@ -1,46 +1,26 @@
-"""package-vm TARGET: the distribution packages (docs/packages.md) in a fresh virtual machine of one target of
-packaging/targets, from the base image to a deleted machine (spec "Tests", slow part). The packages are built
-here from the checked-out commit with packaging/build and served by packaging/repo's repository, signed with a
-throwaway key, over HTTP from this computer (the machine reaches it at 10.0.2.2). Nothing comes from groot or
-from a registry. The image of the packages is the checkout's own (the flake's image).
+"""package-vm TARGET: the distribution packages (docs/packages.md) in a fresh self-contained VM
+(cloud-init cidata seed.iso + read-only inputs.iso + uniform run_vm_job; no host SSH, no host HTTP).
 
-Three versions of one release are built: 3.0.0-1 (the image of the checkout), -2 and -3 (the same image with a
-label, so that the pods have a new image to restart on). A pre-release sorts below its release, so the upgrade
-of step 6 goes to the next revisions of the release, not to a pre-release; the -pre suites are packages-install's.
-
-The steps, as the spec numbers them:
-  1 btcreg by the recipe of docs/packages.md (Debian, Ubuntu: the one file of the release, keys/ID-CODENAME.sources,
-    fetched with one curl); bchreg by scripts/install-pod, the one line with its defaults (system mode), with
-    the test variables
-  2 Debian, Ubuntu: both pods run; Fedora: bchreg runs, btcreg is not wanted by anything, and runs after the
-    boot drop-in, a daemon-reload and a start
-  3 both stores healthy at 101 blocks; P2P and API over IPv4 (the bridge of a pod of the machine has no IPv6)
-  4 the image in Podman is the checkout's, by its ID
-  5 a reboot: both pods are back
-  6 an upgrade by the package manager, and one by the script: each pod restarts once on the new image; the old
-    image is gone; the blocks are still there
-  7 outside Valkey and node: the distribution's Valkey with a password; a node run by hand from the image
-  8 the script's --remove of bchreg: packages gone, the volumes stay
-  9 Debian, Ubuntu: purges, as the spec's table says
- 10 Fedora: dnf remove leaves the volumes; podman volume rm deletes them
- 11 Fedora: SELinux enforcing throughout, no denial
+Three versions of one release are built and pre-signed into static repository snapshots (site-1, site-2, site-3)
+served from a local 127.0.0.1:18080 HTTP server inside the guest, switching snapshots for the two upgrades.
 """
 
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
-import time
+import tempfile
+from pathlib import Path
 
-from checks import Checks, log, workspace_flake
+from checks import log, workspace, workspace_flake
 from package_bases import distro_of
-from pod_vm import PodVm
-from vm import die_with_parent, free_port
+from vm import ensure_distro_image, file_lock, make_cloud_init_seed, run_vm_job, stage_inputs, unique_run_dir, use_cells_backend
 
-NETS = ("btcreg", "bchreg")
-RPC_USER = "rpctest"
-PW_FILE = "/etc/haskoin-store/packages/{net}-node-rpc.secret"
+SITE_PORT = 18080
+SITE_URL = f"http://127.0.0.1:{SITE_PORT}"
 
 
 def config_digest(archive):
@@ -51,422 +31,582 @@ def config_digest(archive):
         return manifest["config"]["digest"].split(":")[1]
 
 
-def run(cmd, **kw):
+def host_run(cmd, **kw):
     log("  host$ " + " ".join(shlex.quote(str(c)) for c in cmd))
     return subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
-class PackageVm(PodVm):
-    def __init__(self, target, repo, cache, keep, cpus, memory, stop_after=None):
-        super().__init__("system", distro_of(target), repo, cache, keep, cpus, memory, prefix="package")
+def snapshot_site(src_site, dst_site, prev_sites):
+    """Copy src_site into dst_site, symlinking unchanged .deb/.rpm payloads from earlier snapshots to save space."""
+    src_site = Path(src_site)
+    dst_site = Path(dst_site)
+    dst_site.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src_site):
+        rel_dir = Path(root).relative_to(src_site)
+        (dst_site / rel_dir).mkdir(parents=True, exist_ok=True)
+        for d in dirs:
+            p = Path(root) / d
+            if p.is_symlink():
+                os.symlink(os.readlink(p), dst_site / rel_dir / d)
+        for fname in files:
+            src_f = Path(root) / fname
+            dst_f = dst_site / rel_dir / fname
+            if src_f.is_symlink():
+                os.symlink(os.readlink(src_f), dst_f)
+                continue
+            linked = False
+            if fname.endswith((".deb", ".rpm")):
+                for prev in prev_sites:
+                    cand = Path(prev) / rel_dir / fname
+                    if cand.exists() and not cand.is_symlink() and cand.stat().st_size == src_f.stat().st_size:
+                        os.symlink(os.path.relpath(cand, dst_f.parent), dst_f)
+                        linked = True
+                        break
+            if not linked:
+                shutil.copy2(src_f, dst_f)
+
+
+def build_package_sites(repo, cache):
+    """Build (or reuse from per-commit cache) the 3 pre-signed repository snapshots (site-1, site-2, site-3)
+    and meta.json for URL http://127.0.0.1:18080. Returns (cache_dir, meta)."""
+    repo = Path(repo)
+    cache = Path(cache)
+    if use_cells_backend():
+        import sys
+        ws = workspace(repo)
+        scripts_dir = str(ws / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import cells_vm
+        dest = cells_vm.ensure_pkg_vm_sites(ws)
+        return dest, json.loads((dest / "meta.json").read_text())
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                         text=True).stdout.strip()
+    pk = repo / "packaging"
+    x = subprocess.run(["git", "show", f"{sha}:package.yaml"], cwd=repo, check=True, capture_output=True,
+                       text=True).stdout
+    x = re.search(r"^version: *(\S+)", x, re.M).group(1)
+    flake = workspace_flake(repo)
+    stream_path = subprocess.run(["nix", "eval", "--raw", f"{flake}#image.outPath"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+    cache_key = f"{sha[:16]}-{Path(stream_path).name.split('-', 1)[0][:16]}-sites"
+    pkg_cache_root = cache / "pkg-vm"
+    pkg_cache_root.mkdir(parents=True, exist_ok=True)
+    cache_dir = pkg_cache_root / cache_key
+    meta_file = cache_dir / "meta.json"
+    cgroup_arg = (["--cgroup-parent", os.environ["HASKOIN_CGROUP_SLICE"]]
+                  if os.environ.get("HASKOIN_CGROUP_SLICE") else [])
+    with file_lock(pkg_cache_root / f"{cache_key}.lock"):
+        if not meta_file.exists():
+            tmp_cache = Path(tempfile.mkdtemp(prefix=f"{cache_key}-", dir=pkg_cache_root))
+            try:
+                versions, tags, ids = {}, {}, {}
+                for n in (1, 2, 3):
+                    v = host_run([pk / "version", "--commit", sha, "--release", x, "--revision", n],
+                                 capture_output=True, text=True, cwd=repo).stdout.strip()
+                    versions[str(n)] = v
+                    tags[str(n)] = host_run([pk / "version", "--tag", v],
+                                            capture_output=True, text=True).stdout.strip()
+                pre_img = os.environ.get("HASKOIN_IMAGE_TAR")
+                if pre_img and Path(pre_img).is_file():
+                    shutil.copy2(pre_img, tmp_cache / "stream.tar")
+                else:
+                    stream = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", f"{flake}#image"],
+                                            check=True, capture_output=True, text=True).stdout.strip()
+                    with open(tmp_cache / "stream.tar", "wb") as f:
+                        subprocess.run([stream], stdout=f, check=True)
+                first = tmp_cache / "image-1.tar"
+                host_run(["skopeo", "copy", "--quiet", "--format", "oci", f"docker-archive:{tmp_cache / 'stream.tar'}",
+                          f"oci-archive:{first}:localhost/haskoin-store:{tags['1']}"])
+                (tmp_cache / "stream.tar").unlink()
+                ids["1"] = config_digest(first)
+                pid = os.getpid()
+                for n in (2, 3):
+                    (tmp_cache / f"Containerfile.{n}").write_text(
+                        f"FROM oci-archive:{first.name}\nLABEL release-test=revision-{n}\n")
+                    tmp = f"localhost/dp-vm-image-{pid}:{n}"
+                    host_run(["podman", "build", "-q", *cgroup_arg, "--format", "oci", "-t", tmp, "-f",
+                              tmp_cache / f"Containerfile.{n}", tmp_cache])
+                    archive = tmp_cache / f"image-{n}.tar"
+                    host_run(["skopeo", "copy", "--quiet", "--format", "oci", f"containers-storage:{tmp}",
+                              f"oci-archive:{archive}:localhost/haskoin-store:{tags[str(n)]}"])
+                    host_run(["podman", "rmi", tmp])
+                    ids[str(n)] = config_digest(archive)
+                for n in (1, 2, 3):
+                    host_run([pk / "build", "--commit", sha, "--release", x, "--revision", n,
+                              "--image", tmp_cache / f"image-{n}.tar", "--out", tmp_cache / f"p{n}",
+                              "--prefix", f"dp-vm-{pid}-build{n}"])
+                    (tmp_cache / f"image-{n}.tar").unlink()
+                # Throwaway GPG key for signing the static snapshots (short path for AF_UNIX S.gpg-agent limit)
+                home = Path(tempfile.mkdtemp(prefix="pv-gpg-"))
+                home.chmod(0o700)
+                env = {"GNUPGHOME": str(home), "PATH": "/usr/bin:/bin"}
+                subprocess.run(["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-generate-key",
+                                "package-vm throwaway <throwaway@example.org>", "ed25519", "sign", "never"],
+                               check=True, env=env, stderr=subprocess.DEVNULL)
+                key = tmp_cache / "throwaway.key"
+                with open(key, "wb") as f:
+                    subprocess.run(["gpg", "--batch", "--armor", "--export-secret-keys", "throwaway@example.org"],
+                                   check=True, env=env, stdout=f, stderr=subprocess.DEVNULL)
+                key.chmod(0o600)
+                subprocess.run(["gpgconf", "--kill", "all"], env=env)
+                live_site = tmp_cache / "live-site"
+                live_site.mkdir()
+                repo_env = {
+                    "PATH": "/usr/bin:/bin:" + str(os.environ["HOME"]) + "/.nix-profile/bin",
+                    "HOME": str(os.environ["HOME"]),
+                    "PACKAGING_REPO_PREFIX": f"dp-vm-{pid}-repo",
+                    **({"HASKOIN_CGROUP_SLICE": os.environ["HASKOIN_CGROUP_SLICE"]}
+                       if os.environ.get("HASKOIN_CGROUP_SLICE") else {}),
+                }
+                prev = []
+                for n in (1, 2, 3):
+                    host_run([pk / "repo", "--key", key, "--other-key", "--site", live_site, "--channel",
+                              "release", "--add", tmp_cache / f"p{n}", "--url", SITE_URL], env=repo_env)
+                    (live_site / "test").mkdir(exist_ok=True)
+                    (live_site / "test" / "install-pod").write_bytes((repo / "scripts" / "install-pod").read_bytes())
+                    snap = tmp_cache / f"site-{n}"
+                    snapshot_site(live_site, snap, prev)
+                    prev.append(snap)
+                    shutil.rmtree(tmp_cache / f"p{n}")
+                shutil.rmtree(live_site)
+                shutil.rmtree(home)
+                key.unlink()
+                (tmp_cache / "meta.json").write_text(json.dumps({"versions": versions, "tags": tags, "ids": ids}))
+                if cache_dir.exists():
+                    shutil.rmtree(cache_dir)
+                tmp_cache.rename(cache_dir)
+            finally:
+                if tmp_cache.exists():
+                    shutil.rmtree(tmp_cache, ignore_errors=True)
+        return cache_dir, json.loads(meta_file.read_text())
+
+
+GUEST_RUN_SH = r"""#!/usr/bin/env bash
+source /run/job/inputs/lib.sh
+
+TARGET="__TARGET__"
+FAMILY="__FAMILY__"
+FEDORA="__FEDORA__"
+TAG1="__TAG1__"
+TAG2="__TAG2__"
+TAG3="__TAG3__"
+ID1="__ID1__"
+ID2="__ID2__"
+ID3="__ID3__"
+STOP_AFTER="__STOP_AFTER__"
+URL="http://127.0.0.1:18080"
+RPC_USER="rpctest"
+ADDRESS="mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+[ "$FEDORA" = "1" ] && PM="dnf" || PM="apt-get"
+
+job_diagnostics() {
+  podman ps -a || true
+  journalctl --no-pager -n 120 -u 'haskoin-store-*' || true
+}
+
+start_pkg_server() {
+  local snap=${1:-site-1}
+  ln -sfn "/run/job/inputs/${snap}" /run/pkg-site
+  python3 -c '
+import functools, http.server, sys
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args): pass
+h = functools.partial(Quiet, directory=sys.argv[1])
+http.server.ThreadingHTTPServer(("127.0.0.1", 18080), h).serve_forever()
+' /run/pkg-site > /dev/null 2>&1 &
+  JOB_HTTP_PID=$!
+  until_ok "local package HTTP server ready" 30 curl -fsS -o /dev/null "${URL}/keys/haskoin-store.asc"
+}
+
+switch_site() {
+  ln -sfn "/run/job/inputs/$1" /run/pkg-site
+}
+
+pkg_name() {
+  case "$1" in
+    store) echo "haskoin-store-$2" ;;
+    node) echo "haskoin-store-bitcoind-$2" ;;
+    valkey) echo "haskoin-store-valkey-$2" ;;
+    image) echo "haskoin-store-container" ;;
+  esac
+}
+
+pod_unit() { echo "haskoin-store-$1-pod.service"; }
+pod_running() { systemctl is-active --quiet "$(pod_unit "$1")"; }
+
+is_installed() {
+  if [ "$FEDORA" = "1" ]; then
+    rpm -q "$1" > /dev/null 2>&1
+  else
+    dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q '^install ok installed'
+  fi
+}
+
+have_volume() {
+  podman volume ls -q | grep -qx "$1"
+}
+
+run_script() {
+  local flags=$1 out rc=0
+  curl -fsS -o /tmp/install-pod "${URL}/test/install-pod"
+  curl -fsS -o /tmp/packages.key "${URL}/keys/haskoin-store.asc"
+  out=$(HASKOIN_PACKAGES_URL="$URL" HASKOIN_PACKAGES_KEY=/tmp/packages.key \
+    bash /tmp/install-pod --no-prompt $flags 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  SCRIPT_OUT=$out
+  return "$rc"
+}
+
+mine_blocks() {
+  local net=$1 blocks=$2 chain
+  [ "$net" = btcreg ] && chain=btc || chain=bch
+  podman exec "$(pkg_name node "$net")" "bitcoin-cli-${chain}" \
+    -conf="/etc/haskoin/${net}/bitcoin.conf" -datadir=/home/haskoin/.bitcoin \
+    generatetoaddress "$blocks" "$ADDRESS" > /dev/null
+}
+
+restarts_since() {
+  local net=$1 since=$2
+  journalctl --no-pager -o cat --since "$since" -u "$(pod_unit "$net")" | grep -c '^Started ' || true
+}
+
+check_image_n() {
+  local n=$1 tag want got net used
+  eval "tag=\$TAG${n}; want=\$ID${n}"
+  tag="localhost/haskoin-store:${tag}"
+  got=$(podman image inspect -f '{{.Id}}' "$tag")
+  [ "$got" = "$want" ] || { echo "$tag has ID $got, expected $want" >&2; return 1; }
+  for net in btcreg bchreg; do
+    used=$(podman container inspect -f '{{.ImageName}}' "$(pkg_name store "$net")")
+    echo "$used" | grep -qF "$tag" || { echo "$net store runs $used, not $tag" >&2; return 1; }
+  done
+}
+
+step_install() {
+  curl -fsS "${URL}/keys/haskoin-store.asc" | head -n 1
+  if [ "$FEDORA" = "1" ]; then
+    curl -fsSLo /etc/yum.repos.d/haskoin-store.repo "${URL}/keys/haskoin-store.repo"
+    dnf install -y haskoin-store-btcreg
+  else
+    curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources "${URL}/keys/${FAMILY}-${TARGET}.sources"
+    apt-get update && apt-get install -y haskoin-store-btcreg
+  fi
+  run_script "--networks bchreg"
+  local net
+  for net in btcreg bchreg; do
+    is_installed "$(pkg_name store "$net")" || { echo "$(pkg_name store "$net") not installed" >&2; return 1; }
+  done
+}
+
+step_start() {
+  if [ "$FEDORA" != "1" ]; then
+    until_ok "btcreg: the pod runs, with no command" 600 pod_running btcreg
+    until_ok "bchreg: the pod runs, with no command" 600 pod_running bchreg
+    return 0
+  fi
+  until_ok "bchreg: the pod runs, the script started it" 600 pod_running bchreg
+  ! pod_running btcreg || { echo "btcreg runs after plain dnf install" >&2; return 1; }
+  local wb_btc wb_bch
+  wb_btc=$(systemctl show -p WantedBy --value "$(pod_unit btcreg)")
+  wb_bch=$(systemctl show -p WantedBy --value "$(pod_unit bchreg)")
+  [ -z "$wb_btc" ] && echo "$wb_bch" | grep -q "multi-user.target" \
+    || { echo "wanted by: btcreg '$wb_btc', bchreg '$wb_bch'" >&2; return 1; }
+  mkdir -p /etc/containers/systemd/haskoin-store-btcreg.pod.d
+  printf '[Install]\nWantedBy=multi-user.target\n' > /etc/containers/systemd/haskoin-store-btcreg.pod.d/10-boot.conf
+  systemctl daemon-reload
+  systemctl start haskoin-store-btcreg-pod
+  until_ok "btcreg: the pod runs after the three lines" 600 pod_running btcreg
+}
+
+step_healthy() {
+  until_ok "btcreg: node answers" 900 podman healthcheck run haskoin-store-bitcoind-btcreg
+  mine_blocks btcreg 101
+  wait_store_at btcreg 3004 101 600
+  timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18444'
+
+  until_ok "bchreg: node answers" 900 podman healthcheck run haskoin-store-bitcoind-bchreg
+  mine_blocks bchreg 101
+  wait_store_at bchreg 3005 101 600
+  timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18544'
+  job_note "IPv4 only: a pod of the machine is on Podman's bridge, which is IPv4 only"
+}
+
+step_image_ours() {
+  check_image_n 1
+}
+
+step_after_reboot() {
+  until_ok "btcreg: the pod is back" 600 pod_running btcreg
+  wait_store_at btcreg 3004 101 600
+  until_ok "bchreg: the pod is back" 600 pod_running bchreg
+  wait_store_at bchreg 3005 101 600
+}
+
+upgrade_to() {
+  local n=$1 how=$2 b_btc b_bch since count old_tag
+  b_btc=$(systemctl show -p InvocationID --value "$(pod_unit btcreg)")
+  b_bch=$(systemctl show -p InvocationID --value "$(pod_unit bchreg)")
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  switch_site "site-${n}"
+  if [ "$how" = "pm" ]; then
+    if [ "$FEDORA" = "1" ]; then
+      dnf upgrade -y --refresh 'haskoin-store*'
+    else
+      apt-get update && apt-get install -y --only-upgrade 'haskoin-store*'
+    fi
+  else
+    run_script "--networks bchreg"
+    if [ "$FEDORA" = "1" ]; then
+      dnf upgrade -y --refresh haskoin-store-btcreg
+    else
+      apt-get install -y --only-upgrade haskoin-store-btcreg haskoin-store-container
+    fi
+  fi
+  until_ok "btcreg: back on new image ($n)" 900 bash -c \
+    '[ "$(systemctl show -p InvocationID --value haskoin-store-btcreg-pod.service)" != "$1" ] && systemctl is-active --quiet haskoin-store-btcreg-pod.service' _ "$b_btc"
+  until_ok "bchreg: back on new image ($n)" 900 bash -c \
+    '[ "$(systemctl show -p InvocationID --value haskoin-store-bchreg-pod.service)" != "$1" ] && systemctl is-active --quiet haskoin-store-bchreg-pod.service' _ "$b_bch"
+  count=$(restarts_since btcreg "$since")
+  [ "$count" -eq 1 ] || { echo "btcreg started $count times in upgrade $n" >&2; return 1; }
+  count=$(restarts_since bchreg "$since")
+  [ "$count" -eq 1 ] || { echo "bchreg started $count times in upgrade $n" >&2; return 1; }
+  wait_store_at btcreg 3004 101 600
+  wait_store_at bchreg 3005 101 600
+  check_image_n "$n"
+  eval "old_tag=localhost/haskoin-store:\$TAG$((n - 1))"
+  until_ok "old image $old_tag is gone" 300 bash -c '! podman image exists "$1"' _ "$old_tag"
+}
+
+step_upgrades() {
+  upgrade_to 2 pm
+  upgrade_to 3 script
+}
+
+step_outside() {
+  local since gateway vsvc vpkg pw salt digest blocks keys
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  $PM remove -y haskoin-store-valkey-btcreg haskoin-store-bitcoind-btcreg
+  until_ok "btcreg: pod started again without them" 300 bash -c \
+    '[ "$(journalctl --no-pager -o cat --since "$1" -u haskoin-store-btcreg-pod.service | grep -c "^Started " || true)" -ge 1 ]' _ "$since"
+  until_ok "btcreg: store says it has no node" 300 bash -c \
+    'journalctl --no-pager -o cat --since "$1" -u haskoin-store-btcreg | grep -q "No node was given"' _ "$since"
+  gateway=$(podman network inspect podman -f '{{(index .Subnets 0).Gateway}}')
+  [ "$FEDORA" = "1" ] && vpkg=valkey vsvc=valkey || vpkg=valkey-server vsvc=valkey-server
+  command -v valkey-server > /dev/null 2>&1 || $PM install -y "$vpkg"
+  openssl rand -hex 32 > /root/valkey.secret
+  printf 'bind 127.0.0.1 -%s\nrequirepass %s\nmaxmemory 2gb\nmaxmemory-policy volatile-lru\nsave ""\nappendonly no\n' \
+    "$gateway" "$(cat /root/valkey.secret)" >> /etc/valkey/valkey.conf
+  systemctl restart "$vsvc"
+  if systemctl is-active --quiet firewalld; then
+    firewall-cmd --zone=podman --add-port=6379/tcp --add-port=18443/tcp --add-port=28332/tcp
+  fi
+  mkdir -p /srv/haskoin/node
+  chown 1001:1001 /srv/haskoin/node
+  if [ "$FEDORA" = "1" ]; then
+    command -v semanage > /dev/null 2>&1 || dnf install -y policycoreutils-python-utils
+    semanage fcontext -a -t container_ro_file_t '/srv/haskoin(/.*)?'
+    restorecon -R /srv/haskoin
+  fi
+  pw=$(openssl rand -hex 32)
+  salt=$(openssl rand -hex 16)
+  digest=$(printf '%s' "$pw" | openssl dgst -sha256 -hmac "$salt" -r | cut -d ' ' -f 1)
+  cat > /srv/haskoin/node/bitcoin.conf <<EOF
+regtest=1
+server=1
+disablewallet=0
+listen=0
+listenonion=0
+[regtest]
+rpcbind=${gateway}
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcallowip=10.0.0.0/8
+rpcauth=${RPC_USER}:${salt}\$${digest}
+zmqpubhashblock=tcp://${gateway}:28332
+zmqpubsequence=tcp://${gateway}:28332
+EOF
+  chown 1001:1001 /srv/haskoin/node/bitcoin.conf
+  podman run -d --name dp-node --network host --security-opt label=disable --user 1001:1001 \
+    -v /srv/haskoin/node:/data "localhost/haskoin-store:${TAG3}" \
+    bitcoind-btc -conf=/data/bitcoin.conf -datadir=/data
+  local cli="podman exec dp-node bitcoin-cli-btc -regtest -datadir=/data -conf=/data/bitcoin.conf -rpcconnect=127.0.0.1 -rpcuser=${RPC_USER} -rpcpassword=${pw}"
+  until_ok "the hand-run node answers" 300 $cli getblockcount
+  $cli -named createwallet wallet_name=w descriptors=true || true
+  $cli generatetoaddress 101 "$ADDRESS" > /dev/null
+  blocks="/srv/haskoin/node/regtest/blocks"
+  printf 'http://%s:%s@host.containers.internal:18443/' "$RPC_USER" "$pw" \
+    | podman secret create --replace haskoin-store-btcreg-node-rpc -
+  printf 'redis://:%s@host.containers.internal:6379' "$(cat /root/valkey.secret)" \
+    | podman secret create --replace haskoin-store-btcreg-redis -
+  mkdir -p /etc/containers/systemd/haskoin-store-btcreg.container.d
+  cat > /etc/containers/systemd/haskoin-store-btcreg.container.d/outside.conf <<EOF
+[Unit]
+RequiresMountsFor=${blocks}
+[Container]
+Secret=haskoin-store-btcreg-node-rpc,type=env,target=NODE_RPC
+Secret=haskoin-store-btcreg-redis,type=env,target=REDIS_URL
+Environment=NODE_BLOCKS=${blocks}
+Volume=${blocks}:${blocks}:ro
+EOF
+  systemctl stop haskoin-store-btcreg-pod.service
+  podman volume rm haskoin-store-btcreg
+  systemctl daemon-reload
+  systemctl start haskoin-store-btcreg-pod.service
+  wait_store_at btcreg 3004 101 900
+  ! podman exec haskoin-store-btcreg touch "${blocks}/dp-write" 2>/dev/null \
+    || { echo "store wrote to node block folder" >&2; return 1; }
+  keys=$(valkey-cli -a "$(cat /root/valkey.secret)" --no-auth-warning dbsize | awk '{print $NF}')
+  [ "$keys" -gt 0 ] || { echo "machine Valkey has 0 keys" >&2; return 1; }
+  podman rm -f dp-node
+  rm -f /etc/containers/systemd/haskoin-store-btcreg.container.d/outside.conf
+  podman secret rm haskoin-store-btcreg-node-rpc haskoin-store-btcreg-redis
+  rm -rf /srv/haskoin
+}
+
+step_remove_script() {
+  run_script "--remove --networks bchreg"
+  echo "$SCRIPT_OUT" | grep -q "bchreg"
+  local part v
+  for part in store node valkey; do
+    ! is_installed "$(pkg_name "$part" bchreg)" || { echo "$(pkg_name "$part" bchreg) still installed" >&2; return 1; }
+  done
+  for v in haskoin-store-bchreg haskoin-store-bchreg-sockets haskoin-store-bitcoind-bchreg; do
+    have_volume "$v" || { echo "volume $v deleted by --remove" >&2; return 1; }
+  done
+}
+
+whole_again() {
+  $PM install -y haskoin-store-btcreg haskoin-store-valkey-btcreg haskoin-store-bitcoind-btcreg
+  until_ok "btcreg: pod runs whole" 900 pod_running btcreg
+  until_ok "btcreg: node answers" 900 podman healthcheck run haskoin-store-bitcoind-btcreg
+}
+
+step_purges() {
+  whole_again
+  local v
+  for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+    have_volume "$v" || { echo "volume $v missing before purges" >&2; return 1; }
+  done
+  apt-get purge -y haskoin-store-bitcoind-btcreg
+  ! have_volume haskoin-store-bitcoind-btcreg || { echo "node volume still present after purge" >&2; return 1; }
+  have_volume haskoin-store-btcreg && have_volume haskoin-store-btcreg-sockets
+  until_ok "pod runs without a node" 300 pod_running btcreg
+  apt-get purge -y haskoin-store-btcreg
+  for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+    ! have_volume "$v" || { echo "volume $v still present after btcreg purge" >&2; return 1; }
+  done
+  for v in haskoin-store-bchreg haskoin-store-bchreg-sockets haskoin-store-bitcoind-bchreg; do
+    have_volume "$v" || { echo "volume $v of bchreg gone before purge" >&2; return 1; }
+  done
+  apt-get purge -y haskoin-store-bchreg haskoin-store-bitcoind-bchreg haskoin-store-valkey-bchreg
+  for v in haskoin-store-bchreg haskoin-store-bchreg-sockets haskoin-store-bitcoind-bchreg; do
+    ! have_volume "$v" || { echo "volume $v still present after bchreg purge" >&2; return 1; }
+  done
+}
+
+step_fedora_remove() {
+  whole_again
+  dnf remove -y haskoin-store-btcreg haskoin-store-valkey-btcreg haskoin-store-bitcoind-btcreg
+  local v
+  for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+    have_volume "$v" || { echo "volume $v deleted by dnf remove" >&2; return 1; }
+  done
+  podman volume rm haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg \
+    haskoin-store-bchreg haskoin-store-bchreg-sockets haskoin-store-bitcoind-bchreg
+  for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg \
+           haskoin-store-bchreg haskoin-store-bchreg-sockets haskoin-store-bitcoind-bchreg; do
+    ! have_volume "$v" || { echo "podman volume rm left $v" >&2; return 1; }
+  done
+}
+
+step_selinux() {
+  [ "$(getenforce)" = "Enforcing" ]
+  local out
+  out=$(ausearch -m avc -ts boot 2>&1 || true)
+  if echo "$out" | grep -q "denied"; then
+    echo "$out" >&2
+    return 1
+  fi
+}
+
+job_init "package-vm ${TARGET}"
+if [ "$JOB_PHASE" = "1" ]; then
+  start_pkg_server site-1
+  job_step "1: btcreg by the recipe, bchreg by the script" step_install
+  job_step "2: which pods run, and which would at boot" step_start
+  job_step "3: healthy at 101 blocks, P2P and API over IPv4" step_healthy
+  job_step "4: the image is the checkout's" step_image_ours
+  if [ -n "$STOP_AFTER" ] && [ "$STOP_AFTER" -le 6 ]; then
+    job_note "stopped after phase 1 (--stop-after $STOP_AFTER)"
+    job_finish
+  fi
+  job_reboot_to 2
+fi
+if [ "$JOB_PHASE" = "2" ]; then
+  job_step "5: a reboot: both pods back" step_after_reboot
+  start_pkg_server site-1
+  job_step "6: upgrades: the package manager, then the script" step_upgrades
+  job_step "7: outside Valkey and node" step_outside
+  job_step "8: the script's --remove of bchreg" step_remove_script
+  if [ "$FEDORA" = "1" ]; then
+    job_step "10: dnf remove, then podman volume rm" step_fedora_remove
+    job_step "11: SELinux enforcing, no denial" step_selinux
+  else
+    job_step "9: purges" step_purges
+  fi
+  job_finish
+fi
+"""
+
+
+class PackageVm:
+    def __init__(self, target, repo, cache, keep, cpus, memory, stop_after=None, prefix="package"):
         self.target = target
+        self.distro = distro_of(target)
+        self.repo = Path(repo)
+        self.cache = Path(cache)
+        self.keep = keep
+        self.cpus = cpus
+        self.memory = memory
+        self.stop_after = stop_after
         self.fedora = self.distro.key in ("fedora45", "rawhide")
         self.family = "fedora" if self.fedora else ("ubuntu" if self.distro.key in ("resolute", "stonking")
                                                     else "debian")
-        self.stop_after = stop_after
-        self.site = self.run / "site"
-        self.port = free_port()
-        self.url = f"http://10.0.2.2:{self.port}"
-        self.versions = {}
-        self.tags = {}
-        self.ids = {}
-        self.server = None
-        self.pm = "dnf" if self.fedora else "apt-get"
-        # what the script printed
-        self.said = ""
-
-    # -- names
-
-    def pkg(self, part, net):
-        return {"store": f"haskoin-store-{net}", "node": f"haskoin-store-bitcoind-{net}",
-                "valkey": f"haskoin-store-valkey-{net}", "image": "haskoin-store-container"}[part]
-
-    def pod(self, net):
-        return f"haskoin-store-{net}-pod.service"
-
-    def volumes(self, net):
-        return {"store": [f"haskoin-store-{net}", f"haskoin-store-{net}-sockets"],
-                "node": [f"haskoin-store-bitcoind-{net}"]}
-
-    def have_volume(self, name):
-        return name in self.sh(self.podman("volume ls -q"), echo=False).split()
-
-    def installed(self, package):
-        probe = f"rpm -q {package}" if self.fedora else \
-            f"dpkg-query -W -f '${{Status}}' {package} | grep -q '^install ok installed'"
-        return self.vm.ok("tester", probe)
-
-    def running(self, net):
-        return self.vm.ok("tester", self.systemctl(f"is-active --quiet {self.pod(net)}"))
-
-    # -- the host: the packages and the repository
-
-    def build(self):
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
-                             text=True).stdout.strip()
-        pk = self.repo / "packaging"
-        x = subprocess.run(["git", "show", f"{sha}:package.yaml"], cwd=self.repo, check=True, capture_output=True,
-                           text=True).stdout
-        x = re.search(r"^version: *(\S+)", x, re.M).group(1)
-        out = self.run / "build"
-        out.mkdir(parents=True)
-        for n in (1, 2, 3):
-            v = run([pk / "version", "--commit", sha, "--release", x, "--revision", n], capture_output=True,
-                    text=True, cwd=self.repo).stdout.strip()
-            self.versions[n] = v
-            self.tags[n] = run([pk / "version", "--tag", v], capture_output=True, text=True).stdout.strip()
-        # the image of the checkout, named as packaging/build wants it
-        stream = subprocess.run(["nix", "build", "--no-link", "--print-out-paths",
-                                 f"{workspace_flake(self.repo)}#image"],
-                                check=True, capture_output=True, text=True).stdout.strip()
-        with open(out / "stream.tar", "wb") as f:
-            subprocess.run([stream], stdout=f, check=True)
-        first = out / "image-1.tar"
-        run(["skopeo", "copy", "--quiet", "--format", "oci", f"docker-archive:{out / 'stream.tar'}",
-             f"oci-archive:{first}:localhost/haskoin-store:{self.tags[1]}"])
-        (out / "stream.tar").unlink()
-        self.ids[1] = config_digest(first)
-        # the next revisions: the same image with a label, so that each has an image of its own
-        # (relative: buildah reads a FROM oci-archive: path inside the build context, never an absolute one)
-        for n in (2, 3):
-            (out / f"Containerfile.{n}").write_text(f"FROM oci-archive:{first.name}\nLABEL release-test=revision-{n}\n")
-            tmp = f"localhost/dp-vm-image:{n}"
-            run(["podman", "build", "-q", "--format", "oci", "-t", tmp, "-f", out / f"Containerfile.{n}", out])
-            archive = out / f"image-{n}.tar"
-            run(["skopeo", "copy", "--quiet", "--format", "oci", f"containers-storage:{tmp}",
-                 f"oci-archive:{archive}:localhost/haskoin-store:{self.tags[n]}"])
-            run(["podman", "rmi", tmp])
-            self.ids[n] = config_digest(archive)
-        for n in (1, 2, 3):
-            run([pk / "build", "--commit", sha, "--release", x, "--revision", n, "--image", out / f"image-{n}.tar",
-                 "--out", out / f"p{n}", "--prefix", f"dp-vm-build{n}"])
-        # the repository: a throwaway key, never the real one
-        home = self.run / "gnupg"
-        home.mkdir(mode=0o700)
-        env = {"GNUPGHOME": str(home), "PATH": "/usr/bin:/bin"}
-        subprocess.run(["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-generate-key",
-                        "package-vm throwaway <throwaway@example.org>", "ed25519", "sign", "never"], check=True,
-                       env=env, stderr=subprocess.DEVNULL)
-        key = self.run / "throwaway.key"
-        with open(key, "wb") as f:
-            subprocess.run(["gpg", "--batch", "--armor", "--export-secret-keys", "throwaway@example.org"],
-                           check=True, env=env, stdout=f, stderr=subprocess.DEVNULL)
-        key.chmod(0o600)
-        subprocess.run(["gpgconf", "--kill", "all"], env=env)
-        self.key = key
-        self.site.mkdir()
-        self.add_to_repo(1)
-        # the script, served from here as the one-liner serves it from GitHub
-        (self.site / "test").mkdir()
-        (self.site / "test" / "install-pod").write_bytes((self.repo / "scripts" / "install-pod").read_bytes())
-        self.server = subprocess.Popen(["python3", "-m", "http.server", str(self.port), "--bind", "127.0.0.1",
-                                        "-d", str(self.site)], stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
-
-    def add_to_repo(self, n):
-        run([self.repo / "packaging" / "repo", "--key", self.key, "--other-key", "--site", self.site, "--channel",
-             "release", "--add", self.run / "build" / f"p{n}", "--url", self.url],
-            env={"PATH": "/usr/bin:/bin:" + str(__import__("os").environ["HOME"]) + "/.nix-profile/bin",
-                 "HOME": str(__import__("os").environ["HOME"]), "PACKAGING_REPO_PREFIX": "dp-vm-repo"})
-
-    # -- the machine
-
-    def machine(self):
-        self.vm.make()
-        self.vm.boot()
-        self.sh(f"curl -fsS {self.url}/keys/haskoin-store.asc | head -1")
-
-    def recipe(self):
-        """The recipe of docs/packages.md, with the address of this repository for packages.haskoin.com."""
-        if self.fedora:
-            return (f"sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo {self.url}/keys/haskoin-store.repo && "
-                    "sudo dnf install -y haskoin-store-btcreg")
-        # one download of the file of this release, the key inside it
-        return (f"sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources "
-                f"{self.url}/keys/{self.family}-{self.target}.sources && "
-                "sudo apt-get update && sudo apt-get install -y haskoin-store-btcreg")
-
-    def script(self, flags):
-        """scripts/install-pod as the one-liner runs it (its defaults: system mode), from this computer, with the
-        test variables."""
-        self.sh(f"curl -fsS -o install-pod {self.url}/test/install-pod && "
-                f"curl -fsS -o packages.key {self.url}/keys/haskoin-store.asc", echo=False)
-        out = self.sh(f"HASKOIN_PACKAGES_URL={self.url} HASKOIN_PACKAGES_KEY=$PWD/packages.key "
-                      f"bash install-pod --no-prompt {flags}", timeout=3600)
-        self.said += out
-        return out
-
-    def install(self):
-        self.sh(self.recipe(), timeout=3600)
-        self.script("--networks bchreg")
-        for net in NETS:
-            if not self.installed(self.pkg("store", net)):
-                raise RuntimeError(f"{self.pkg('store', net)} is not installed")
-
-    def start(self):
-        if not self.fedora:
-            for net in NETS:
-                self.until(f"{net}: the pod runs, with no command", 600, lambda net=net: self.running(net))
-            return
-        self.until("bchreg: the pod runs, the script started it", 600, lambda: self.running("bchreg"))
-        if self.running("btcreg"):
-            raise RuntimeError("btcreg runs after a plain dnf install")
-        wanted = lambda net: self.sh(self.systemctl(f"show -p WantedBy --value {self.pod(net)}"), echo=False).strip()
-        if wanted("btcreg") or "multi-user.target" not in wanted("bchreg"):
-            raise RuntimeError(f"wanted by: btcreg '{wanted('btcreg')}', bchreg '{wanted('bchreg')}'")
-        self.sh("sudo mkdir -p /etc/containers/systemd/haskoin-store-btcreg.pod.d && "
-                "printf '[Install]\\nWantedBy=multi-user.target\\n' | "
-                "sudo tee /etc/containers/systemd/haskoin-store-btcreg.pod.d/10-boot.conf > /dev/null && "
-                "sudo systemctl daemon-reload && sudo systemctl start haskoin-store-btcreg-pod")
-        self.until("btcreg: the pod runs after the three lines", 600, lambda: self.running("btcreg"))
-
-    def mine(self, net, blocks):
-        node = self.pkg("node", net)
-        chain = {"btcreg": "btc", "bchreg": "bch"}[net]
-        self.sh(self.podman(f"exec {node} bitcoin-cli-{chain} -conf=/etc/haskoin/{net}/bitcoin.conf "
-                            f"-datadir=/home/haskoin/.bitcoin generatetoaddress {blocks} "
-                            "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"), echo=False)
-
-    def healthy(self):
-        # IPv4 only: a pod of the machine is on Podman's bridge network, which is IPv4 only, and the kernel cannot
-        # forward [::1] into a container; a PublishPort= on [::1] gets no rule from netavark (checked, Podman 6.2)
-        from pod_vm import PORTS
-        for net in NETS:
-            self.until(f"{net}: node answers", 900, lambda net=net: self.vm.ok(
-                "tester", self.podman(f"healthcheck run {self.pkg('node', net)}")))
-            self.mine(net, 101)
-            self.at(net, 101)
-            self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{PORTS[net][0]}'")
-        self.checks.note("IPv4 only: a pod of the machine is on Podman's bridge, which is IPv4 only")
-
-    def image_is_ours(self, n=1):
-        tag = f"localhost/haskoin-store:{self.tags[n]}"
-        got = self.sh(self.podman(f"image inspect -f '{{{{.Id}}}}' {tag}"), echo=False).strip()
-        if got != self.ids[n]:
-            raise RuntimeError(f"{tag} has ID {got}, the checkout's image {self.ids[n]}")
-        for net in NETS:
-            used = self.sh(self.podman(f"container inspect -f '{{{{.ImageName}}}}' {self.pkg('store', net)}"),
-                           echo=False).strip()
-            if tag not in used:
-                raise RuntimeError(f"{net}'s store runs {used}, not {tag}")
-
-    def after_reboot(self):
-        self.vm.reboot()
-        for net in NETS:
-            self.until(f"{net}: the pod is back", 600, lambda net=net: self.running(net))
-            self.at(net, 101)
-
-    def restarts_since(self, net, since):
-        out = self.sh(f"sudo journalctl --no-pager -o cat --since {shlex.quote(since)} -u {self.pod(net)}",
-                      echo=False)
-        return len(re.findall(r"^Started ", out, re.M))
-
-    def upgrade_to(self, n, how):
-        before = {net: self.sh(self.systemctl(f"show -p InvocationID --value {self.pod(net)}"), echo=False).strip()
-                  for net in NETS}
-        since = self.sh("date '+%Y-%m-%d %H:%M:%S'", echo=False).strip()
-        self.add_to_repo(n)
-        if how == "package manager":
-            self.sh("sudo apt-get update && sudo apt-get upgrade -y" if not self.fedora
-                    else "sudo dnf upgrade -y --refresh", timeout=3600)
-        else:
-            self.script("--networks bchreg")
-            self.sh("sudo apt-get install -y --only-upgrade haskoin-store-btcreg haskoin-store-container"
-                    if not self.fedora else "sudo dnf upgrade -y --refresh haskoin-store-btcreg",
-                    timeout=3600)
-        for net in NETS:
-            self.until(f"{net}: back on the new image", 900, lambda net=net: self.sh(
-                self.systemctl(f"show -p InvocationID --value {self.pod(net)}"), echo=False).strip()
-                != before[net] and self.running(net))
-            if (count := self.restarts_since(net, since)) != 1:
-                raise RuntimeError(f"{net}: the pod started {count} times, not once, in the upgrade")
-        # an active pod unit is only its infra container: the store's starts after its node is healthy
-        for net in NETS:
-            self.at(net, 101)
-        self.image_is_ours(n)
-        old = f"localhost/haskoin-store:{self.tags[n - 1]}"
-        self.until("the old image is gone", 300, lambda: not self.vm.ok("tester", self.podman(f"image exists {old}")))
-
-    def upgrades(self):
-        self.upgrade_to(2, "package manager")
-        self.upgrade_to(3, "script")
-
-    # -- outside Valkey and node
-
-    def outside(self):
-        for net in ("btcreg",):
-            since = self.sh("date '+%Y-%m-%d %H:%M:%S'", echo=False).strip()
-            self.sh(self.pm_cmd("remove", self.pkg("valkey", net), self.pkg("node", net)), timeout=1800)
-            # refresh starts the pod again without them (spec 5); with no node configured yet the store
-            # stops, and with it the pod on Podman 5, until the drop-ins below are in (docs/packages.md)
-            self.until(f"{net}: the pod started again, without them", 300,
-                       lambda: self.restarts_since(net, since) >= 1)
-            self.until(f"{net}: the store says it has no node", 300, lambda: "No node was given" in self.sh(
-                f"sudo journalctl --no-pager -o cat --since {shlex.quote(since)} -u {self.pkg('store', net)}",
-                echo=False))
-        gateway = self.sh(self.podman("network inspect podman -f '{{(index .Subnets 0).Gateway}}'"),
-                          echo=False).strip()
-        self.sh(self.pm_cmd("install", "valkey" if self.fedora else "valkey-server"), timeout=1800)
-        conf = "/etc/valkey/valkey.conf"
-        self.sh("sudo openssl rand -hex 32 | sudo tee /root/valkey.secret > /dev/null && "
-                f"printf 'bind 127.0.0.1 -{gateway}\\nrequirepass %s\\nmaxmemory 2gb\\nmaxmemory-policy volatile-lru\\n"
-                "save \"\"\\nappendonly no\\n' \"$(sudo cat /root/valkey.secret)\" | "
-                f"sudo tee -a {conf} > /dev/null && sudo systemctl restart "
-                f"{'valkey' if self.fedora else 'valkey-server'}")
-        self.firewall(6379, 18443, 28332)
-        folder = "/srv/haskoin"
-        self.sh(f"sudo mkdir -p {folder}/node && sudo chown 1001:1001 {folder}/node")
-        if self.fedora:
-            self.sh("sudo dnf install -y policycoreutils-python-utils && "
-                    f"sudo semanage fcontext -a -t container_ro_file_t '{folder}(/.*)?' && "
-                    f"sudo restorecon -R {folder}")
-        pw = self.sh("openssl rand -hex 32", echo=False).strip()
-        salt = self.sh("openssl rand -hex 16", echo=False).strip()
-        digest = self.sh(f"printf %s {pw} | openssl dgst -sha256 -hmac {salt} -r | cut -d ' ' -f 1",
-                         echo=False).strip()
-        conf = (f"regtest=1\\nserver=1\\ndisablewallet=0\\nlisten=0\\nlistenonion=0\\n[regtest]\\n"
-                f"rpcbind={gateway}\\nrpcbind=127.0.0.1\\nrpcallowip=127.0.0.1\\nrpcallowip=10.0.0.0/8\\n"
-                f"rpcauth={RPC_USER}:{salt}${digest}\\nzmqpubhashblock=tcp://{gateway}:28332\\n"
-                f"zmqpubsequence=tcp://{gateway}:28332\\n")
-        self.sh(f"printf '{conf}' | sudo tee {folder}/node/bitcoin.conf > /dev/null && sudo chown 1001:1001 "
-                f"{folder}/node/bitcoin.conf")
-        image = f"localhost/haskoin-store:{self.tags[3]}"
-        self.sh(self.podman(f"run -d --name dp-node --network host --security-opt label=disable --user 1001:1001 "
-                            f"-v {folder}/node:/data {image} bitcoind-btc -conf=/data/bitcoin.conf -datadir=/data"))
-        cli = (f"sudo podman exec dp-node bitcoin-cli-btc -regtest -datadir=/data -conf=/data/bitcoin.conf -rpcconnect=127.0.0.1 -rpcuser={RPC_USER} "
-               f"-rpcpassword={pw} ")
-        self.until("the hand-run node answers", 300, lambda: self.vm.ok("tester", cli + "getblockcount"))
-        self.sh(cli + "-named createwallet wallet_name=w descriptors=true", check=False, echo=False)
-        self.sh(cli + "generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn", echo=False)
-        # the drop-ins of docs/packages.md: the node's RPC in a secret, its blocks mounted read only
-        blocks = f"{folder}/node/regtest/blocks"
-        self.sh(f"printf 'http://{RPC_USER}:%s@host.containers.internal:18443/' {pw} | "
-                "sudo podman secret create --replace haskoin-store-btcreg-node-rpc - && "
-                "printf 'redis://:%s@host.containers.internal:6379' "
-                "\"$(sudo cat /root/valkey.secret)\" | sudo podman secret create --replace "
-                "haskoin-store-btcreg-redis -")
-        self.sh("sudo mkdir -p /etc/containers/systemd/haskoin-store-btcreg.container.d && "
-                "printf %s " + shlex.quote(
-                    "[Unit]\nRequiresMountsFor=" + blocks + "\n[Container]\n"
-                    "Secret=haskoin-store-btcreg-node-rpc,type=env,target=NODE_RPC\n"
-                    "Secret=haskoin-store-btcreg-redis,type=env,target=REDIS_URL\n"
-                    f"Environment=NODE_BLOCKS={blocks}\nVolume={blocks}:{blocks}:ro\n")
-                + " | sudo tee /etc/containers/systemd/haskoin-store-btcreg.container.d/outside.conf > /dev/null")
-        # another node: the store's database names its node's block files, so it starts afresh (docs/packages.md)
-        self.sh(self.systemctl(f"stop {self.pod('btcreg')}") + " && " + self.podman("volume rm haskoin-store-btcreg"),
-                timeout=900)
-        self.sh("sudo systemctl daemon-reload && " + self.systemctl(f"start {self.pod('btcreg')}"), timeout=900)
-        self.at("btcreg", 101, 900)
-        if self.vm.ok("tester", self.podman(f"exec {self.pkg('store', 'btcreg')} touch {blocks}/dp-write")):
-            raise RuntimeError("the store wrote to the node's block folder")
-        keys = self.sh("sudo valkey-cli -a \"$(sudo cat /root/valkey.secret)\" --no-auth-warning dbsize",
-                       echo=False)
-        if int(keys.split()[-1]) == 0:
-            raise RuntimeError("the store wrote nothing to the machine's Valkey")
-        # back to the packaged node and Valkey
-        self.sh("sudo podman rm -f dp-node; sudo rm -f /etc/containers/systemd/haskoin-store-btcreg.container.d/"
-                "outside.conf; sudo podman secret rm haskoin-store-btcreg-node-rpc haskoin-store-btcreg-redis; "
-                "sudo rm -rf /srv/haskoin")
-
-    def firewall(self, *ports):
-        if self.vm.ok("tester", "systemctl is-active --quiet firewalld"):
-            self.sh("sudo firewall-cmd --zone=podman --add-port=" + " --add-port=".join(f"{p}/tcp" for p in ports))
-
-    def pm_cmd(self, action, *packages):
-        return f"sudo {self.pm} {action} -y {' '.join(packages)}"
-
-    # -- removal and purge
-
-    def remove_script(self):
-        out = self.script("--remove --networks bchreg")
-        if "bchreg" not in out:
-            raise RuntimeError("the script did not name bchreg on removal")
-        for part in ("store", "node", "valkey"):
-            if self.installed(self.pkg(part, "bchreg")):
-                raise RuntimeError(f"{self.pkg(part, 'bchreg')} is still installed")
-        for name in sum(self.volumes("bchreg").values(), []):
-            if not self.have_volume(name):
-                raise RuntimeError(f"volume {name} was deleted by --remove")
-
-    def whole_again(self):
-        self.sh(self.pm_cmd("install", *(self.pkg(p, "btcreg") for p in ("store", "valkey", "node"))), timeout=3600)
-        self.until("btcreg: the pod runs, whole", 900, lambda: self.running("btcreg"))
-        self.until("btcreg: its node answers", 900, lambda: self.vm.ok(
-            "tester", self.podman(f"healthcheck run {self.pkg('node', 'btcreg')}")))
-
-    def purges(self):
-        self.whole_again()
-        for name in sum(self.volumes("btcreg").values(), []):
-            if not self.have_volume(name):
-                raise RuntimeError(f"volume {name} is missing before the purges")
-        self.sh("sudo apt-get purge -y " + self.pkg("node", "btcreg"), timeout=1800)
-        if self.have_volume(self.volumes("btcreg")["node"][0]):
-            raise RuntimeError("the node's volume is still there after its purge")
-        for name in self.volumes("btcreg")["store"]:
-            if not self.have_volume(name):
-                raise RuntimeError(f"volume {name}: the node's purge deleted it")
-        self.until("the pod runs without a node", 300, lambda: self.running("btcreg"))
-        self.sh("sudo apt-get purge -y " + self.pkg("store", "btcreg"), timeout=1800)
-        for name in sum(self.volumes("btcreg").values(), []):
-            if self.have_volume(name):
-                raise RuntimeError(f"volume {name} is still there after the purge of btcreg")
-        for name in self.volumes("bchreg")["store"] + self.volumes("bchreg")["node"]:
-            if not self.have_volume(name):
-                raise RuntimeError(f"volume {name} of bchreg is gone before its purge")
-        self.sh("sudo apt-get purge -y " + " ".join(self.pkg(p, "bchreg") for p in ("store", "node", "valkey")),
-                timeout=1800)
-        for name in sum(self.volumes("bchreg").values(), []):
-            if self.have_volume(name):
-                raise RuntimeError(f"volume {name} is still there after the purge of bchreg")
-
-    def fedora_remove(self):
-        self.whole_again()
-        self.sh(self.pm_cmd("remove", *(self.pkg(p, "btcreg") for p in ("store", "valkey", "node"))), timeout=1800)
-        for name in sum(self.volumes("btcreg").values(), []):
-            if not self.have_volume(name):
-                raise RuntimeError(f"volume {name} deleted by dnf remove")
-        for net in NETS:
-            names = sum(self.volumes(net).values(), [])
-            self.sh(self.podman("volume rm " + " ".join(names)))
-            if any(self.have_volume(n) for n in names):
-                raise RuntimeError(f"podman volume rm left a volume of {net}")
-
-    # -- the run
+        self.run = unique_run_dir(cache, f"{prefix}-{self.distro.key}")
 
     def main(self):
-        c = self.checks
-        steps = [
-            ("host: the packages and the signed repository, served on 127.0.0.1", self.build),
-            ("machine: image verified, disk, boot", self.machine),
-            ("1: btcreg by the recipe, bchreg by the script", self.install),
-            ("2: which pods run, and which would at boot", self.start),
-            ("3: healthy at 101 blocks, P2P and API over IPv4", self.healthy),
-            ("4: the image is the checkout's", self.image_is_ours),
-            ("5: a reboot: both pods back", self.after_reboot),
-            ("6: upgrades: the package manager, then the script", self.upgrades),
-            ("7: outside Valkey and node", self.outside),
-            ("8: the script's --remove of bchreg", self.remove_script),
-        ]
-        steps += [("9: purges", self.purges)] if not self.fedora else [("10: dnf remove, then podman volume rm",
-                                                                       self.fedora_remove)]
-        if self.fedora:
-            steps.append(("11: SELinux enforcing, no denial", self.selinux))
-        try:
-            for i, (name, fn) in enumerate(steps):
-                c.run(name, fn)
-                if self.stop_after is not None and i + 1 >= self.stop_after:
-                    c.note(f"stopped after {i + 1} steps (--stop-after)")
-                    break
-        finally:
-            if self.server:
-                self.server.terminate()
-            self.vm.destroy(self.keep)
-        log(c.summary())
-        return 1 if c.failed else 0
-
-    def diagnostics(self):
-        if self.vm.qemu is None or self.vm.qemu.poll() is not None:
-            return
-        log("\n== diagnostics")
-        self.vm.sh("tester", "sudo podman ps -a; sudo journalctl --no-pager -n 120 -u 'haskoin-store-*' || true",
-                   check=False)
+        self.run.mkdir(parents=True, exist_ok=True)
+        cache_dir, meta = build_package_sites(self.repo, self.cache)
+        if use_cells_backend() and self.distro.key in ("forky", "resolute", "fedora45"):
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            image = f"cache:{cells_vm.ensure_test_vm(self.family, top=ws)}"
+            seed_iso = None
+        else:
+            image = ensure_distro_image(self.distro, self.cache)
+            seed_iso = make_cloud_init_seed(self.distro, self.run)
+        extra = {
+            "site-1": cache_dir / "site-1",
+            "site-2": cache_dir / "site-2",
+            "site-3": cache_dir / "site-3",
+        }
+        script = (GUEST_RUN_SH
+                  .replace("__TARGET__", self.target)
+                  .replace("__FAMILY__", self.family)
+                  .replace("__FEDORA__", "1" if self.fedora else "0")
+                  .replace("__TAG1__", meta["tags"]["1"])
+                  .replace("__TAG2__", meta["tags"]["2"])
+                  .replace("__TAG3__", meta["tags"]["3"])
+                  .replace("__ID1__", meta["ids"]["1"])
+                  .replace("__ID2__", meta["ids"]["2"])
+                  .replace("__ID3__", meta["ids"]["3"])
+                  .replace("__STOP_AFTER__", "" if self.stop_after is None else str(self.stop_after)))
+        inputs_iso = stage_inputs(self.run, script, extra)
+        return run_vm_job(image, self.run, self.cpus, self.memory, disk_size="80G",
+                          seed_iso=seed_iso, inputs_iso=inputs_iso, keep=self.keep,
+                          name=f"package-{self.target}")

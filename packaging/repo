@@ -57,13 +57,23 @@ done
 [ -f "$key" ] && [ -r "$key" ] || die "--key FILE: the armored secret key, a file that can be read"
 key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
 
+cgroup_arg=()
+[ -z "${HASKOIN_CGROUP_SLICE:-}" ] || cgroup_arg=(--cgroup-parent="$HASKOIN_CGROUP_SLICE")
 # the image of a family, built from its Containerfile once: the tag holds the file's checksum
 image() {
-  local f=$here/in-container/Containerfile.$1 tag
+  local f=$here/in-container/Containerfile.$1 tag cache lock
   tag=localhost/haskoin-packaging-$1:$(sha256sum < "$f" | cut -c1-12)
   if ! podman image exists "$tag"; then
-    echo "packaging/repo: building $tag" >&2
-    podman build --quiet -t "$tag" -f "$f" "$here/in-container" > /dev/null
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}
+    mkdir -p "$cache"
+    lock=$cache/haskoin-packaging-image-$1.lock
+    (
+      flock 9
+      if ! podman image exists "$tag"; then
+        echo "packaging/repo: building $tag" >&2
+        podman build --quiet "${cgroup_arg[@]}" -t "$tag" -f "$f" "$here/in-container" > /dev/null
+      fi
+    ) 9> "$lock"
   fi
   echo "$tag"
 }
@@ -71,8 +81,8 @@ image() {
 keyrun() {
   local img=$1 script=$2
   shift 2
-  podman run --rm --name "${PACKAGING_REPO_PREFIX:-haskoin-repo}-$script" --network=none --read-only \
-    --security-opt label=disable --memory 2g \
+  podman run --rm --name "${PACKAGING_REPO_PREFIX:-haskoin-repo-$$}-$script" "${cgroup_arg[@]}" \
+    --network=none --read-only --security-opt label=disable --memory 2g \
     --tmpfs /gnupg:rw,size=16m,mode=0700 --tmpfs /tmp:rw,size=512m --tmpfs /var/tmp:rw,size=256m \
     -e GNUPGHOME=/gnupg -e OTHER_KEY="$other" \
     -v "$key:/key.asc:ro" -v "$here/haskoin-store.asc:/published.asc:ro" \

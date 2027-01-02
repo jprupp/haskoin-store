@@ -466,7 +466,7 @@ KEY
   elif R test -e "$(repo -pre)"; then say "$(repo -pre) adds the pre-releases, and stays: delete it to leave"; fi
   [ "$fam" = fedora ] || act apt-get update
   # the secrets come before the packages, which start the pod on Debian and Ubuntu
-  if [ -n "${ored[*]}${orpc[*]}" ] && ! command -v podman > /dev/null; then getpodman 5.4; fi
+  if [ -n "${ored[*]}${orpc[*]}" ] && ! command -v podman > /dev/null; then getpodman 5.6; fi
   for n in $pnets; do
     step="writing the secrets and drop-ins of $n"
     fresh=yes b=${oblk[$n]} mv=no want=()
@@ -542,7 +542,7 @@ main() {
   raw=https://raw.githubusercontent.com/jprupp/haskoin-store
   local all="btc bch btctest4 bchtest4 btcreg bchreg" n s ours="" reload=no target=no
   # the releases of packaging/targets that have packages (docs/packages.md)
-  targets="debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46"
+  targets="debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46"
   units=".pod -node.container -store.container -valkey.container -node.volume -store.volume -sockets.volume"
   mode='' nets='' rpc='' rpc_user='' out='' step=start tmp='' dry=no noprompt=no remove=no ignore_disk=no sudo=()
   ndrv='' sdrv='' node_drive='' store_drive='' asked=no

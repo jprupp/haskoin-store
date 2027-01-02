@@ -31,13 +31,26 @@ set -euo pipefail
 BLOCKS=${1:-1000}
 DURATION=${2:-10s}
 CONNS=${3:-8}
+WARMUP=${WARMUP:-2s}
 shift $(( $# < 3 ? $# : 3 ))
 [ "${1:-}" = "--" ] && shift
 RTS=("$@")
-PORT=${PORT:-3999}
+PORT=${PORT:-$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
 ENDPOINTS=${ENDPOINTS:-.}
-SERVER_CPUS=${SERVER_CPUS:-0-2}
-WRK_CPUS=${WRK_CPUS:-3}
+CPUS=$(nproc 2>/dev/null || echo 4)
+if [ "$CPUS" -ge 4 ]; then
+  SERVER_CPUS=${SERVER_CPUS:-0-2}
+  WRK_CPUS=${WRK_CPUS:-3}
+  SERVER_N=${SERVER_N:-3}
+elif [ "$CPUS" -ge 2 ]; then
+  SERVER_CPUS=${SERVER_CPUS:-0}
+  WRK_CPUS=${WRK_CPUS:-1}
+  SERVER_N=${SERVER_N:-1}
+else
+  SERVER_CPUS=${SERVER_CPUS:-0}
+  WRK_CPUS=${WRK_CPUS:-0}
+  SERVER_N=${SERVER_N:-1}
+fi
 
 cd "$(dirname "$0")/.."
 if [ -z "${BIN:-}" ]; then
@@ -58,7 +71,7 @@ stop() {
 trap stop EXIT
 
 taskset -c "$SERVER_CPUS" "$BIN" "$PORT" "$BLOCKS" ${REDIS_URL:+"$REDIS_URL"} \
-  +RTS -N3 ${RTS[@]+"${RTS[@]}"} -RTS >"$OUT" 2>&1 &
+  +RTS -N"$SERVER_N" ${RTS[@]+"${RTS[@]}"} -RTS >"$OUT" 2>&1 &
 SERVER=$!
 until grep -q "serving on port" "$OUT"; do
   kill -0 $SERVER 2>/dev/null || { cat "$OUT"; exit 1; }
@@ -80,7 +93,7 @@ run() {
   [[ $name =~ $ENDPOINTS ]] || return 0
   # warm up, then measure; also report the CPU time that the server used
   # per request, which does not depend on how well it scales across cores
-  taskset -c "$WRK_CPUS" wrk -t1 -c"$CONNS" -d2s "http://127.0.0.1:$PORT$path" >/dev/null
+  taskset -c "$WRK_CPUS" wrk -t1 -c"$CONNS" -d"$WARMUP" "http://127.0.0.1:$PORT$path" >/dev/null
   local t0 t1
   t0=$(cpu_ticks)
   taskset -c "$WRK_CPUS" wrk -t1 -c"$CONNS" -d"$DURATION" --latency \

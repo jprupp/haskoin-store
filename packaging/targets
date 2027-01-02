@@ -16,7 +16,6 @@
 # One set of .deb files and one of .rpm files serve every target.
 #
 # target    family  image                               release   alias
-trixie      debian  docker.io/library/debian:trixie     trixie    stable
 forky       debian  docker.io/library/debian:forky      forky     testing
 sid         debian  docker.io/library/debian:sid        sid       unstable
 resolute    ubuntu  docker.io/library/ubuntu:26.04      resolute  -

@@ -1,317 +1,336 @@
-"""pod-vm and pod-valkey-vm: the Podman pod of docs/installing.md and
-docs/pod.md, in a fresh virtual machine, from nothing to a deleted machine.
+"""pod-vm and pod-valkey-vm: the Podman pod of docs/installing.md and docs/pod.md, in a fresh self-contained VM
+(cloud-init cidata seed.iso + read-only inputs.iso + uniform run_vm_job; no host SSH, no host HTTP).
 
-pod-vm ubuntu: for one user (rootless) on Ubuntu 26.04. pod-vm fedora: for
-the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
-
-  1. The image of this checkout (the flake's image, built on the host) loaded into
-     the machine's Podman and tagged ghcr.io/jprupp/haskoin-store:3, as a
-     pull would leave it; nothing is pulled from a registry.
-  2. The Quadlet tarballs of btcreg and bchreg (the flake's quadlet-tarballs)
-     installed with podman quadlet install, as docs/installing.md says, and
-     started; 101 blocks mined on each; both stores healthy at height 101;
-     each node's P2P port and each store's HTTP port reached over IPv4 and
-     IPv6. Regtest publishes on 127.0.0.1 only (spec 4.4), so the test adds
-     a drop-in per pod that publishes both ports on [::1] too. For the
-     machine (rootful), the tarball's pod is first put on Podman's bridge,
-     as scripts/install-pod does (pasta is for a user only), and only IPv4
-     is tried: the bridge has no IPv6.
-  3. A reboot with nobody logged in (lingering for one user): both pods back
-     by themselves, healthy at 101.
-  4. podman auto-update to a second image (the same one with a label): it is
-     taken and the stores are healthy after. A drop-in sets AutoUpdate=local
-     so that no registry is asked.
-  5. podman quadlet rm: the units gone, the volumes kept. On Fedora, no
-     SELinux denial since the boot.
-
-pod-valkey-vm: the outside Valkey of docs/fleet.md on Ubuntu 26.04, for one
-user: Ubuntu's Valkey set up as step 1 of docs/installing.md, "An outside
-Valkey or node" (a password, volatile-lru, no save, listening on every
-address), then two stores of btcreg sharing it, each given the Valkey as
-install-pod --outside gives it on the Quadlet path: valkey.container
-deleted, the store's Environment=REDIS_URL line made a Secret= line, the
-URL in a podman secret. The second pod is a copy of the first renamed
-haskoin-btcregb, its ports moved by 10000, whose node is given the first's
-blocks; both stores healthy at the same block. The containers reach the
-machine's Valkey at host.containers.internal (pasta's 169.254.1.2, which
-reaches what listens on the machine's own address).
+pod-vm ubuntu: for one user (rootless) on Ubuntu 26.04.
+pod-vm fedora: for the machine (rootful) on Fedora 45, SELinux enforcing.
+pod-valkey-vm: two rootless stores of btcreg sharing the machine's Valkey on Ubuntu 26.04.
 """
 
-import json
-import shlex
 import subprocess
-import time
+from pathlib import Path
 
-from checks import Checks, log, workspace_flake
-from vm import DISTROS, Distro, Machine
+from checks import workspace, workspace_flake
+from vm import DISTROS, Distro, ensure_distro_image, make_cloud_init_seed, run_vm_job, stage_inputs, unique_run_dir, use_cells_backend
 
 NETS = ("btcreg", "bchreg")
-# (P2P, HTTP, chain of the node's programs) of each regtest, from packaging/networks
 PORTS = {"btcreg": (18444, 3004, "btc"), "bchreg": (18544, 3005, "bch")}
-# an address of nobody's on regtest, for both chains
 ADDRESS = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
 
 PACKAGES = {
-    "fedora": "sudo dnf install podman passt curl",
-    "ubuntu": "sudo apt-get install podman passt uidmap curl",
+    "fedora": "dnf install -y podman passt curl",
+    "ubuntu": "apt-get update && apt-get install -y podman passt uidmap curl",
 }
+
+GUEST_RUN_SH = r"""#!/usr/bin/env bash
+source /run/job/inputs/lib.sh
+
+MODE="__MODE__"
+DISTRO="__DISTRO__"
+PKG_CMD="__PKG_CMD__"
+ADDRESS="mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+
+job_diagnostics() {
+  journalctl --no-pager -n 150 || true
+}
+
+run_user() {
+  if [ "$MODE" = "system" ]; then
+    bash -lc "$1"
+  else
+    as_tester "$1"
+  fi
+}
+
+pod() { run_user "podman $*"; }
+sctl() {
+  if [ "$MODE" = "system" ]; then
+    systemctl "$@"
+  else
+    as_tester "systemctl --user $*"
+  fi
+}
+
+port_p2p() { [ "$1" = btcreg ] && echo 18444 || echo 18544; }
+port_api() { [ "$1" = btcreg ] && echo 3004 || echo 3005; }
+chain_of() { [ "$1" = btcreg ] && echo btc || echo bch; }
+
+install_app() {
+  local folder=$1 name=$2 app=""
+  if run_user "podman quadlet install --help | grep -q -- --application"; then
+    app="--application $name "
+  fi
+  run_user "podman quadlet install ${app}${folder}"
+}
+
+drop_in() {
+  local rel=$1 text=$2 base
+  if [ "$MODE" = "system" ]; then
+    base=/etc/containers/systemd
+    mkdir -p "$base/$(dirname "$rel")"
+    printf '%s' "$text" > "$base/$rel"
+  else
+    base=/home/tester/.config/containers/systemd
+    run_user "mkdir -p '$base/$(dirname "$rel")'"
+    printf '%s' "$text" | run_user "tee '$base/$rel' > /dev/null"
+  fi
+}
+
+mine_blocks() {
+  local net=$1 blocks=$2 chain
+  chain=$(chain_of "$net")
+  run_user "podman exec haskoin-${net}-node bitcoin-cli-${chain} \
+    -conf=/etc/haskoin/${net}/bitcoin.conf -datadir=/home/haskoin/.bitcoin \
+    generatetoaddress $blocks $ADDRESS > /dev/null"
+}
+
+step_setup() {
+  if ! command -v podman > /dev/null 2>&1 || ! command -v curl > /dev/null 2>&1; then
+    bash -c "$PKG_CMD"
+  fi
+  podman --version
+  if [ "$MODE" != "system" ]; then
+    loginctl enable-linger tester
+    local uid
+    uid=$(id -u tester)
+    until_ok "tester user systemd bus ready" 60 test -S "/run/user/$uid/bus"
+  fi
+}
+
+step_load() {
+  local image
+  image=$(run_user "podman load -q -i /run/job/inputs/image.tar" | awk '{print $NF}')
+  echo "  loaded: $image"
+  run_user "podman tag '$image' ghcr.io/jprupp/haskoin-store:3"
+}
+
+step_install() {
+  local net podfile p2p api part
+  for net in btcreg bchreg; do
+    run_user "tar -xzf /run/job/inputs/haskoin-store-quadlet-${net}.tar.gz"
+    if [ "$MODE" = "system" ]; then
+      podfile="haskoin-store-quadlet-${net}/haskoin-${net}.pod"
+      sed -i -e '/^# The machine.s IPv4 and IPv6/,/^Network=pasta/d' \
+        -e "s/^\\[Pod\\]\$/&\n# On Podman's bridge network: written by install-pod for the whole machine./" \
+        "$podfile"
+      ! grep -q pasta "$podfile"
+    fi
+    install_app "haskoin-store-quadlet-${net}" "haskoin-${net}"
+  done
+  for net in btcreg bchreg; do
+    p2p=$(port_p2p "$net")
+    api=$(port_api "$net")
+    if [ "$MODE" != "system" ]; then
+      drop_in "haskoin-${net}.pod.d/ipv6.conf" \
+        "[Pod]"$'\n'"PublishPort=[::1]:${p2p}:${p2p}"$'\n'"PublishPort=[::1]:${api}:3000"$'\n'
+    fi
+    for part in node valkey store; do
+      drop_in "haskoin-${net}-${part}.container.d/local.conf" \
+        "[Container]"$'\n'"AutoUpdate=local"$'\n'
+    done
+  done
+  sctl daemon-reload
+  for net in btcreg bchreg; do
+    sctl start "haskoin-${net}-pod"
+  done
+}
+
+step_healthy() {
+  local net p2p api
+  for net in btcreg bchreg; do
+    p2p=$(port_p2p "$net")
+    api=$(port_api "$net")
+    until_ok "${net}: node answers" 600 run_user "podman healthcheck run haskoin-${net}-node"
+    mine_blocks "$net" 101
+    wait_store_at "$net" "$api" 101 600 127.0.0.1
+    timeout 5 bash -c "exec 3<>/dev/tcp/127.0.0.1/${p2p}"
+    if [ "$MODE" != "system" ]; then
+      wait_store_at "$net" "$api" 101 60 "[::1]"
+      timeout 5 bash -c "exec 3<>/dev/tcp/::1/${p2p}"
+    fi
+  done
+}
+
+step_after_reboot() {
+  # cells-job.service runs as root with nobody logged in; lingering must have started both pods.
+  wait_store_at btcreg 3004 101 600 127.0.0.1
+  wait_store_at bchreg 3005 101 600 127.0.0.1
+}
+
+step_updates() {
+  local before second
+  before=$(run_user "podman container inspect -f '{{.Image}}' haskoin-btcreg-store")
+  run_user "mkdir -p second && printf 'FROM ghcr.io/jprupp/haskoin-store:3\nLABEL release-test=second\n' > second/Containerfile"
+  run_user "podman build -q -t ghcr.io/jprupp/haskoin-store:3 second"
+  run_user "podman auto-update"
+  wait_store_at btcreg 3004 101 600 127.0.0.1
+  wait_store_at bchreg 3005 101 600 127.0.0.1
+  second=$(run_user "podman container inspect -f '{{.Image}}' haskoin-btcreg-store")
+  [ "$second" != "$before" ] || { echo "auto-update kept the first image" >&2; return 1; }
+}
+
+step_remove() {
+  local net left volumes part
+  for net in btcreg bchreg; do
+    sctl stop "haskoin-${net}-pod"
+    if run_user "podman quadlet rm --help | grep -q -- --recursive"; then
+      run_user "podman quadlet rm --recursive haskoin-${net}"
+    else
+      run_user "podman quadlet rm --force haskoin-${net}.pod haskoin-${net}-node.container \
+        haskoin-${net}-valkey.container haskoin-${net}-store.container \
+        haskoin-${net}-node.volume haskoin-${net}-store.volume haskoin-${net}-sockets.volume"
+    fi
+  done
+  sctl daemon-reload
+  left=$(run_user "podman quadlet list --format '{{.Path}}'" | grep / || true)
+  [ -z "$left" ] || { echo "Quadlet files left: $left" >&2; return 1; }
+  volumes=$(run_user "podman volume ls -q")
+  for net in btcreg bchreg; do
+    for part in node store; do
+      echo "$volumes" | grep -qx "haskoin-${net}-${part}" \
+        || { echo "volume haskoin-${net}-${part} deleted" >&2; return 1; }
+    done
+  done
+}
+
+step_selinux() {
+  [ "$(getenforce)" = "Enforcing" ]
+  local out
+  out=$(ausearch -m avc -ts boot 2>&1 || true)
+  if echo "$out" | grep -q "denied"; then
+    echo "$out" >&2
+    return 1
+  fi
+}
+
+step_valkey() {
+  apt-get install -y valkey-server
+  as_tester "openssl rand -hex 32 > valkey.secret && chmod 600 valkey.secret"
+  local pw
+  pw=$(cat /home/tester/valkey.secret)
+  printf 'bind 0.0.0.0\nrequirepass %s\nmaxmemory 2gb\nmaxmemory-policy volatile-lru\nsave ""\nappendonly no\n' \
+    "$pw" >> /etc/valkey/valkey.conf
+  systemctl restart valkey-server
+}
+
+step_fleet() {
+  as_tester 'tar -xzf /run/job/inputs/haskoin-store-quadlet-btcreg.tar.gz && cd haskoin-store-quadlet-btcreg &&
+    rm haskoin-btcreg-valkey.container && mkdir ../b &&
+    for f in *; do
+      perl -pe "s/haskoin-btcreg/haskoin-btcregb/g; s/^(PublishPort=127\\.0\\.0\\.1:)(\\d+)/\$1.(\$2+10000)/e" \
+        "$f" > "../b/${f/haskoin-btcreg/haskoin-btcregb}"
+    done && mv ../b ../haskoin-store-quadlet-btcregb'
+  local name
+  for name in btcreg btcregb; do
+    as_tester "printf 'redis://:%s@host.containers.internal:6379' \"\$(cat valkey.secret)\" | \
+      podman secret create haskoin-${name}-redis -"
+    as_tester "sed -i 's|^Environment=REDIS_URL=.*|Secret=haskoin-${name}-redis,type=env,target=REDIS_URL|' \
+      haskoin-store-quadlet-${name}/haskoin-${name}-store.container"
+    install_app "haskoin-store-quadlet-${name}" "haskoin-${name}"
+  done
+  sctl daemon-reload
+  for name in btcreg btcregb; do
+    sctl start "haskoin-${name}-pod"
+  done
+  ! as_tester "podman container exists haskoin-btcreg-valkey" || { echo "pod's own Valkey runs" >&2; return 1; }
+  until_ok "btcreg: node answers" 600 as_tester "podman healthcheck run haskoin-btcreg-node"
+  until_ok "btcregb: node answers" 600 as_tester "podman healthcheck run haskoin-btcregb-node"
+  mine_blocks btcreg 101
+  as_tester '
+    a="podman exec haskoin-btcreg-node bitcoin-cli-btc -conf=/etc/haskoin/btcreg/bitcoin.conf -datadir=/home/haskoin/.bitcoin"
+    b="podman exec haskoin-btcregb-node bitcoin-cli-btc -conf=/etc/haskoin/btcreg/bitcoin.conf -datadir=/home/haskoin/.bitcoin"
+    for h in $(seq 1 101); do
+      $b submitblock "$($a getblock "$($a getblockhash "$h")" 0)"
+    done'
+  wait_store_at btcreg 3004 101 600 127.0.0.1
+  wait_store_at btcregb 13004 101 600 127.0.0.1
+  as_tester 'valkey-cli -a "$(cat valkey.secret)" --no-auth-warning dbsize'
+}
+
+job_init "pod-${MODE} ${DISTRO}"
+if [ "$JOB_PHASE" = "1" ]; then
+  job_step "Podman from the distribution; lingering for one user" step_setup
+  job_step "the image loaded and tagged :3" step_load
+  if [ "$MODE" = "valkey" ]; then
+    job_step "Valkey of the machine, with a password" step_valkey
+    job_step "two stores of btcreg on that Valkey, as docs/fleet.md says" step_fleet
+    job_finish
+  else
+    job_step "btcreg and bchreg installed and started" step_install
+    job_step "101 blocks: healthy, P2P and HTTP over IPv4 and IPv6" step_healthy
+    job_reboot_to 2
+  fi
+fi
+if [ "$JOB_PHASE" = "2" ]; then
+  job_step "reboot, nobody logged in: both pods back" step_after_reboot
+  job_step "auto-update to a second image" step_updates
+  job_step "podman quadlet rm: the units gone, the volumes kept" step_remove
+  if [ "$DISTRO" = "fedora" ]; then
+    job_step "SELinux enforcing, no denial" step_selinux
+  fi
+  job_finish
+fi
+"""
 
 
 class PodVm:
-    def __init__(self, mode, distro, repo, cache, keep, cpus, memory, prefix="pod"):
+    def __init__(self, mode, distro, repo, cache, keep, cpus, memory, prefix="pod", run_name=None):
         self.mode = mode  # "user", "system" or "valkey"
         self.distro = distro if isinstance(distro, Distro) else DISTROS[distro]
-        self.repo = repo
+        self.repo = Path(repo)
+        self.cache = Path(cache)
         self.keep = keep
-        self.run = cache / "runs" / f"{prefix}-{mode}-{self.distro.key}-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.vm = Machine(self.distro, cache, self.run, cpus, memory)
-        self.root = mode == "system"
-        self.checks = Checks(f"{prefix}-{mode} {self.distro.key}: {self.distro.name}", self.diagnostics)
-
-    # -- the commands, as tester types them
-
-    def podman(self, args):
-        return ("sudo podman " if self.root else "podman ") + args
-
-    def systemctl(self, args):
-        return ("sudo systemctl " if self.root else "systemctl --user ") + args
-
-    def sh(self, script, **kw):
-        return self.vm.sh("tester", script, **kw)
-
-    def main(self):
-        c = self.checks
-        try:
-            c.run("build: the image and the Quadlet tarballs, on the host", self.build)
-            c.run("machine: image verified, disk, boot", self.machine)
-            c.run("Podman from the distribution; lingering for one user", self.setup)
-            c.run("the image loaded and tagged :3", self.load)
-            if self.mode == "valkey":
-                c.run("Valkey of the machine, with a password", self.valkey)
-                c.run("two stores of btcreg on that Valkey, as docs/fleet.md says", self.fleet)
-            else:
-                c.run("btcreg and bchreg installed and started", self.install)
-                c.run("101 blocks: healthy, P2P and HTTP over IPv4 and IPv6", self.healthy)
-                c.run("reboot, nobody logged in: both pods back", self.after_reboot)
-                c.run("auto-update to a second image", self.updates)
-                c.run("podman quadlet rm: the units gone, the volumes kept", self.remove)
-                if self.distro.key == "fedora":
-                    c.run("SELinux enforcing, no denial", self.selinux)
-        finally:
-            self.vm.destroy(self.keep)
-        log(c.summary())
-        return 1 if c.failed else 0
+        self.cpus = cpus
+        self.memory = memory
+        self.run = unique_run_dir(cache, run_name or f"{prefix}-{mode}-{self.distro.key}")
 
     def build(self):
-        out = self.run / "in"
-        out.mkdir(parents=True)
+        if use_cells_backend():
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            art = cells_vm.ensure_pod_artifacts(ws)
+            extra = {"image.tar": art / "image.tar"}
+            for net in NETS:
+                src = art / f"haskoin-store-quadlet-{net}.tar.gz"
+                extra[src.name] = src
+            return extra
+        out = self.run / "built"
+        out.mkdir(parents=True, exist_ok=True)
         flake = workspace_flake(self.repo)
         for name in ("image", "quadlet-tarballs"):
             subprocess.run(["nix", "build", f"{flake}#{name}", "--out-link", str(self.run / name)],
                            cwd=self.repo, check=True)
         with open(out / "image.tar", "wb") as f:
             subprocess.run([str(self.run / "image")], stdout=f, check=True)
+        extra = {"image.tar": out / "image.tar"}
         for net in NETS:
             src = self.run / "quadlet-tarballs" / f"haskoin-store-quadlet-{net}.tar.gz"
-            (out / src.name).write_bytes(src.read_bytes())
+            extra[src.name] = src
+        return extra
 
-    def machine(self):
-        self.vm.make()
-        self.vm.boot()
-        self.vm.copy_in("tester", self.run / "in", "in")
-
-    def setup(self):
-        self.sh(PACKAGES[self.distro.key], timeout=1800)
-        self.sh("podman --version")
-        if not self.root:
-            self.sh("sudo loginctl enable-linger $USER")
-
-    def load(self):
-        image = self.sh(self.podman("load -q -i in/image.tar"), echo=True).split()[-1]
-        self.sh(self.podman(f"tag {image} ghcr.io/jprupp/haskoin-store:3"))
-
-    def install_app(self, folder, name):
-        """podman quadlet install of a folder, with --application where
-        Podman asks for it (6 and later), as docs/installing.md says."""
-        app = f"--application {name} " if self.vm.ok("tester", "podman quadlet install --help | "
-                                                               "grep -q -- --application") else ""
-        self.sh(self.podman(f"quadlet install {app}{folder}"))
-
-    def install(self):
-        for net in NETS:
-            self.sh(f"tar -xzf in/haskoin-store-quadlet-{net}.tar.gz")
-            if self.root:
-                # the tarball's pod is for a user (pasta, which Podman allows
-                # only rootless): for the machine, the edit that scripts/install-pod
-                # makes, onto Podman's bridge
-                pod = f"haskoin-store-quadlet-{net}/haskoin-{net}.pod"
-                self.sh("sed -i -e '/^# The machine.s IPv4 and IPv6/,/^Network=pasta/d' "
-                        "-e 's/^\\[Pod\\]$/&\\n# On Podman'\"'\"'s bridge network: written by install-pod for the whole machine./' "
-                        + pod)
-                self.sh(f"! grep -q pasta {pod}")
-            self.install_app(f"haskoin-store-quadlet-{net}", f"haskoin-{net}")
-        # the drop-ins of the test: IPv6 on [::1] (not on the bridge of a pod
-        # of the machine, which has no IPv6), and no registry asked
-        for net in NETS:
-            p2p, api, _ = PORTS[net]
-            if not self.root:
-                self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
-                             f"[Pod]\nPublishPort=[::1]:{p2p}:{p2p}\nPublishPort=[::1]:{api}:3000\n")
-            for part in ("node", "valkey", "store"):
-                self.drop_in(f"haskoin-{net}-{part}.container.d/local.conf", "[Container]\nAutoUpdate=local\n")
-        self.sh(self.systemctl("daemon-reload"))
-        for net in NETS:
-            self.sh(self.systemctl(f"start haskoin-{net}-pod"), timeout=1200)
-
-    def drop_in(self, path, text):
-        base = "/etc/containers/systemd" if self.root else "~/.config/containers/systemd"
-        sudo = "sudo " if self.root else ""
-        self.sh(f"{sudo}mkdir -p {base}/{path.rsplit('/', 1)[0]} && "
-                f"printf %s {shlex.quote(text)} | {sudo}tee {base}/{path} > /dev/null")
-
-    def mine(self, net, blocks):
-        _, _, chain = PORTS[net]
-        self.sh(self.podman(f"exec haskoin-{net}-node bitcoin-cli-{chain} -conf=/etc/haskoin/{net}/bitcoin.conf "
-                            f"-datadir=/home/haskoin/.bitcoin generatetoaddress {blocks} {ADDRESS}"), echo=False)
-
-    def height(self, port, host="127.0.0.1"):
-        # parsed here, not in the machine: Fedora CoreOS has no Python
-        out = self.sh(f"curl -sf --max-time 10 'http://{host}:{port}/block/best?notx=true'", check=False,
-                      echo=False)
-        try:
-            height = json.loads(out)["height"]
-        except (ValueError, KeyError, TypeError):
-            return None
-        return height if isinstance(height, int) else None
-
-    def until(self, what, limit, test):
-        deadline = time.monotonic() + limit
-        while not test():
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"after {limit} s: {what}")
-            time.sleep(2)
-        log(f"  {what}")
-
-    def at(self, net, height, limit=600, host="127.0.0.1"):
-        _, api, _ = PORTS[net]
-        self.until(f"{net}: healthy at {height} ({host})", limit,
-                   lambda: self.height(api, host) == height
-                   and self.vm.ok("tester", f"curl -sf --max-time 10 http://{host}:{api}/health"))
-
-    def healthy(self):
-        for net in NETS:
-            self.until(f"{net}: node answers", 600, lambda net=net: self.vm.ok("tester", self.podman(
-                f"healthcheck run haskoin-{net}-node")))
-            self.mine(net, 101)
-            self.at(net, 101)
-            p2p, _, _ = PORTS[net]
-            hosts = ("127.0.0.1",) if self.root else ("127.0.0.1", "[::1]")
-            if not self.root:
-                self.at(net, 101, 60, "[::1]")
-            for host in hosts:
-                self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{host.strip('[]')}/{p2p}'")
-
-    def after_reboot(self):
-        self.vm.reboot()
-        for net in NETS:
-            self.at(net, 101)
-
-    def image_of(self, net):
-        return self.sh(self.podman(f"container inspect -f '{{{{.Image}}}}' haskoin-{net}-store"), echo=False).strip()
-
-    def updates(self):
-        before = self.image_of("btcreg")
-        self.sh("mkdir -p second && "
-                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nLABEL release-test=second\\n' > second/Containerfile")
-        self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 second"))
-        self.sh(self.podman("auto-update"), timeout=1800)
-        # the pods restart behind the command: wait for the stores before
-        # asking which image they run
-        for net in NETS:
-            self.at(net, 101)
-        second = self.image_of("btcreg")
-        if second == before:
-            raise RuntimeError("auto-update kept the first image")
-
-    def remove(self):
-        for net in NETS:
-            self.sh(self.systemctl(f"stop haskoin-{net}-pod"), timeout=900)
-            # Podman 6 removes an application whole, with --recursive
-            if self.vm.ok("tester", "podman quadlet rm --help | grep -q -- --recursive"):
-                self.sh(self.podman(f"quadlet rm --recursive haskoin-{net}"))
-            else:
-                # Podman 5 counts the volume units, finished, as running: --force,
-                # as scripts/install-pod has it
-                self.sh(self.podman(f"quadlet rm --force haskoin-{net}.pod haskoin-{net}-node.container "
-                                    f"haskoin-{net}-valkey.container haskoin-{net}-store.container "
-                                    f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
-                                    f"haskoin-{net}-sockets.volume"))
-        self.sh(self.systemctl("daemon-reload"))
-        if self.sh(self.podman("quadlet list --format '{{.Path}}'") + " | grep / || true", echo=True).strip():
-            raise RuntimeError("Quadlet files left")
-        volumes = self.sh(self.podman("volume ls -q"), echo=True).split()
-        for net in NETS:
-            for part in ("node", "store"):
-                if f"haskoin-{net}-{part}" not in volumes:
-                    raise RuntimeError(f"volume haskoin-{net}-{part} deleted")
-
-    def selinux(self):
-        self.sh("test \"$(getenforce)\" = Enforcing")
-        out = self.sh("sudo ausearch -m avc -ts boot 2>&1 || true")
-        if "denied" in out:
-            raise RuntimeError("SELinux denials")
-
-    # -- the outside Valkey
-
-    def valkey(self):
-        self.sh("sudo apt-get install -y valkey-server", timeout=900)
-        self.sh("openssl rand -hex 32 > valkey.secret && chmod 600 valkey.secret && "
-                "printf 'bind 0.0.0.0\\nrequirepass %s\\nmaxmemory 2gb\\n"
-                "maxmemory-policy volatile-lru\\n"
-                "save \"\"\\nappendonly no\\n' \"$(cat valkey.secret)\" "
-                "| sudo tee -a /etc/valkey/valkey.conf > /dev/null && "
-                "sudo systemctl restart valkey-server")
-
-    def fleet(self):
-        # the second pod: the first renamed, its host ports moved by 10000
-        self.sh("tar -xzf in/haskoin-store-quadlet-btcreg.tar.gz && cd haskoin-store-quadlet-btcreg && "
-                "rm haskoin-btcreg-valkey.container && mkdir ../b && "
-                "for f in *; do perl -pe 's/haskoin-btcreg/haskoin-btcregb/g; "
-                "s/^(PublishPort=127\\.0\\.0\\.1:)(\\d+)/$1.($2+10000)/e' "
-                "\"$f\" > ../b/\"${f/haskoin-btcreg/haskoin-btcregb}\"; done && "
-                "mv ../b ../haskoin-store-quadlet-btcregb")
-        for name in ("btcreg", "btcregb"):
-            self.sh(f"printf 'redis://:%s@host.containers.internal:6379' \"$(cat valkey.secret)\" | "
-                    f"podman secret create haskoin-{name}-redis -")
-            # as install-pod --outside does: the store's REDIS_URL from the secret
-            self.sh(f"sed -i 's|^Environment=REDIS_URL=.*|Secret=haskoin-{name}-redis,type=env,target=REDIS_URL|' "
-                    f"haskoin-store-quadlet-{name}/haskoin-{name}-store.container")
-            self.install_app(f"haskoin-store-quadlet-{name}", f"haskoin-{name}")
-        self.sh(self.systemctl("daemon-reload"))
-        for name in ("btcreg", "btcregb"):
-            self.sh(self.systemctl(f"start haskoin-{name}-pod"), timeout=1200)
-        if self.vm.ok("tester", "podman container exists haskoin-btcreg-valkey"):
-            raise RuntimeError("the pod's own Valkey runs")
-        self.until("btcreg: node answers", 600,
-                   lambda: self.vm.ok("tester", "podman healthcheck run haskoin-btcreg-node"))
-        self.until("btcregb: node answers", 600,
-                   lambda: self.vm.ok("tester", "podman healthcheck run haskoin-btcregb-node"))
-        self.mine("btcreg", 101)
-        # the second node takes the first's blocks by RPC: the pods do not
-        # reach each other's loopback
-        cli = ("podman exec haskoin-{} bitcoin-cli-btc -conf=/etc/haskoin/btcreg/bitcoin.conf "
-               "-datadir=/home/haskoin/.bitcoin")
-        a, b = cli.format("btcreg-node"), cli.format("btcregb-node")
-        self.sh(f"for h in $(seq 1 101); do {b} submitblock \"$({a} getblock \"$({a} getblockhash $h)\" 0)\"; "
-                "done", echo=False, timeout=900)
-        for port in (3004, 13004):
-            self.until(f"store at :{port} healthy at 101", 600,
-                       lambda port=port: self.height(port) == 101
-                       and self.vm.ok("tester", f"curl -sf --max-time 10 http://127.0.0.1:{port}/health"))
-        self.sh("valkey-cli -a \"$(cat valkey.secret)\" --no-auth-warning dbsize")
-
-    def diagnostics(self):
-        if self.vm.qemu is None or self.vm.qemu.poll() is not None:
-            return
-        log("\n== diagnostics")
-        self.vm.sh("checker", "sudo journalctl --no-pager -n 150 || true")
+    def main(self):
+        self.run.mkdir(parents=True, exist_ok=True)
+        extra = self.build()
+        if use_cells_backend() and self.distro.key in ("ubuntu", "fedora"):
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            image = f"cache:{cells_vm.ensure_test_vm(self.distro.key, top=ws)}"
+            seed_iso = None
+        else:
+            image = ensure_distro_image(self.distro, self.cache)
+            seed_iso = make_cloud_init_seed(self.distro, self.run)
+        script = (GUEST_RUN_SH
+                  .replace("__MODE__", self.mode)
+                  .replace("__DISTRO__", self.distro.key)
+                  .replace("__PKG_CMD__", PACKAGES[self.distro.key]))
+        inputs_iso = stage_inputs(self.run, script, extra)
+        return run_vm_job(image, self.run, self.cpus, self.memory, disk_size="80G",
+                          seed_iso=seed_iso, inputs_iso=inputs_iso, keep=self.keep,
+                          name=f"pod-{self.mode}-{self.distro.key}")

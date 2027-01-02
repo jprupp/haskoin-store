@@ -1,20 +1,20 @@
 """The base images of package-vm and coreos-vm (spec of the distribution packages, "Tests"): one cloud image for
 each target of packaging/targets, and the Fedora CoreOS image of the stable stream.
 
-Debian: the generic cloud image (trixie: the release's "latest" folder; forky and sid: the daily ones). Ubuntu:
+Debian: the generic daily cloud image (forky and sid). Ubuntu:
 the two images of suite-bases (the LTS is resolute, the latest regular is stonking); the line must still be that
 release, or the run stops. Fedora: 45 is the line of suite-bases; rawhide is the newest of its development
 folder. Every image is verified against the checksum the distribution publishes (vm.fetch_image). Fedora CoreOS:
 the stable stream's metadata names the image and its checksums, verified before and after the decompression.
 """
 
-import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
 
 from bases import read_table
-from vm import Distro, file_hash, log
+from vm import Distro, cells_cache_refs, cells_image_ref, file_hash, file_lock, log, use_cells_backend
 
 TARGETS = Path(__file__).resolve().parents[2] / "packaging" / "targets"
 DEBIAN = "https://cloud.debian.org/images/cloud"
@@ -44,9 +44,9 @@ def distro_of(target):
         raise SystemExit(f"package-vm: {target} is not in packaging/targets ({' '.join(known)})")
     family, release = known[target]
     if family == "debian":
-        number = {"trixie": "13", "forky": "14", "sid": "sid"}[target]
-        folder = f"{DEBIAN}/{target}/" + ("latest" if target == "trixie" else "daily/latest")
-        name = f"debian-{number}-generic-amd64" + ("" if target == "trixie" else "-daily") + ".qcow2"
+        number = {"forky": "14", "sid": "sid"}[target]
+        folder = f"{DEBIAN}/{target}/daily/latest"
+        name = f"debian-{number}-generic-amd64-daily.qcow2"
         return Distro(target, f"Debian {target}", f"{folder}/{name}", f"{folder}/SHA512SUMS", "sha512", True)
     if family == "ubuntu":
         base = read_table()["ubuntu-lts" if target == "resolute" else "ubuntu-latest"]
@@ -66,31 +66,44 @@ def distro_of(target):
 
 
 def coreos_image(cache):
-    """The qcow2 image of Fedora CoreOS's stable stream, decompressed, in CACHE/images; returns (path,
-    version). A cached one is used while its checksum is the stream's."""
+    """The openstack qcow2 image of Fedora CoreOS's stable stream (reads Ignition from a standard config-2
+    CD-ROM ISO with no QEMU -fw_cfg), decompressed, in CACHE/images; returns (path, version). A cached one is
+    used while its checksum is the stream's."""
     import json
     stream = json.loads(listing(STREAM))
-    art = stream["architectures"]["x86_64"]["artifacts"]["qemu"]
+    art = stream["architectures"]["x86_64"]["artifacts"]["openstack"]
     disk = art["formats"]["qcow2.xz"]["disk"]
     images = cache / "images"
     images.mkdir(parents=True, exist_ok=True)
     plain = images / disk["location"].rsplit("/", 1)[1].removesuffix(".xz")
-    if plain.exists() and file_hash(plain, "sha256") == disk["uncompressed-sha256"]:
-        log(f"image {plain.name}: cached, sha256 as published")
+    if use_cells_backend():
+        ref = cells_image_ref(plain.name)
+        if ref in cells_cache_refs():
+            log(f"image {ref}: cached in cells")
+            return f"cache:{ref}", art["release"]
+    with file_lock(images / (plain.name + ".lock")):
+        if plain.exists() and file_hash(plain, "sha256") == disk["uncompressed-sha256"]:
+            log(f"image {plain.name}: cached, sha256 as published")
+            return plain, art["release"]
+        packed = images / (plain.name + ".xz")
+        log(f"downloading {disk['location']}")
+        part = packed.with_suffix(".part")
+        subprocess.run(["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-C", "-", "-o", str(part),
+                        disk["location"]], check=True)
+        if file_hash(part, "sha256") != disk["sha256"]:
+            part.unlink()
+            raise RuntimeError(f"{packed.name}: sha256 is not the stream's")
+        part.rename(packed)
+        tmp = images / f"{plain.name}.tmp.{os.getpid()}"
+        try:
+            with open(tmp, "wb") as out:
+                subprocess.run(["xz", "-dc", str(packed)], stdout=out, check=True)
+            packed.unlink()
+            if file_hash(tmp, "sha256") != disk["uncompressed-sha256"]:
+                raise RuntimeError(f"{plain.name}: sha256 after decompression is not the stream's")
+            tmp.rename(plain)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        log(f"image {plain.name}: sha256 as published")
         return plain, art["release"]
-    packed = images / (plain.name + ".xz")
-    log(f"downloading {disk['location']}")
-    part = packed.with_suffix(".part")
-    subprocess.run(["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-C", "-", "-o", str(part),
-                    disk["location"]], check=True)
-    if file_hash(part, "sha256") != disk["sha256"]:
-        part.unlink()
-        raise RuntimeError(f"{packed.name}: sha256 is not the stream's")
-    part.rename(packed)
-    subprocess.run(["xz", "-dkf", str(packed)], check=True)
-    packed.unlink()
-    if file_hash(plain, "sha256") != disk["uncompressed-sha256"]:
-        plain.unlink()
-        raise RuntimeError(f"{plain.name}: sha256 after decompression is not the stream's")
-    log(f"image {plain.name}: sha256 as published")
-    return plain, art["release"]

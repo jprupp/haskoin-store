@@ -18,12 +18,13 @@ MARKER=DPMARKER$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 pre_set
 release_set 1
 release_set 2
-pre=$PKG_WORK/packages r1=$PKG_WORK/release-1 r2=$PKG_WORK/release-2
 t=$(mktemp -d)
-# the sets are copied: signing works in place
-cp -R "$r2" "$t/add2"
-cp -R "$pre" "$t/addp"
 trap 'rm -rf "$t"' EXIT
+# the sets are copied: signing works in place
+copy_set release-1 "$t/r1"
+copy_set release-2 "$t/add2"
+copy_set packages "$t/addp"
+r1=$t/r1
 throwaway_key "$t" ka
 throwaway_key "$t" kb
 site=$t/site log=$t/podman.log out=$t/out
@@ -32,7 +33,7 @@ mkdir "$t/shim"
 printf '#!/bin/bash\na="$*"\necho "${a//$'"'"'\\n'"'"'/ }" >> %s\nexec /usr/bin/podman "$@"\n' \
   "$log" > "$t/shim/podman"
 chmod +x "$t/shim/podman"
-export PATH=$t/shim:$PATH PACKAGING_REPO_PREFIX=dp-repo
+export PATH=$t/shim:$PATH PACKAGING_REPO_PREFIX=dp-repo-$$
 repo() { "$PKG_HERE/repo" "$@" >> "$out" 2>&1; }
 : > "$out"
 url=http://127.0.0.1:1
@@ -70,14 +71,14 @@ repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$rpm1
 gpg_home=$(mktemp -d "$t/gpg.XXXX")
 GNUPGHOME=$gpg_home gpg --batch --quiet --import "$site/keys/haskoin-store.asc"
 GNUPGHOME=$gpg_home gpg --batch --quiet --export > "$t/ring.gpg"
-for s in trixie stable forky testing sid unstable; do
+for s in forky testing sid unstable; do
   gpgv --keyring "$t/ring.gpg" "$site/debian/dists/$s/InRelease" > /dev/null 2>&1 || fail "gpgv debian/$s"
 done
 for s in resolute stonking; do
   gpgv --keyring "$t/ring.gpg" "$site/ubuntu/dists/$s/InRelease" > /dev/null 2>&1 || fail "gpgv ubuntu/$s"
 done
-gpgv --keyring "$t/ring.gpg" "$site/debian/dists/trixie/Release.gpg" \
-  "$site/debian/dists/trixie/Release" > /dev/null 2>&1 ||
+gpgv --keyring "$t/ring.gpg" "$site/debian/dists/forky/Release.gpg" \
+  "$site/debian/dists/forky/Release" > /dev/null 2>&1 ||
   fail "Release.gpg"
 for r in 45 46; do
   gpgv --keyring "$t/ring.gpg" "$site/fedora/$r/x86_64/repodata/repomd.xml.asc" \
@@ -94,7 +95,7 @@ done
 ok "gpgv accepts every InRelease and repomd.xml.asc; rpmkeys every .rpm"
 # the .sources file of each Debian and Ubuntu target and channel: its suite, its address, the key inside it with
 # the empty line written " ." (the lines after Signed-By, one space taken off, are the published key)
-for tg in debian-trixie debian-forky debian-sid ubuntu-resolute ubuntu-stonking; do
+for tg in debian-forky debian-sid ubuntu-resolute ubuntu-stonking; do
   for pre in "" -pre; do
     f=$site/keys/$tg$pre.sources
     [ -f "$f" ] || fail "no keys/$tg$pre.sources"
@@ -111,9 +112,9 @@ done
 ok "each target has its .sources file, with the suite and the published key inside, empty line as ' .'"
 # no plain Packages file; the index is by hash
 [ -z "$(find "$site/debian/dists" -name 'Packages*' -not -path '*by-hash*')" ] || fail "a plain Packages file"
-grep -q '^Acquire-By-Hash: yes' "$site/debian/dists/trixie/Release" || fail "Acquire-By-Hash"
-h=$(xzhash "$site/debian/dists/trixie/Release")
-xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages" || fail "by-hash Packages.xz"
+grep -q '^Acquire-By-Hash: yes' "$site/debian/dists/forky/Release" || fail "Acquire-By-Hash"
+h=$(xzhash "$site/debian/dists/forky/Release")
+xz -dc "$site/debian/dists/forky/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages" || fail "by-hash Packages.xz"
 [ "$(grep -c '^Package:' "$t/Packages")" = 19 ] || fail "19 packages are listed"
 grep -q '~' "$t/Packages" && fail "a pre-release version in the release suite"
 ok "indexes are by hash; the release suite lists the 19 packages, with no pre-release"
@@ -155,10 +156,10 @@ repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$t/ad
 (cd "$site" && find . -type f ! -name InRelease ! -name Release ! -name Release.gpg ! -name 'repomd.xml*' \
   ! -path './keys/*' -exec sha256sum {} + | LC_ALL=C sort) > "$t/second.sums"
 if comm -23 "$t/first.sums" "$t/second.sums" | grep .; then fail "a file of the first run changed or went"; fi
-h=$(xzhash "$site/debian/dists/trixie/Release")
-[ "$(xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" | grep -c '^Package:')" = 38 ] ||
+h=$(xzhash "$site/debian/dists/forky/Release")
+[ "$(xz -dc "$site/debian/dists/forky/main/binary-amd64/by-hash/SHA256/$h" | grep -c '^Package:')" = 38 ] ||
   fail "both versions are listed (38 packages)"
-xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages2"
+xz -dc "$site/debian/dists/forky/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages2"
 if grep -q '^Package: haskoin-store-pod' "$t/Packages2"; then fail "a file of the old design is listed"; fi
 [ -f "$site/debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_1.0-1_all.deb" ] \
   || fail "an old .deb went"
@@ -177,7 +178,7 @@ mainsum() { # every file and link of the main suites and folders, pools and -pre
 }
 main1=$(mainsum)
 repo --key "$t/ka.key" --other-key --site "$site" --channel pre --add "$t/addp" --url "$url"
-for s in trixie-pre forky-pre sid-pre; do
+for s in forky-pre sid-pre; do
   gpgv --keyring "$t/ring.gpg" "$site/debian/dists/$s/InRelease" > /dev/null 2>&1 || fail "$s"
 done
 for s in resolute-pre stonking-pre; do
@@ -187,11 +188,11 @@ done
   && [ -f "$site/fedora-pre/46/x86_64/repodata/repomd.xml.asc" ] ||
   fail "fedora-pre indexes"
 [ "$(readlink "$site/fedora-pre/rawhide")" = 46 ] || fail "the rawhide link in fedora-pre"
-[ ! -e "$site/debian/dists/stable-pre" ] || fail "stable-pre exists"
-h=$(xzhash "$site/debian/dists/trixie-pre/Release")
-xz -dc "$site/debian/dists/trixie-pre/main/binary-amd64/by-hash/SHA256/$h" > "$t/PackagesPre"
-[ "$(grep -c '^Package:' "$t/PackagesPre")" = 19 ] || fail "trixie-pre lists 19 packages"
-[ "$(grep '^Version:' "$t/PackagesPre" | grep -vc '~')" = 0 ] || fail "trixie-pre lists a release version"
+[ ! -e "$site/debian/dists/testing-pre" ] || fail "testing-pre exists"
+h=$(xzhash "$site/debian/dists/forky-pre/Release")
+xz -dc "$site/debian/dists/forky-pre/main/binary-amd64/by-hash/SHA256/$h" > "$t/PackagesPre"
+[ "$(grep -c '^Package:' "$t/PackagesPre")" = 19 ] || fail "forky-pre lists 19 packages"
+[ "$(grep '^Version:' "$t/PackagesPre" | grep -vc '~')" = 0 ] || fail "forky-pre lists a release version"
 [ "$(mainsum)" = "$main1" ] || fail "the main suites changed with a pre-release"
 ok "a pre-release: the -pre suites and fedora-pre/ were written, the main ones not changed"
 
@@ -206,4 +207,5 @@ if grep -rq "$MARKER" "$out" "$log" "$site"; then
 fi
 if grep -q "$MARKER" <(podman ps -a --format '{{.Command}}'); then fail "marker in a container's command"; fi
 ok "the key file is as it was; the key containers had no network; no marker in any output"
-podman ps -a --filter name=dp- --format '{{.Names}}' | grep . && fail "a dp-* container is left" || true
+podman ps -a --filter "name=^dp-repo-$$-" --format '{{.Names}}' |
+  grep . && fail "a container of this run is left" || true

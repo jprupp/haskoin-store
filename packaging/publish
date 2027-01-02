@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # packaging/publish: send packages to the server and make them visible
-# (docs/packages.md, "Publishing"). It is the only step that touches groot.
+# (docs/packages.md, "Publishing"). It is the only step that touches the package server.
 #
 #   packaging/publish --key FILE --site DIR --to ADDRESS --url URL
 #                     --channel release|pre --add DIR [options]

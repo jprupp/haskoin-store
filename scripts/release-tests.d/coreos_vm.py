@@ -1,15 +1,12 @@
-"""coreos-vm: Fedora CoreOS (stable stream), booted by Ignition (spec of the distribution packages, section 10 and
-"Tests"). The configuration of the boot is the Butane example of btcreg (coreos/haskoin-btcreg.bu), merged into
-the test's own (an SSH key for the user core, Zincati masked so that the machine does not reboot under the test),
-turned into Ignition by Butane (of the nixpkgs that the flake pins) and handed to QEMU as firmware configuration.
-Nothing is installed by hand. The pod's image and the Quadlet files of the script come from ghcr.io and GitHub as for a
-user (the script itself is served from this computer: the checkout's, which GitHub does not have yet).
+"""coreos-vm: Fedora CoreOS (stable stream), booted from its official openstack qcow2 with Ignition supplied on
+a standard config-2 CD-ROM ISO (no QEMU -fw_cfg, no host SSH, no host HTTP). The configuration of the boot is
+the Butane example of btcreg (coreos/haskoin-btcreg.bu), merged with the test's own (Zincati masked, plus the
+self-contained cells-job.service runner). Nothing is installed by hand.
 
   1 the example only: the pod runs and the store is healthy at 101 blocks, with no command typed
   2 the script as core, system mode, bchreg: image-based, no package manager, healthy at 101
-  3 the script for btcreg, whose files Ignition wrote: takes them through its "another layout" branch, or as its
-    own (Podman 6 lists a folder's files as an application of that name): unchanged, or replaced when they differ
-    from GitHub's at the image's commit; the test says which, and the pod is healthy after; then --rpc-user works
+  3 the script for btcreg, whose files Ignition wrote: unchanged, replaced, or reinstalled; healthy after;
+    then --rpc-user works
   4 rpm-ostree status shows no layered package
   5 P2P and API over IPv4 (the bridge of a pod of the machine has no IPv6); podman auto-update --dry-run lists
     both pods' containers
@@ -19,90 +16,201 @@ user (the script itself is served from this computer: the checkout's, which GitH
 """
 
 import json
-import re
-import shlex
 import subprocess
-import time
+import urllib.parse
+from pathlib import Path
 
-from checks import Checks, log, workspace_flake
+from checks import log, workspace, workspace_flake
 from package_bases import coreos_image
-from pod_vm import PORTS, PodVm
-from vm import Distro, Machine, die_with_parent, free_port
+from vm import GUEST_BOOT_SH, make_iso, run_vm_job, stage_inputs, unique_run_dir, use_cells_backend
 
-RPC_USER = "rpctest"
-NETS = ("btcreg", "bchreg")
-# an SELinux denial of ours: a container's process or file, Podman and its helpers, or our programs and files
-OURS = re.compile(r"container_|spc_t|podman|conmon|netavark|aardvark|crun|quadlet|haskoin|bitcoin|valkey")
+GUEST_RUN_SH = r"""#!/usr/bin/env bash
+source /run/job/inputs/lib.sh
+
+RPC_USER=rpctest
+ADDRESS=mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
+OURS='container_|spc_t|podman|conmon|netavark|aardvark|crun|quadlet|haskoin|bitcoin|valkey'
+SAID_FILE="$JOB_STATE/said.log"
+touch "$SAID_FILE"
+
+job_diagnostics() {
+  podman ps -a || true
+  journalctl --no-pager -n 120 -u 'haskoin-*' || true
+}
+
+unit_of() { echo "haskoin-$1-$2.service"; }
+pod_running() { systemctl is-active --quiet "$(unit_of "$1" pod)"; }
+
+run_script() {
+  local flags=$1 out rc=0
+  # Run as user core (with sudo), fetching install-pod from the read-only inputs mount via curl file://
+  out=$(su - core -c "curl -fsS file:///run/job/inputs/install-pod | bash -s -- --no-prompt --mode system $flags" 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" >> "$SAID_FILE"
+  SCRIPT_OUT=$out
+  return "$rc"
+}
+
+mine_blocks() {
+  local net=$1 blocks=$2 chain
+  [ "$net" = btcreg ] && chain=btc || chain=bch
+  podman exec "haskoin-${net}-node" "bitcoin-cli-${chain}" \
+    -conf="/etc/haskoin/${net}/bitcoin.conf" -datadir=/home/haskoin/.bitcoin \
+    generatetoaddress "$blocks" "$ADDRESS" > /dev/null
+}
+
+step_example() {
+  grep -E '^(VARIANT_ID|VERSION_ID)=' /etc/os-release
+  podman --version
+  test -e /run/ostree-booted
+  until_ok "btcreg: the pod runs, nobody typed anything" 1800 pod_running btcreg
+  until_ok "btcreg: node answers" 900 podman healthcheck run haskoin-btcreg-node
+  mine_blocks btcreg 101
+  wait_store_at btcreg 3004 101 600
+}
+
+step_script_bchreg() {
+  run_script "--networks bchreg"
+  echo "$SCRIPT_OUT" | grep -q "Fedora CoreOS updates itself"
+  ! echo "$SCRIPT_OUT" | grep -Eq '\b(dnf|apt|apt-get|rpm-ostree)\b'
+  until_ok "bchreg: node answers" 900 podman healthcheck run haskoin-bchreg-node
+  mine_blocks bchreg 101
+  wait_store_at bchreg 3005 101 600
+}
+
+step_script_btcreg() {
+  local before after again=0 replaced=0
+  before=$(systemctl show -p InvocationID --value "$(unit_of btcreg pod)")
+  run_script "--networks btcreg"
+  echo "$SCRIPT_OUT" | grep -q "installing them again" && again=1 || true
+  echo "$SCRIPT_OUT" | grep -q "btcreg: its files changed: replacing them" && replaced=1 || true
+  after=$(systemctl show -p InvocationID --value "$(unit_of btcreg pod)")
+  if [ "$again" = 1 ] || [ "$replaced" = 1 ]; then
+    [ "$after" != "$before" ] || { echo "script changed files but did not restart pod" >&2; return 1; }
+  else
+    echo "$SCRIPT_OUT" | grep -q "btcreg: unchanged"
+  fi
+  if [ "$again" = 1 ]; then
+    job_note 'btcreg: the script took Ignition'\''s files through its "another layout" branch'
+  elif [ "$replaced" = 1 ]; then
+    job_note "btcreg: the script took Ignition's files as its own and replaced them"
+  else
+    job_note "btcreg: the script took Ignition's files as its own and changed nothing"
+  fi
+  wait_store_at btcreg 3004 101 900
+
+  run_script "--networks btcreg --rpc-user $RPC_USER"
+  until_ok "btcreg: node answers after --rpc-user" 900 podman healthcheck run haskoin-btcreg-node
+  local pw res
+  pw=$(cat /etc/haskoin-store/btcreg-node-rpc.secret | tr -d '\n')
+  if grep -Fq "$pw" "$SAID_FILE"; then
+    echo "the password is in the script's output" >&2
+    return 1
+  fi
+  res=$(curl -sf --max-time 20 --user "${RPC_USER}:${pw}" \
+    --data-binary '{"method":"getblockcount"}' http://127.0.0.1:18443/)
+  echo "$res" | grep -Eq '"result"[[:space:]]*:[[:space:]]*101\b' || { echo "getblockcount: $res" >&2; return 1; }
+  wait_store_at btcreg 3004 101 900
+}
+
+step_ostree() {
+  local out
+  out=$(rpm-ostree status)
+  echo "$out"
+  if echo "$out" | grep -q "LayeredPackages"; then
+    echo "rpm-ostree status shows layered packages" >&2
+    return 1
+  fi
+}
+
+step_ports() {
+  wait_store_at btcreg 3004 101 900
+  timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18444'
+  wait_store_at bchreg 3005 101 900
+  timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18544'
+  job_note "IPv4 only: a pod of the machine is on Podman's bridge, which is IPv4 only"
+  local out net part
+  out=$(podman auto-update --dry-run --format '{{.Unit}} {{.Container}}')
+  echo "$out"
+  for net in btcreg bchreg; do
+    for part in node valkey store; do
+      echo "$out" | grep -q "haskoin-${net}-${part}" || { echo "missing haskoin-${net}-${part}" >&2; return 1; }
+    done
+  done
+}
+
+step_after_reboot() {
+  until_ok "btcreg: the pod is back" 900 pod_running btcreg
+  wait_store_at btcreg 3004 101 900
+  until_ok "bchreg: the pod is back" 900 pod_running bchreg
+  wait_store_at bchreg 3005 101 900
+}
+
+step_remove() {
+  run_script "--remove --networks btcreg,bchreg"
+  local net part state volumes
+  for net in btcreg bchreg; do
+    state=$(systemctl show -p LoadState --value "$(unit_of "$net" pod)")
+    [ "$state" = "not-found" ] || { echo "$net: unit is $state" >&2; return 1; }
+  done
+  volumes=$(podman volume ls -q)
+  for net in btcreg bchreg; do
+    for part in node store; do
+      echo "$volumes" | grep -qx "haskoin-${net}-${part}" || { echo "volume haskoin-${net}-${part} deleted" >&2; return 1; }
+    done
+  done
+}
+
+step_selinux() {
+  [ "$(getenforce)" = "Enforcing" ]
+  local out ours
+  out=$(journalctl -b --no-pager -g 'avc: +denied' || true)
+  ours=$(echo "$out" | grep -E "denied" | grep -E "$OURS" || true)
+  if [ -n "$ours" ]; then
+    echo "SELinux denials:" >&2
+    echo "$ours" | head -n 10 >&2
+    return 1
+  fi
+}
+
+job_init "coreos-vm: Fedora CoreOS, stable stream"
+if [ "$JOB_PHASE" = "1" ]; then
+  job_step "1: the example's pod runs, healthy at 101, nothing typed" step_example
+  job_step "2: the script, bchreg: image-based, no package manager" step_script_bchreg
+  job_step "3: the script on Ignition's files for btcreg; --rpc-user" step_script_btcreg
+  job_step "4: no layered package" step_ostree
+  job_step "5: ports over IPv4; auto-update lists both pods" step_ports
+  job_reboot_to 2
+fi
+if [ "$JOB_PHASE" = "2" ]; then
+  job_step "6: a reboot: both pods back" step_after_reboot
+  job_step "7: --remove for both: the volumes stay" step_remove
+  job_step "8: SELinux enforcing, no denial" step_selinux
+  job_finish
+fi
+"""
 
 
-class CoreosMachine(Machine):
-    """A machine of Fedora CoreOS: one user, core, with sudo; the configuration is Ignition's, at the first boot."""
-
-    def __init__(self, cache, run, cpus, memory):
-        super().__init__(Distro("coreos", "Fedora CoreOS", "", "", "sha256", False), cache, run, cpus, memory)
-        self.ignition = run / "config.ign"
-        self.version = None
-
-    def make(self, ignition_of):
-        image, self.version = coreos_image(self.cache)
-        self.run.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "release-tests", "-f", str(self.key)],
-                       check=True)
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(image),
-                        str(self.run / "disk.qcow2"), "60G"], check=True)
-        ignition_of(self.key.with_suffix(".pub").read_text().strip(), self.ignition)
-
-    def ssh_cmd(self, user, command):
-        return super().ssh_cmd("core", command)
-
-    def boot(self):
-        self.port = free_port()
-        cmd = [
-            "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(self.cpus), "-m", f"{self.memory}G",
-            "-drive", f"file={self.run / 'disk.qcow2'},if=virtio",
-            "-fw_cfg", f"name=opt/com.coreos/config,file={self.ignition}",
-            "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{self.port}-:22",
-            "-display", "none", "-serial", f"file:{self.run / 'console.log'}",
-        ]
-        self.qemu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, preexec_fn=die_with_parent)
-        self.wait_ssh(limit=900)
-
-
-class CoreosVm(PodVm):
+class CoreosVm:
     def __init__(self, repo, cache, keep, cpus, memory):
-        super().__init__("system", "ubuntu", repo, cache, keep, cpus, memory, prefix="coreos")
-        self.distro = Distro("coreos", "Fedora CoreOS", "", "", "sha256", False)
-        self.run = cache / "runs" / f"coreos-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.vm = CoreosMachine(cache, self.run, cpus, memory)
-        self.checks = Checks("coreos-vm: Fedora CoreOS, stable stream", self.diagnostics)
-        self.port = free_port()
-        self.url = f"http://10.0.2.2:{self.port}"
-        self.server = None
-        self.said = ""
-
-    def unit(self, net, what):
-        return f"haskoin-{net}-{what}.service"
-
-    def running(self, net):
-        return self.vm.ok("tester", self.systemctl(f"is-active --quiet {self.unit(net, 'pod')}"))
-
-    # -- the boot
-
-    def butane(self, key, out):
-        """Ignition of the test's configuration with the example merged in, written to out."""
-        work = self.run / "butane"
-        work.mkdir()
-        example = self.repo / "coreos" / "haskoin-btcreg.bu"
-        (work / "example.ign").write_bytes(self.butane_run(example.read_bytes(), work))
-        test = ("variant: fcos\nversion: 1.6.0\nignition:\n  config:\n    merge:\n      - local: example.ign\n"
-                f"passwd:\n  users:\n    - name: core\n      ssh_authorized_keys:\n        - {key}\n"
-                "systemd:\n  units:\n    - name: zincati.service\n      enabled: false\n      mask: true\n")
-        out.write_bytes(self.butane_run(test.encode(), work, files=work))
+        self.repo = Path(repo)
+        self.cache = Path(cache)
+        self.keep = keep
+        self.cpus = cpus
+        self.memory = memory
+        self.run = unique_run_dir(cache, "coreos")
+        self.butane_bin = None
 
     def butane_run(self, text, work, files=None):
-        # Butane of the nixpkgs that the flake pins, built apart: the messages of Nix on stderr are no
-        # warnings of Butane
-        if not getattr(self, "butane_bin", None):
+        if use_cells_backend():
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            return cells_vm.compile_butane_vm(text, files_dir=files, top=ws)
+        if not self.butane_bin:
             build = ["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", workspace_flake(self.repo),
                      "nixpkgs#butane"]
             out = subprocess.run(build, check=True, capture_output=True, text=True)
@@ -113,148 +221,82 @@ class CoreosVm(PodVm):
             raise RuntimeError(f"butane: {r.stderr.decode()}")
         return r.stdout
 
-    def machine(self):
-        self.vm.make(self.butane)
-        self.vm.boot()
-        log(f"  Fedora CoreOS {self.vm.version}")
-        self.sh("grep -E '^(VARIANT_ID|VERSION_ID)=' /etc/os-release; podman --version; test -e /run/ostree-booted")
-        # the script, served from here, as the one-liner is from GitHub
-        site = self.run / "site"
-        site.mkdir()
-        (site / "install-pod").write_bytes((self.repo / "scripts" / "install-pod").read_bytes())
-        self.server = subprocess.Popen(["python3", "-m", "http.server", str(self.port), "--bind", "127.0.0.1",
-                                        "-d", str(site)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       preexec_fn=die_with_parent)
-
-    def script(self, flags):
-        out = self.sh(f"curl -fsS {self.url}/install-pod | bash -s -- --no-prompt --mode system {flags}",
-                      timeout=3600)
-        self.said += out
-        return out
-
-    # -- the steps
-
-    def mine(self, net, blocks):
-        _, _, chain = PORTS[net]
-        self.sh(self.podman(f"exec haskoin-{net}-node bitcoin-cli-{chain} -conf=/etc/haskoin/{net}/bitcoin.conf "
-                            f"-datadir=/home/haskoin/.bitcoin generatetoaddress {blocks} "
-                            "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"), echo=False)
-
-    def step_example(self):
-        self.until("btcreg: the pod runs, nobody typed anything", 1800, lambda: self.running("btcreg"))
-        self.until("btcreg: node answers", 900, lambda: self.vm.ok("tester", self.podman(
-            "healthcheck run haskoin-btcreg-node")))
-        self.mine("btcreg", 101)
-        self.at("btcreg", 101)
-
-    def step_script_bchreg(self):
-        out = self.script("--networks bchreg")
-        if "Fedora CoreOS updates itself" not in out:
-            raise RuntimeError("the script did not say that the system is Fedora CoreOS")
-        if re.search(r"\b(dnf|apt|apt-get|rpm-ostree)\b", out):
-            raise RuntimeError("the script names a package manager")
-        self.until("bchreg: node answers", 900, lambda: self.vm.ok("tester", self.podman(
-            "healthcheck run haskoin-bchreg-node")))
-        self.mine("bchreg", 101)
-        self.at("bchreg", 101)
-
-    def step_script_btcreg(self):
-        before = self.sh(self.systemctl(f"show -p InvocationID --value {self.unit('btcreg', 'pod')}"),
-                         echo=False).strip()
-        out = self.script("--networks btcreg")
-        again = "installing them again" in out
-        replaced = "btcreg: its files changed: replacing them" in out
-        after = self.sh(self.systemctl(f"show -p InvocationID --value {self.unit('btcreg', 'pod')}"),
-                        echo=False).strip()
-        if (again or replaced) and after == before:
-            raise RuntimeError("the script installed the files again and did not restart the pod")
-        if not (again or replaced) and "btcreg: unchanged" not in out:
-            raise RuntimeError("the script neither reinstalled the files, nor replaced them, nor said unchanged")
-        self.checks.note("btcreg: the script took Ignition's files through its \"another layout\" branch" if again
-                         else "btcreg: the script took Ignition's files as its own and replaced them (GitHub's files "
-                         "at the image's commit differ from the checkout's example)" if replaced
-                         else "btcreg: the script took Ignition's files as its own and changed nothing")
-        self.until("btcreg: healthy after the script", 900, lambda: self.height(PORTS["btcreg"][1]) is not None)
-        self.at("btcreg", 101, 900)
-        out = self.script(f"--networks btcreg --rpc-user {RPC_USER}")
-        self.until("btcreg: node answers after --rpc-user", 900, lambda: self.vm.ok("tester", self.podman(
-            "healthcheck run haskoin-btcreg-node")))
-        pw = self.sh("sudo cat /etc/haskoin-store/btcreg-node-rpc.secret", echo=False).strip()
-        if pw in self.said:
-            raise RuntimeError("the password is in the script's output")
-        res = self.sh(f"curl -sf --max-time 20 --user {RPC_USER}:{pw} --data-binary "
-                      "'{\"method\":\"getblockcount\"}' http://127.0.0.1:18443/", echo=False)
-        if json.loads(res).get("result") != 101:
-            raise RuntimeError(f"getblockcount answered {res}")
-        self.at("btcreg", 101, 900)
-
-    def step_ostree(self):
-        out = self.sh("rpm-ostree status")
-        if "LayeredPackages" in out or "layered" in out.lower() and "no layered" not in out.lower():
-            raise RuntimeError("rpm-ostree status shows layered packages")
-
-    def step_ports(self):
-        # IPv4 only: a pod of the machine is on Podman's bridge network, which is IPv4 only (package_vm.py)
-        for net in NETS:
-            self.at(net, 101, 900)
-            self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{PORTS[net][0]}'")
-        self.checks.note("IPv4 only: a pod of the machine is on Podman's bridge, which is IPv4 only")
-        out = self.sh(self.podman("auto-update --dry-run --format '{{.Unit}} {{.Container}}'"), timeout=600)
-        for net in NETS:
-            for part in ("node", "valkey", "store"):
-                if f"haskoin-{net}-{part}" not in out:
-                    raise RuntimeError(f"auto-update --dry-run does not list haskoin-{net}-{part}")
-
-    def selinux(self):
-        self.sh("test \"$(getenforce)\" = Enforcing")
-        out = self.sh("sudo journalctl -b --no-pager -g 'avc: +denied' || true", echo=False)
-        # Fedora CoreOS's own boot services (coreos-sshd-gen) cause denials of their own: only those that
-        # touch our pods count, and every one of those does
-        ours = [line for line in out.splitlines() if "denied" in line and OURS.search(line)]
-        if ours:
-            raise RuntimeError("SELinux denials:\n" + "\n".join(ours[:10]))
-
-    def step_reboot(self):
-        self.vm.reboot()
-        for net in NETS:
-            self.until(f"{net}: the pod is back", 900, lambda net=net: self.running(net))
-            self.at(net, 101, 900)
-
-    def step_remove(self):
-        out = self.script("--remove --networks btcreg,bchreg")
-        for net in NETS:
-            state = self.sh(self.systemctl(f"show -p LoadState --value {self.unit(net, 'pod')}"),
-                            echo=False).strip()
-            if state != "not-found":
-                raise RuntimeError(f"{net}: the pod's unit is {state}")
-        volumes = self.sh(self.podman("volume ls -q"), echo=False).split()
-        for net in NETS:
-            for part in ("node", "store"):
-                if f"haskoin-{net}-{part}" not in volumes:
-                    raise RuntimeError(f"volume haskoin-{net}-{part} was deleted")
+    def make_seed_iso(self):
+        """Compile Butane (example + cells-job.service) into Ignition JSON inside a standard config-2 ISO."""
+        work = self.run / "butane"
+        work.mkdir(parents=True, exist_ok=True)
+        svc_text = (
+            "[Unit]\n"
+            "Description=Haskoin self-contained VM test job\n"
+            "After=network-online.target\n"
+            "Wants=network-online.target\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            "ExecStart=/usr/bin/env bash /usr/local/libexec/cells-job-boot\n"
+            "StandardOutput=journal+console\n"
+            "StandardError=journal+console\n"
+            "TimeoutStartSec=0\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n"
+        )
+        if use_cells_backend():
+            import sys
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            art = cells_vm.ensure_pod_artifacts(ws)
+            ign_obj = json.loads((art / "example.ign").read_text())
+            ign_obj.setdefault("storage", {}).setdefault("files", []).append({
+                "path": "/usr/local/libexec/cells-job-boot",
+                "mode": 0o755,
+                "contents": {"source": "data:," + urllib.parse.quote(GUEST_BOOT_SH, safe="")},
+            })
+            units = ign_obj.setdefault("systemd", {}).setdefault("units", [])
+            units.append({"name": "zincati.service", "enabled": False, "mask": True})
+            units.append({"name": "cells-job.service", "enabled": True, "contents": svc_text})
+            ign = json.dumps(ign_obj).encode()
+        else:
+            example = self.repo / "coreos" / "haskoin-btcreg.bu"
+            (work / "example.ign").write_bytes(self.butane_run(example.read_bytes(), work))
+            boot_indented = "\n".join("          " + line for line in GUEST_BOOT_SH.splitlines())
+            svc_indented = "\n".join("        " + line for line in svc_text.splitlines())
+            test_bu = (
+                "variant: fcos\n"
+                "version: 1.6.0\n"
+                "ignition:\n"
+                "  config:\n"
+                "    merge:\n"
+                "      - local: example.ign\n"
+                "storage:\n"
+                "  files:\n"
+                "    - path: /usr/local/libexec/cells-job-boot\n"
+                "      mode: 0755\n"
+                "      contents:\n"
+                "        inline: |\n"
+                f"{boot_indented}\n"
+                "systemd:\n"
+                "  units:\n"
+                "    - name: zincati.service\n"
+                "      enabled: false\n"
+                "      mask: true\n"
+                "    - name: cells-job.service\n"
+                "      enabled: true\n"
+                "      contents: |\n"
+                f"{svc_indented}\n"
+            )
+            ign = self.butane_run(test_bu.encode(), work, files=work)
+        seed = self.run / "config-2"
+        (seed / "openstack" / "latest").mkdir(parents=True, exist_ok=True)
+        (seed / "openstack" / "latest" / "user_data").write_bytes(ign)
+        return make_iso(seed, self.run / "seed.iso", "config-2")
 
     def main(self):
-        c = self.checks
-        try:
-            c.run("machine: image verified, Ignition, boot", self.machine)
-            c.run("1: the example's pod runs, healthy at 101, nothing typed", self.step_example)
-            c.run("2: the script, bchreg: image-based, no package manager", self.step_script_bchreg)
-            c.run("3: the script on Ignition's files for btcreg; --rpc-user", self.step_script_btcreg)
-            c.run("4: no layered package", self.step_ostree)
-            c.run("5: ports over IPv4; auto-update lists both pods", self.step_ports)
-            c.run("6: a reboot: both pods back", self.step_reboot)
-            c.run("7: --remove for both: the volumes stay", self.step_remove)
-            c.run("8: SELinux enforcing, no denial", self.selinux)
-        finally:
-            if self.server:
-                self.server.terminate()
-            self.vm.destroy(self.keep)
-        log(c.summary())
-        return 1 if c.failed else 0
-
-    def diagnostics(self):
-        if self.vm.qemu is None or self.vm.qemu.poll() is not None:
-            return
-        log("\n== diagnostics")
-        self.vm.sh("tester", "sudo podman ps -a; sudo journalctl --no-pager -n 120 -u 'haskoin-*' || true",
-                   check=False)
+        self.run.mkdir(parents=True, exist_ok=True)
+        image, version = coreos_image(self.cache)
+        log(f"  Fedora CoreOS {version} (openstack qcow2)")
+        seed_iso = self.make_seed_iso()
+        inputs_iso = stage_inputs(self.run, GUEST_RUN_SH, {"install-pod": self.repo / "scripts" / "install-pod"})
+        return run_vm_job(image, self.run, self.cpus, self.memory, disk_size="60G",
+                          seed_iso=seed_iso, inputs_iso=inputs_iso, keep=self.keep, name="coreos")

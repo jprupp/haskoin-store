@@ -140,7 +140,7 @@ check "remove: valkey.conf gone" [ ! -e "$R/etc/haskoin-store/btcreg-valkey.conf
 
 # 2. --nix on Debian with no SELinux, Nix missing: nix-setup-systemd, no rule, no label
 fresh N2-nix-debian
-os ID=debian VERSION_CODENAME=trixie
+os ID=debian VERSION_CODENAME=forky
 rm "$T/bin/nix" "$T/bin/git"
 run --nix --networks "bchreg btcreg" --version master
 check "it runs" ok
@@ -215,17 +215,18 @@ check "BCHN installed" eval '"$R/usr/local/bin/bitcoind-bch" -version | grep -q 
 
 # 7. --outside: host.containers.internal refused; the file's rules; the store alone, reading the file
 fresh O1-outside
-outfile btcreg 'REDIS_URL=redis://:pw@host.containers.internal:6379'
+outfile btcreg 'REDIS_URL=redis://:redis-secret-pw@host.containers.internal:6379'
 run --nix --networks btcreg --outside --version master
 check "host.containers.internal refused" refused "127.0.0.1"
 check "nothing changed" nothing_changed
-outfile btcreg 'REDIS_URL=redis://:pw@127.0.0.1:6379' && chmod 644 "$R/etc/haskoin-store/btcreg.env"
+outfile btcreg 'REDIS_URL=redis://:redis-secret-pw@127.0.0.1:6379' && chmod 644 "$R/etc/haskoin-store/btcreg.env"
 run --nix --networks btcreg --outside --version master
 check "a file others read" refused "chmod 600"
-outfile btcreg 'NODE_RPC=http://u:p@127.0.0.1:18443'
+outfile btcreg 'NODE_RPC=http://rpc-user:rpc-secret-pw@127.0.0.1:18443'
 run --nix --networks btcreg --outside --version master
 check "the node without its blocks" refused "go together"
-outfile btcreg 'REDIS_URL=redis://:pw@127.0.0.1:6379' 'NODE_RPC=http://u:p@127.0.0.1:18443' \
+outfile btcreg 'REDIS_URL=redis://:redis-secret-pw@127.0.0.1:6379' \
+  'NODE_RPC=http://rpc-user:rpc-secret-pw@127.0.0.1:18443' \
   'NODE_BLOCKS=/srv/haskoin/btcreg/blocks'
 run --nix --networks btcreg --outside --version master
 check "it runs" ok
@@ -235,7 +236,7 @@ check "only the store built" eval '[ "$(grep -c "^nix build" "$STUB_LOG")" = 1 ]
 check "the drop-in" eval 'grep -qx "EnvironmentFile=/etc/haskoin-store/btcreg.env" \
   "$R/$ud/haskoin-btcreg-store.service.d/outside.conf" && grep -qx "RequiresMountsFor=/srv/haskoin/btcreg/blocks" \
   "$R/$ud/haskoin-btcreg-store.service.d/outside.conf"'
-check "the secrets not shown" eval '! grep -q "pw\|u:p" "$T/out" "$STUB_LOG"'
+check "the secrets not shown" eval '! grep -q "redis-secret-pw\|rpc-user:rpc-secret-pw" "$T/out" "$STUB_LOG"'
 check "no regtest hint" eval '! grep -q generatetoaddress "$T/out"'
 # 7b. run again: the file still read; --no-outside: the machine's own again
 run --networks btcreg --version master

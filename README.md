@@ -97,11 +97,11 @@ curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts
 ```
 
 It installs Podman if it is missing, then the node, Valkey and the store as
-one Podman pod for each network. On Debian, Ubuntu and Fedora it installs
-`.deb` or `.rpm` packages ([docs/packages.md](docs/packages.md)), which need
-Podman 5.4; elsewhere, Fedora CoreOS and openSUSE MicroOS included, Podman's
-Quadlet files, which need Podman 5.6. Nix and from source have a native
-installer of their own, with no containers.
+one Podman pod for each network. On Debian testing/unstable, Ubuntu and Fedora
+it installs `.deb` or `.rpm` packages ([docs/packages.md](docs/packages.md));
+elsewhere, Fedora CoreOS and openSUSE MicroOS included, Podman's Quadlet files.
+All pods need Podman 5.6 or newer. Nix and from source have a native installer
+of their own, with no containers.
 [docs/installing.md](docs/installing.md) has all four ways.
 
 ## Quick start

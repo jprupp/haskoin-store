@@ -1,72 +1,42 @@
 """nixos-native: the NixOS module of the flake, the services of the machine
-(nixosModules.default), in a virtual machine of NixOS 26.11 that NixOS's
-test framework makes from this machine's Nix. The flake of jprupp/haskoin has
-the test: nix/store/nixos-native-test.nix there, whose header says what it
-proves, and nixos-native-test.py, its script.
-
-The framework builds the machine, its three specialisations and their images
-with the machine's Nix, from the checkout as it is (the files that git
-tracks), then its driver starts QEMU and runs the script. The driver runs
-here, not in a build of Nix: a build would keep the machine's disk in the
-daemon's folder of builds, often /tmp, which is memory, and would need the
-daemon's feature kvm. The driver keeps the machine's disk and sockets in
-XDG_RUNTIME_DIR if it is set, else TMPDIR: on a desktop the first is
-/run/user/UID, memory too, where a disk of gigabytes fills the folder and
-the machine's writes fail. Both are set to a folder of the cache with a
-short name, since the path of a Unix socket may have 107 characters at
-most and the driver adds about 45; it is deleted unless --keep.
+(nixosModules.default), in a plain bootable NixOS 26.11 qcow2 disk image built
+from nix/store/nixos-native-test.nix. No nixos-test-driver: QEMU boots the
+overlay disk directly and the embedded cells-job.service runs all assertions
+across a real reboot and powers off.
 """
 
-import os
-import shutil
 import subprocess
-import tempfile
-import time
+import sys
+from pathlib import Path
 
-from checks import Checks, log, workspace_flake
-
-TITLES = {
-    "nixos-native": ("the NixOS module, in NixOS 26.11",
-                     "run: the services, a reboot, a Redis elsewhere, the store alone, the lines removed"),
-}
+from checks import log, workspace, workspace_flake
+from vm import run_vm_job, unique_run_dir, use_cells_backend
 
 
 class NixosVm:
     def __init__(self, name, repo, cache, keep, max_jobs):
         self.name = name
-        self.repo = repo
+        self.repo = Path(repo)
         self.keep = keep
         self.max_jobs = max_jobs
-        self.run = cache / "runs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.checks = Checks(f"{name}: {TITLES[name][0]}")
+        self.run = unique_run_dir(cache, name)
 
     def main(self):
-        c = self.checks
-        self.run.mkdir(parents=True)
-        try:
-            c.run("build: the machine, its specialisations and the driver", self.build)
-            c.run(TITLES[self.name][1], self.drive)
-        finally:
-            if self.keep:
-                log(f"kept: {self.run}")
-            else:
-                shutil.rmtree(self.run, ignore_errors=True)
-        log(c.summary())
-        return 1 if c.failed else 0
-
-    def build(self):
-        subprocess.run(
-            ["nix", "build", "--max-jobs", str(self.max_jobs), "--cores", "8",
-             "--out-link", str(self.run / "driver"), f"{workspace_flake(self.repo)}#{self.name}-driver"],
-            check=True)
-
-    def drive(self):
-        tmp = tempfile.mkdtemp(prefix="n", dir=self.run.parent.parent)
-        try:
-            subprocess.run([str(self.run / "driver/bin/nixos-test-driver")], cwd=tmp,
-                           env={**os.environ, "TMPDIR": tmp, "XDG_RUNTIME_DIR": tmp}, check=True)
-        finally:
-            if self.keep:
-                log(f"kept the machine's folder: {tmp}")
-            else:
-                shutil.rmtree(tmp, ignore_errors=True)
+        self.run.mkdir(parents=True, exist_ok=True)
+        if use_cells_backend():
+            ws = workspace(self.repo)
+            scripts_dir = str(ws / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cells_vm
+            image = cells_vm.build_nixos_image_vm(self.name, self.run / "nixos-img", top=ws)
+        else:
+            out = subprocess.run(
+                ["nix", "build", "--max-jobs", str(self.max_jobs), "--cores", "4",
+                 "--no-link", "--print-out-paths", f"{workspace_flake(self.repo)}#{self.name}-image"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip().splitlines()[-1]
+            image = Path(out) / "nixos.qcow2"
+        log(f"  NixOS image: {image}")
+        return run_vm_job(image, self.run, cpus=4, memory=4, disk_size="16G", keep=self.keep, name=self.name,
+                          cache_image=False, network="none")

@@ -170,7 +170,7 @@ library:
     - condition: flag(fallback-certificates)
       cpp-options: -DFALLBACK_CERTIFICATES
       dependencies:
-        - template-haskell ^>= 2.23.0.0
+        - template-haskell >= 2.23.0.0 && < 2.25
 internal-libraries:
   # Regtest nodes and Valkey, got by testbed, for the integration tests,
   # temporary directories, for every test and the benchmark, and the work of

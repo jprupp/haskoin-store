@@ -394,13 +394,22 @@ killed kind = withChain kind [] $ \chain dir blocks -> do
     Q.getBestBlock store.db `shouldReturn` Just top
     fst <$> getJSON server "/health" `shouldReturn` 503
     -- the node is given the blocks again, as its peers would give them:
-    -- the store follows it on, with nothing taken back
-    forM_ raws $ \raw -> rpc node "submitblock" [String raw]
+    -- while it is still behind, the store takes nothing back; once it has
+    -- the top block, the store follows it on (if a walk caught the top block
+    -- between AcceptBlock and ActivateBestChain, only that block may have
+    -- been taken back and imported again)
+    forM_ (init raws) $ \raw -> rpc node "submitblock" [String raw]
+    Q.getBestBlock store.db `shouldReturn` Just top
+    tookWhileBehind <- filter ("Taking back block" `C.isInfixOf`) <$> logged
+    tookWhileBehind `shouldBe` []
+    void (rpc node "submitblock" [String (last raws)])
     bestOf node `shouldReturn` top
+    waitBest store top
     waitFollowing store
     Q.getBestBlock store.db `shouldReturn` Just top
+    let topHex = C.pack (T.unpack (blockHashToHex top))
     tookBack <- filter ("Taking back block" `C.isInfixOf`) <$> logged
-    tookBack `shouldBe` []
+    filter (not . (topHex `C.isInfixOf`)) tookBack `shouldBe` []
     -- killed again, at the same flush, and then a chain of its own over
     -- the places of the blocks that it forgot again
     crash node

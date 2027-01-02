@@ -15,7 +15,7 @@
 # and a suite has its index, the suite is left as it is.
 #
 # keys/ gets, for each target, ID-CODENAME.sources and ID-CODENAME-pre.sources
-# (debian-trixie.sources...): a whole APT source with the suite filled in and
+# (debian-forky.sources...): a whole APT source with the suite filled in and
 # the public key inside Signed-By, each line indented by one space and the
 # armoured key's empty line written " ." (else APT ends the stanza there). One
 # download and nothing else to set up (apt 2.4 and later read it).

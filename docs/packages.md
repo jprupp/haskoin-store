@@ -34,7 +34,7 @@ Nineteen packages: one image, and three for each of the six networks.
 
 | Package | Holds | Needs | Recommends |
 | --- | --- | --- | --- |
-| `haskoin-store-container` | the image (82 MB) and the script that applies each run of the package manager | Podman 5.4 or newer, systemd | |
+| `haskoin-store-container` | the image (82 MB) and the script that applies each run of the package manager | Podman 5.6 or newer, systemd | |
 | `haskoin-store-NET` | the pod, the store's container and its two volumes | `haskoin-store-container` | the next two |
 | `haskoin-store-valkey-NET` | Valkey's container, and the drop-in that points the store at it | `haskoin-store-NET` | |
 | `haskoin-store-bitcoind-NET` | the node's container and volume (BCHN on `bch`, `bchtest4` and `bchreg`), and its drop-ins | `haskoin-store-NET` | |
@@ -56,7 +56,7 @@ container or a volume. Both want the same ports, so one network runs in one of t
 
 ### Debian and Ubuntu
 
-Debian 13 (trixie), Debian testing and unstable (forky, sid), Ubuntu 26.04 (resolute) and 26.10 (stonking).
+Debian testing (14, forky) and unstable (sid), Ubuntu 26.04 (resolute) and 26.10 (stonking).
 
 1. **Add the repository.** One file, made for your release, holds it and its key:
 
@@ -359,7 +359,7 @@ the files come from a commit (`git archive`), never from the working tree.
 
 | Script | What it does |
 | --- | --- |
-| `packaging/targets` | The list of distributions that have a repository, one line each: Debian trixie, forky, sid; Ubuntu resolute, stonking; Fedora 45 and Rawhide (46). A new release of a distribution is one line there and one in `scripts/install-pod`; the check `install-pod-targets` keeps the two equal. |
+| `packaging/targets` | The list of distributions that have a repository, one line each: Debian forky, sid; Ubuntu resolute, stonking; Fedora 45 and Rawhide (46). A new release of a distribution is one line there and one in `scripts/install-pod`; the check `install-pod-targets` keeps the two equal. |
 | `packaging/version` | The version of a build: `X.Y.Z-1` for a release; `X.Y.Z~DATE.TIME.COMMIT8-1` for a pre-release, which sorts below `X.Y.Z`. `package.yaml` moves to the next version after a release, so a pre-release made then sorts above the release. That is why pre-releases have repositories of their own. |
 | `packaging/build` | Makes the nineteen `.deb` and the nineteen `.rpm` files in containers of Debian and Fedora. One set serves every target. |
 | `packaging/repo` | Puts the packages in the signed APT and DNF repositories of a folder on this computer (the site folder), and signs each `.rpm`. Published files never change under their name. |
@@ -367,7 +367,7 @@ the files come from a commit (`git archive`), never from the working tree.
 | `packaging/check` | The fast tests that need Podman and no build of the store. Long: run it as a job. |
 
 The repository has `debian/`, `ubuntu/`, `fedora/`, `fedora-pre/` and `keys/`. The APT pre-release suites are
-`dists/trixie-pre` and the like, in the same trees as the main ones, and share their `pool/`. A main suite holds
+`dists/forky-pre` and the like, in the same trees as the main ones, and share their `pool/`. A main suite holds
 versions without a `~`, a `-pre` suite only versions with one. For Fedora, `rawhide` is a symbolic link to `46`,
 moved by hand when Fedora branches (in `fedora/` and in `fedora-pre/`, since DNF's `$releasever` is `rawhide`
 there). Each published version adds about 0.35 GB.

@@ -1,340 +1,374 @@
-"""pod-install-vm: scripts/install-pod, the one-liner of docs/installing.md, run for real in a fresh virtual machine
-with no Podman (spec 2026-12-17-installer-simplify, "Tests"). Nothing is loaded from the host: the script is
-fetched with curl from its address on GitHub (--url, or the raw address of --ref, master by default), piped to bash,
-and the image is pulled from ghcr.io with no login, so the package must be public and the script and its image must
-have been pushed. The machine has no Podman: the installer installs it (Podman, pasta, and uidmap on Ubuntu) with
-the machine's package manager, and the test checks that it did. The network is btcreg. Each run then checks:
-
-  - the pod, healthy at 101 blocks mined (/health good at height 101);
-  - getblockcount over 127.0.0.1:18443 with the RPC user and the password file (mode 600);
-  - the passwords in no output of the script and in no line of the journal;
-  - a second run says "unchanged" and restarts no unit;
-  - --remove: no unit, no Quadlet file, no secret; the volumes and the data stay.
-
-pod-install-vm ubuntu --mode user: for one user (user mode, Podman 5.7). The questions (networks, then the two
-drives) are typed on a terminal (a pseudo-terminal of ssh, answered when each shows), the mode and the RPC user
-are flags; the second run has no --mode at all, which must keep the user mode. Then the store moves to Ubuntu's
-Valkey with a password, which is in the outside file ~/.config/haskoin-store/btcreg.env (--outside), and back to
-the pod's own (--no-outside).
-
-pod-install-vm tumbleweed: openSUSE Tumbleweed, the newest image, for the machine (system mode by default, the
-Quadlet path: openSUSE has no packages of ours; Podman installed by zypper). The answers are flags with
---no-prompt. At the end, no SELinux denial since the boot (the journal, and auditd's log where it runs) if
-SELinux enforces (and a note if it does not).
+"""pod-install-vm: scripts/install-pod, the one-liner of docs/installing.md, run in a fresh self-contained VM
+with no Podman (cloud-init cidata seed.iso + read-only inputs.iso + uniform run_vm_job; no host SSH, no host HTTP).
 """
 
-import json
-import os
-import pty
-import select
-import shlex
-import subprocess
-import time
+from pathlib import Path
 
-from checks import log
-from pod_vm import PodVm
-from vm import die_with_parent, free_port
+from vm import DISTROS, ensure_distro_image, make_cloud_init_seed, run_vm_job, stage_inputs, unique_run_dir
 
-NET = "btcreg"
-RPC_USER = "rpctest"
-RPC_PORT = 18443
-IMAGE = "ghcr.io/jprupp/haskoin-store:3"
-# what the installer installs, by the machine's package manager
 INSTALLED = {
     "ubuntu": "dpkg -s podman passt uidmap",
     "ubuntu-latest": "dpkg -s podman passt uidmap",
     "tumbleweed": "rpm -q podman passt",
 }
-# the prompts of scripts/install-pod, as far as they are typed on: a part of each that no other has
-NETWORKS = ("Which networks?", NET)
-NODE_DRIVE = ("Drive for the node's block files", "")
-STORE_DRIVE = ("Drive for the store's database", "")
-PROMPTS = [NETWORKS, NODE_DRIVE, STORE_DRIVE]
-HOST = "host.containers.internal"
 
+PTY_HELPER_PY = """#!/usr/bin/env python3
+import os, pty, select, signal, sys, time
 
-class PodInstallVm(PodVm):
-    def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None, local=False):
-        # Ubuntu is tried in user mode unless the mode is given; the installer's own default is system
-        super().__init__(mode or ("user" if distro.startswith("ubuntu") else "system"), distro, repo, cache, keep,
-                         cpus, memory, prefix="pod-install")
-        self.url = url
-        # local: the script is the checkout's own, served from this computer, as GitHub has not got it yet
-        self.local = local
-        self.server = None
-        self.enforcing = False
-        # everything the script printed, to look for the passwords in
-        self.said = ""
-        self.secrets = []
-        self.secret_file = ("/etc/haskoin-store" if self.root else "$HOME/.config/haskoin-store") \
-            + f"/{NET}-node-rpc.secret"
-
-    # -- the commands
-
-    def sudo(self):
-        return "sudo " if self.root else ""
-
-    def unit(self, what):
-        return f"haskoin-{NET}-{what}.service"
-
-    def one_liner(self, flags=""):
-        return f"curl -fsSL {shlex.quote(self.url)} | bash" + (f" -s -- {flags}" if flags else "")
-
-    def flags(self):
-        """The flags of the first run. In user mode the questions are typed on a terminal; otherwise the answers
-        are flags too, and nothing is asked."""
-        if self.mode == "user":
-            return f"--mode user --rpc-user {RPC_USER}"
-        return f"--no-prompt --networks {NET} --rpc-user {RPC_USER}"
-
-    def typed(self, script, answers, timeout=1800):
-        """Runs script as tester on a terminal, and types each reply when its prompt shows, in order (a
-        reply of a hidden prompt is a tuple's third item: it is typed after a pause, once the shell has
-        turned the echo off). Returns the output; the exit status must be 0."""
-        master, slave = pty.openpty()
-        cmd = self.vm.ssh_cmd("tester", "bash -l -c " + shlex.quote(script))
-        cmd[1:1] = ["-tt"]
-        log(f"  tester$ {script}   (on a terminal)")
-        p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-        os.close(slave)
-        out, pending, todo = "", "", list(answers)
-        deadline = time.monotonic() + timeout
+cmd = sys.argv[1]
+prompts = [
+    ("Which networks?", "btcreg"),
+    ("Drive for the node's block files", ""),
+    ("Drive for the store's database", ""),
+]
+pid, master = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-l", "-c", cmd])
+out, pending, todo = "", "", list(prompts)
+deadline = time.monotonic() + 1800
+try:
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], 1)[0]:
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status = os.waitstatus_to_exitcode(st)
+                pid = None
+                break
+            continue
         try:
-            while time.monotonic() < deadline:
-                if not select.select([master], [], [], 1)[0]:
-                    continue
-                try:
-                    data = os.read(master, 4096)
-                except OSError:  # the other end is closed
-                    break
-                if not data:
-                    break
-                text = data.decode(errors="replace").replace("\r", "")
-                out += text
-                pending += text
-                for line in text.splitlines():
-                    log("  | " + line)
-                if todo and todo[0][0] in pending:
-                    prompt, reply, hidden = (todo.pop(0) + (False,))[:3]
-                    time.sleep(1 if hidden else 0.3)
-                    os.write(master, (reply + "\n").encode())
-                    pending = ""
-            else:
-                raise RuntimeError(f"over {timeout} s: {script}")
-            status = p.wait(timeout=60)
-        finally:
-            if p.poll() is None:
-                p.kill()
-            os.close(master)
-        self.said += out
-        if todo:
-            raise RuntimeError(f"the script did not ask for: {[t[0] for t in todo]}")
-        if status != 0:
-            raise RuntimeError(f"exit {status}: {script}\n" + "\n".join(out.splitlines()[-20:]))
-        return out
+            data = os.read(master, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        text = data.decode(errors="replace").replace("\\r", "")
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        out += text
+        pending += text
+        if todo and todo[0][0] in pending:
+            _, reply = todo.pop(0)
+            time.sleep(0.3)
+            os.write(master, (reply + "\\n").encode())
+            pending = ""
+    else:
+        raise RuntimeError("timed out waiting for script prompts")
+    if pid is not None:
+        _, st = os.waitpid(pid, 0)
+        status = os.waitstatus_to_exitcode(st)
+        pid = None
+finally:
+    if pid is not None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+    os.close(master)
+if todo:
+    print(f"the script did not ask for: {[t[0] for t in todo]}", file=sys.stderr)
+    sys.exit(1)
+sys.exit(status)
+"""
 
-    def install_run(self, flags, answers):
-        """One run of the one-liner: in user mode on a terminal, with the questions typed; else with flags."""
-        if self.mode == "user":
-            return self.typed(self.one_liner(flags), answers)
-        out = self.sh(self.one_liner(flags), timeout=1800)
-        self.said += out
-        return out
+GUEST_RUN_SH = r"""#!/usr/bin/env bash
+source /run/job/inputs/lib.sh
 
-    def ids(self):
-        return self.sh("; ".join(self.systemctl(f"show -p InvocationID --value {self.unit(u)}")
-                                 for u in ("pod", "node", "store")), echo=False).split()
+MODE="__MODE__"
+DISTRO="__DISTRO__"
+URL="__URL__"
+INSTALLED_CHECK="__INSTALLED_CHECK__"
+NET=btcreg
+RPC_USER=rpctest
+RPC_PORT=18443
+IMAGE="ghcr.io/jprupp/haskoin-store:3"
+ADDRESS="mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+SAID_FILE="$JOB_STATE/said.log"
+SECRETS_FILE="$JOB_STATE/secrets.list"
 
-    def secret(self, path):
-        return self.sh(f"{self.sudo()}cat {path}", echo=False).rstrip("\n")
+if [ "$MODE" = "system" ]; then
+  SECRET_FILE="/etc/haskoin-store/${NET}-node-rpc.secret"
+else
+  SECRET_FILE="/home/tester/.config/haskoin-store/${NET}-node-rpc.secret"
+fi
 
-    # -- the steps
+job_diagnostics() {
+  journalctl --no-pager -n 150 || true
+  if [ "$MODE" = "system" ]; then
+    podman ps -a || true
+    journalctl --no-pager -n 100 -u "haskoin-${NET}*" || true
+    systemctl list-units --all --no-pager "haskoin-${NET}*" || true
+  else
+    as_tester "podman ps -a" || true
+    as_tester "journalctl --user --no-pager -n 100 -u 'haskoin-${NET}*'" || true
+    as_tester "systemctl --user list-units --all --no-pager 'haskoin-${NET}*'" || true
+  fi
+}
+
+run_user() {
+  if [ "$MODE" = "system" ]; then
+    as_tester "$1"
+  else
+    as_tester "$1"
+  fi
+}
+
+pod() {
+  if [ "$MODE" = "system" ]; then
+    podman "$@"
+  else
+    as_tester "podman $*"
+  fi
+}
+
+sctl() {
+  if [ "$MODE" = "system" ]; then
+    systemctl "$@"
+  else
+    as_tester "systemctl --user $*"
+  fi
+}
+
+one_liner() {
+  local flags=$1
+  if [ -n "$flags" ]; then
+    echo "curl -fsSL '$URL' | bash -s -- $flags"
+  else
+    echo "curl -fsSL '$URL' | bash"
+  fi
+}
+
+install_run() {
+  local flags=$1 line out rc=0
+  line=$(one_liner "$flags")
+  if [ "$MODE" = "user" ]; then
+    out=$(as_tester "python3 /run/job/inputs/pty_run.py $(printf '%q' "$line")" 2>&1) || rc=$?
+  else
+    out=$(as_tester "$line" 2>&1) || rc=$?
+  fi
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" >> "$SAID_FILE"
+  SCRIPT_OUT=$out
+  return "$rc"
+}
+
+unit_ids() {
+  local u
+  for u in pod node store; do
+    sctl show -p InvocationID --value "haskoin-${NET}-${u}.service"
+  done | tr '\n' ' '
+}
+
+step_setup() {
+  ! command -v podman > /dev/null || { echo "machine has Podman already" >&2; return 1; }
+  command -v curl > /dev/null
+  command -v openssl > /dev/null
+}
+
+step_install() {
+  local flags
+  if [ "$MODE" = "user" ]; then
+    flags="--mode user --rpc-user $RPC_USER"
+  else
+    flags="--no-prompt --networks $NET --rpc-user $RPC_USER"
+  fi
+  install_run "$flags"
+  podman --version
+  bash -c "$INSTALLED_CHECK"
+  pod image exists "$IMAGE"
+  ! pod login --get-login ghcr.io > /dev/null 2>&1 || { echo "logged in to ghcr.io" >&2; return 1; }
+  if [ "$MODE" = "user" ]; then
+    loginctl show-user tester -p Linger --value | grep -qx yes
+    local uid
+    uid=$(id -u tester)
+    until_ok "tester user systemd bus ready" 60 test -S "/run/user/$uid/bus"
+  fi
+}
+
+step_healthy() {
+  until_ok "node answers" 600 pod healthcheck run "haskoin-${NET}-node"
+  pod exec "haskoin-${NET}-node" bitcoin-cli-btc \
+    -conf="/etc/haskoin/${NET}/bitcoin.conf" -datadir=/home/haskoin/.bitcoin \
+    generatetoaddress 101 "$ADDRESS" > /dev/null
+  wait_store_at "$NET" 3004 101 600 127.0.0.1
+  local pw mode out
+  pw=$(cat "$SECRET_FILE" | tr -d '\n')
+  echo "$pw" >> "$SECRETS_FILE"
+  mode=$(stat -c %a "$SECRET_FILE")
+  [ "$mode" = "600" ] || { echo "password file mode is $mode" >&2; return 1; }
+  out=$(curl -sf --max-time 20 --user "${RPC_USER}:${pw}" \
+    --data-binary '{"method":"getblockcount"}' "http://127.0.0.1:${RPC_PORT}/")
+  echo "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*101\b' || { echo "getblockcount: $out" >&2; return 1; }
+  echo "  getblockcount over 127.0.0.1:${RPC_PORT}: 101"
+  ! curl -sf --max-time 20 --user "${RPC_USER}:wrong" \
+    --data-binary '{"method":"getblockcount"}' "http://127.0.0.1:${RPC_PORT}/" > /dev/null 2>&1 \
+    || { echo "RPC accepted wrong password" >&2; return 1; }
+}
+
+step_again() {
+  local before after flags
+  before=$(unit_ids)
+  [ "$(echo "$before" | wc -w)" -eq 3 ] || { echo "units not running: $before" >&2; return 1; }
+  if [ "$MODE" = "user" ]; then
+    flags=""
+  else
+    flags="--no-prompt --networks $NET"
+  fi
+  install_run "$flags"
+  echo "$SCRIPT_OUT" | grep -q "${NET}: unchanged"
+  after=$(unit_ids)
+  [ "$after" = "$before" ] || { echo "unit restarted: $before -> $after" >&2; return 1; }
+  if [ "$MODE" = "user" ]; then
+    ! systemctl is-active --quiet "haskoin-${NET}-pod.service" || { echo "system pod beside user's" >&2; return 1; }
+  fi
+  wait_store_at "$NET" 3004 101 60 127.0.0.1
+}
+
+step_after_reboot() {
+  until_ok "${NET}: the pod is back" 900 sctl is-active --quiet "haskoin-${NET}-pod.service"
+  until_ok "node answers" 600 pod healthcheck run "haskoin-${NET}-node"
+  wait_store_at "$NET" 3004 101 900 127.0.0.1
+}
+
+step_fleet_moves() {
+  apt-get install -y valkey-server
+  as_tester "openssl rand -hex 32 > valkey.secret && chmod 600 valkey.secret"
+  local pw env_file keys
+  pw=$(cat /home/tester/valkey.secret)
+  echo "$pw" >> "$SECRETS_FILE"
+  printf 'bind 0.0.0.0\nrequirepass %s\nmaxmemory 2gb\nmaxmemory-policy volatile-lru\nsave ""\nappendonly no\n' \
+    "$pw" >> /etc/valkey/valkey.conf
+  systemctl restart valkey-server
+  env_file="/home/tester/.config/haskoin-store/${NET}.env"
+  as_tester "umask 077 && printf 'REDIS_URL=redis://:%s@host.containers.internal:6379\n' \"\$(cat valkey.secret)\" > '$env_file' && chmod 600 '$env_file'"
+  install_run "--outside"
+  pod secret exists "haskoin-${NET}-redis"
+  until_ok "the pod's own Valkey is gone" 120 bash -c '! su - tester -c "podman container exists haskoin-btcreg-valkey"'
+  wait_store_at "$NET" 3004 101 600 127.0.0.1
+  keys=$(valkey-cli -a "$pw" --no-auth-warning dbsize | awk '{print $NF}')
+  [ "$keys" -gt 0 ] || { echo "machine Valkey has 0 keys" >&2; return 1; }
+  echo "  the machine's Valkey holds $keys keys"
+  install_run "--no-outside"
+  ! pod secret exists "haskoin-${NET}-redis" || { echo "Redis secret still there" >&2; return 1; }
+  until_ok "the pod's own Valkey is back" 120 pod container exists "haskoin-${NET}-valkey"
+  wait_store_at "$NET" 3004 101 600 127.0.0.1
+}
+
+step_no_secrets() {
+  local pw
+  while IFS= read -r pw; do
+    [ -n "$pw" ] || continue
+    ! grep -Fq -- "$pw" "$SAID_FILE" || { echo "password found in script output" >&2; return 1; }
+    ! journalctl --no-pager | grep -Fq -- "$pw" || { echo "password found in journal" >&2; return 1; }
+  done < "$SECRETS_FILE"
+}
+
+step_remove() {
+  local flags out state left running volumes part
+  flags="--remove --no-prompt --networks $NET"
+  [ "$MODE" = "user" ] && flags="$flags --mode user"
+  out=$(as_tester "$(one_liner "$flags")" 2>&1)
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" >> "$SAID_FILE"
+  echo "$out" | grep -q "Removed: $NET"
+  state=$(sctl show -p LoadState --value "haskoin-${NET}-pod.service")
+  [ "$state" = "not-found" ] || { echo "pod unit is $state" >&2; return 1; }
+  left=$(pod quadlet list --format '{{.Path}}' | grep / || true)
+  [ -z "$left" ] || { echo "Quadlet files left: $left" >&2; return 1; }
+  running=$(pod ps -q)
+  [ -z "$running" ] || { echo "containers still run: $running" >&2; return 1; }
+  [ ! -e "$SECRET_FILE" ] || { echo "secret file still exists" >&2; return 1; }
+  ! pod secret ls -q | grep -q . || { echo "podman secret still exists" >&2; return 1; }
+  volumes=$(pod volume ls -q)
+  for part in node store; do
+    echo "$volumes" | grep -qx "haskoin-${NET}-${part}" \
+      || { echo "volume haskoin-${NET}-${part} deleted" >&2; return 1; }
+  done
+}
+
+step_selinux() {
+  [ "$(cat /sys/fs/selinux/enforce)" = "1" ]
+  local out denied
+  out=$(journalctl --no-pager -b -g 'avc: +denied' || true)
+  if systemctl is-active --quiet auditd; then
+    out="$out"$'\n'$(ausearch --input-logs -m AVC,USER_AVC -ts boot < /dev/null 2>&1 || true)
+  fi
+  # Filter known harmless Tumbleweed systemd-sysctl /run/sysctl.d/10-netavark- denial
+  denied=$(echo "$out" | grep "denied" | grep -v 'comm="systemd-sysctl".*/run/sysctl.d/10-netavark-' || true)
+  if [ -n "$denied" ]; then
+    echo "$denied" | head -n 20 >&2
+    return 1
+  fi
+}
+
+ENFORCING=0
+[ "$(cat /sys/fs/selinux/enforce 2>/dev/null || echo 0)" = "1" ] && ENFORCING=1
+
+job_init "pod-install-${MODE} ${DISTRO}"
+touch "$SAID_FILE" "$SECRETS_FILE"
+if [ "$JOB_PHASE" = "1" ]; then
+  echo "  SELinux enforcing: $ENFORCING"
+  job_step "no Podman on the machine" step_setup
+  job_step "the one-liner installs Podman, pulls from ghcr.io, no login; the pod up" step_install
+  job_step "101 blocks: /health good at 101; RPC with the user and the password file" step_healthy
+  job_step "run again: unchanged, nothing restarted" step_again
+  if [ "$MODE" = "user" ]; then
+    job_step "the store moves to Ubuntu's Valkey (--outside, a file), and back (--no-outside)" step_fleet_moves
+    job_step "the passwords in no output and no journal" step_no_secrets
+    job_step "--remove: no unit, the volumes kept" step_remove
+    if [ "$ENFORCING" = "1" ]; then
+      job_step "SELinux enforcing, no denial" step_selinux
+    fi
+    job_finish
+  else
+    job_reboot_to 2
+  fi
+fi
+if [ "$JOB_PHASE" = "2" ]; then
+  job_step "a reboot: the pod is back" step_after_reboot
+  job_step "the passwords in no output and no journal" step_no_secrets
+  job_step "--remove: no unit, the volumes kept" step_remove
+  if [ "$ENFORCING" = "1" ]; then
+    job_step "SELinux enforcing, no denial" step_selinux
+  fi
+  job_finish
+fi
+"""
+
+
+class PodInstallVm:
+    def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None, local=False):
+        self.distro = DISTROS[distro]
+        self.mode = mode or ("user" if distro.startswith("ubuntu") else "system")
+        self.repo = Path(repo)
+        self.cache = Path(cache)
+        self.keep = keep
+        self.cpus = cpus
+        self.memory = memory
+        self.url = url
+        self.local = local
+        self.run = unique_run_dir(cache, f"pod-install-{self.mode}-{self.distro.key}")
 
     def main(self):
-        c = self.checks
-        try:
-            c.run("machine: image verified, disk, boot", self.machine)
-            c.run("no Podman on the machine", self.setup)
-            c.run("the one-liner installs Podman, pulls from ghcr.io, no login; the pod up", self.install)
-            c.run("101 blocks: /health good at 101; RPC with the user and the password file", self.healthy)
-            c.run("run again: unchanged, nothing restarted" + (", the mode kept" if self.mode == "user" else ""),
-                  self.again)
-            if self.mode == "user":
-                c.run("the store moves to Ubuntu's Valkey (--outside, a file), and back (--no-outside)",
-                      self.fleet_moves)
-            else:
-                c.run("a reboot: the pod is back", self.reboot)
-            c.run("the passwords in no output and no journal", self.no_secrets)
-            c.run("--remove: no unit, the volumes kept", self.remove)
-            if self.enforcing:
-                c.run("SELinux enforcing, no denial", self.selinux)
-        finally:
-            if self.server:
-                self.server.terminate()
-            self.vm.destroy(self.keep)
-        log(c.summary())
-        return 1 if c.failed else 0
-
-    def machine(self):
-        self.vm.make()
-        self.vm.boot()
+        self.run.mkdir(parents=True, exist_ok=True)
+        image = ensure_distro_image(self.distro, self.cache)
+        seed_iso = make_cloud_init_seed(self.distro, self.run)
+        extra = {}
+        url = self.url
         if self.local:
-            site = self.run / "site"
-            site.mkdir()
-            (site / "install-pod").write_bytes((self.repo / "scripts" / "install-pod").read_bytes())
-            port = free_port()
-            self.server = subprocess.Popen(["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1",
-                                            "-d", str(site)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           preexec_fn=die_with_parent)
-            self.url = f"http://10.0.2.2:{port}/install-pod"
-            log(f"  the script is the checkout's, served at {self.url}")
-        self.enforcing = self.vm.ok("tester", "test \"$(cat /sys/fs/selinux/enforce 2> /dev/null)\" = 1")
-        log(f"  SELinux enforcing: {self.enforcing}")
-
-    def setup(self):
-        if self.vm.ok("tester", "command -v podman"):
-            raise RuntimeError("the machine has Podman already")
-        self.sh("command -v curl && command -v openssl")
-
-    def install(self):
-        self.install_run(self.flags(), PROMPTS)
-        # the installer installed it, with the machine's package manager
-        self.sh("podman --version")
-        self.sh(INSTALLED[self.distro.key])
-        self.sh(self.podman("image exists " + IMAGE))
-        # nobody logged in to ghcr.io: the pull needed none
-        if self.vm.ok("tester", self.podman("login --get-login ghcr.io")):
-            raise RuntimeError("the machine is logged in to ghcr.io")
-        if self.mode == "user" and "yes" not in self.sh("loginctl show-user tester -p Linger --value"):
-            raise RuntimeError("lingering is off after the script")
-
-    def healthy(self):
-        self.until("node answers", 600, lambda: self.vm.ok("tester", self.podman(
-            f"healthcheck run haskoin-{NET}-node")))
-        self.mine(NET, 101)
-        self.at(NET, 101)
-        file = self.secret(self.secret_file)
-        self.secrets.append(file)
-        mode = self.sh(f"{self.sudo()}stat -c %a {self.secret_file}", echo=False).strip()
-        if mode != "600":
-            raise RuntimeError(f"the password file has mode {mode}")
-        out = self.sh(f"curl -sf --max-time 20 --user {RPC_USER}:\"$({self.sudo()}cat {self.secret_file})\" "
-                      f"--data-binary '{{\"method\":\"getblockcount\"}}' http://127.0.0.1:{RPC_PORT}/", echo=False)
-        if json.loads(out).get("result") != 101:
-            raise RuntimeError(f"getblockcount answered {out}")
-        log(f"  getblockcount over 127.0.0.1:{RPC_PORT}: 101")
-        # the node refuses a wrong password
-        if self.vm.ok("tester", f"curl -sf --max-time 20 --user {RPC_USER}:wrong --data-binary "
-                                f"'{{\"method\":\"getblockcount\"}}' http://127.0.0.1:{RPC_PORT}/"):
-            raise RuntimeError("the node's RPC answered a wrong password")
-
-    def again(self):
-        before = self.ids()
-        if len(before) != 3 or len(set(before)) != 3:
-            raise RuntimeError(f"the pod's units are not running: {before}")
-        # no --mode and no --rpc-user: the mode and the RPC user are kept
-        out = self.install_run("" if self.mode == "user" else f"--no-prompt --networks {NET}", PROMPTS)
-        if f"{NET}: unchanged" not in out:
-            raise RuntimeError('the run again did not say "unchanged"')
-        if self.ids() != before:
-            raise RuntimeError("a unit was restarted by the run again")
-        if self.mode == "user" and self.vm.ok("tester", f"systemctl is-active --quiet {self.unit('pod')}"):
-            raise RuntimeError("the run again put a system pod beside the user's")
-        self.at(NET, 101, 60)
-
-    def reboot(self):
-        self.vm.reboot()
-        self.until(f"{NET}: the pod is back", 900, lambda: self.vm.ok("tester", self.systemctl(
-            f"is-active --quiet {self.unit('pod')}")))
-        self.until("node answers", 600, lambda: self.vm.ok("tester", self.podman(
-            f"healthcheck run haskoin-{NET}-node")))
-        self.at(NET, 101, 900)
-
-    def fleet_moves(self):
-        self.valkey()
-        password = self.sh("cat valkey.secret", echo=False).strip()
-        self.secrets.append(password)
-        env = f"$HOME/.config/haskoin-store/{NET}.env"
-        # the outside file: mode 600, the address of this machine as the pod sees it
-        self.sh(f"umask 077 && printf 'REDIS_URL=redis://:%s@{HOST}:6379\\n' \"$(cat valkey.secret)\" > {env} "
-                f"&& chmod 600 {env}")
-        self.install_run("--outside", PROMPTS)
-        self.sh(self.podman(f"secret exists haskoin-{NET}-redis"))
-        self.until("the pod's own Valkey is gone", 120, lambda: not self.vm.ok(
-            "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
-        self.at(NET, 101)
-        keys = self.sh("valkey-cli -a \"$(cat valkey.secret)\" --no-auth-warning dbsize", echo=False)
-        if int(keys.split()[-1]) == 0:
-            raise RuntimeError("the store wrote nothing to the machine's Valkey")
-        log(f"  the machine's Valkey holds {keys.strip()} keys")
-        self.install_run("--no-outside", PROMPTS)
-        if self.vm.ok("tester", self.podman(f"secret exists haskoin-{NET}-redis")):
-            raise RuntimeError("the Redis secret is still there")
-        self.until("the pod's own Valkey is back", 120, lambda: self.vm.ok(
-            "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
-        self.at(NET, 101)
-
-    def no_secrets(self):
-        for pw in self.secrets:
-            if pw in self.said:
-                raise RuntimeError("a password is in the output of the script")
-        for path in [self.secret_file] + (["valkey.secret"] if self.mode == "user" else []):
-            self.sh(f"! sudo journalctl --no-pager | grep -qF -- \"$({self.sudo()}cat {path})\"")
-
-    def remove(self):
-        flags = f"--remove --no-prompt --networks {NET}" + (" --mode user" if self.mode == "user" else "")
-        out = self.sh(self.one_liner(flags), timeout=900)
-        self.said += out
-        if f"Removed: {NET}" not in out:
-            raise RuntimeError("the script did not say that it removed the network")
-        state = self.sh(self.systemctl(f"show -p LoadState --value {self.unit('pod')}"), echo=False).strip()
-        if state != "not-found":
-            raise RuntimeError(f"the pod's unit is {state}")
-        if self.sh(self.podman("quadlet list --format '{{.Path}}'") + " | grep / || true", echo=True).strip():
-            raise RuntimeError("Quadlet files left")
-        if self.sh(self.podman("ps -q")).strip():
-            raise RuntimeError("containers still run")
-        self.sh(f"{self.sudo()}test ! -e {self.secret_file}")
-        self.sh("! " + self.podman("secret ls -q") + " | grep -q .")
-        volumes = self.sh(self.podman("volume ls -q"), echo=True).split()
-        for part in ("node", "store"):
-            if f"haskoin-{NET}-{part}" not in volumes:
-                raise RuntimeError(f"volume haskoin-{NET}-{part} deleted")
-
-    def selinux(self):
-        # no getenforce on a minimal Tumbleweed: the kernel's own file, and the journal's
-        self.sh("test \"$(cat /sys/fs/selinux/enforce)\" = 1")
-        out = self.sh("sudo journalctl --no-pager -b -g 'avc: +denied' || true", echo=False)
-        # where auditd runs (Tumbleweed), the denials go to its log, not the journal; ausearch reads its
-        # standard input, not the log, when that is not a terminal: --input-logs
-        if self.vm.ok("tester", "systemctl is-active --quiet auditd"):
-            out += self.sh("sudo ausearch --input-logs -m AVC,USER_AVC -ts boot < /dev/null 2>&1 || true",
-                           echo=False)
-        denied = [line for line in out.splitlines() if "denied" in line]
-        # known and harmless: systemd-sysctl may not stat the drop-in where netavark notes the forwarding it
-        # has already turned on (Tumbleweed's policy)
-        known = [d for d in denied if 'comm="systemd-sysctl"' in d and "/run/sysctl.d/10-netavark-" in d]
-        for line in known[:3]:
-            log("  known denial, harmless: " + line[:300])
-        denied = [d for d in denied if d not in known]
-        for line in denied[:20]:
-            log("  denial: " + line[:300])
-        if denied:
-            raise RuntimeError(f"{len(denied)} SELinux denial(s) since the boot")
-
-    def diagnostics(self):
-        super().diagnostics()
-        if self.vm.qemu is None or self.vm.qemu.poll() is not None:
-            return
-        j = self.sudo() + "journalctl " + ("" if self.root else "--user ") + "--no-pager"
-        gen = ("sudo /usr/lib/systemd/system-generators/podman-system-generator --dryrun" if self.root
-               else "/usr/lib/systemd/user-generators/podman-user-generator --user --dryrun")
-        self.vm.sh("tester", self.podman("ps -a") + f"; {j} -n 100 -u 'haskoin-{NET}*' || true", check=False)
-        # each unit's state and the jobs waiting: a unit stuck starting holds the ones ordered after it
-        self.vm.sh("tester", self.systemctl(f"list-units --all --no-pager 'haskoin-{NET}*'") + "; "
-                   + self.systemctl("list-jobs --no-pager") + "; "
-                   + self.systemctl("status --no-pager -n 0 " + " ".join(
-                       self.unit(u) for u in ("pod", "node", "valkey", "store"))) + " || true", check=False)
-        for u in ("store", "valkey"):
-            self.vm.sh("tester", f"{j} -n 30 -u {self.unit(u)} || true", check=False)
-        self.vm.sh("tester", f"{gen} 2>&1 > /dev/null | tail -n 20 || true", check=False)
+            extra["install-pod"] = self.repo / "scripts" / "install-pod"
+            url = "file:///run/job/inputs/install-pod"
+        if self.mode == "user":
+            helper = self.run / "pty_run.py"
+            helper.write_text(PTY_HELPER_PY)
+            helper.chmod(0o755)
+            extra["pty_run.py"] = helper
+        script = (GUEST_RUN_SH
+                  .replace("__MODE__", self.mode)
+                  .replace("__DISTRO__", self.distro.key)
+                  .replace("__URL__", url)
+                  .replace("__INSTALLED_CHECK__", INSTALLED[self.distro.key]))
+        inputs_iso = stage_inputs(self.run, script, extra)
+        return run_vm_job(image, self.run, self.cpus, self.memory, disk_size="80G",
+                          seed_iso=seed_iso, inputs_iso=inputs_iso, keep=self.keep,
+                          name=f"pod-install-{self.mode}-{self.distro.key}")

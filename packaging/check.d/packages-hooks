@@ -48,7 +48,7 @@ run() {
 }
 : > "$t/all"
 good() { printf 'PACKAGES=on\nPACKAGES_REPO_KEY=%s/key.asc\nPACKAGES_SITE=%s/site\n' "$home" "$t" > "$env_file"
-  printf 'PACKAGES_PUBLISH=%s/groot\nPACKAGES_URL=http://127.0.0.1:1\n' "$t" >> "$env_file"
+  printf 'PACKAGES_PUBLISH=%s/server\nPACKAGES_URL=http://127.0.0.1:1\n' "$t" >> "$env_file"
 }
 
 # no file
@@ -101,7 +101,7 @@ grep -q "^repo --key $home/key.asc --sign-rpms --add $t/work/packages" "$calls" 
   fail "the .rpm files were not signed"
 grep -q '^check .*--commit abc123 .*packages-repo' "$calls" || fail "the tests did not run"
 if grep -q '^check .*packages-install' "$calls"; then fail "the slow install tests ran in the hook"; fi
-grep -q "^publish --check --key $home/key.asc --site $t/site --to $t/groot --url http://127.0.0.1:1" "$calls" ||
+grep -q "^publish --check --key $home/key.asc --site $t/site --to $t/server --url http://127.0.0.1:1" "$calls" ||
   fail "publishing was not checked"
 if [ -n "$(grep '^publish ' "$calls" | grep -v -e '--check' || true)" ]; then
   fail "the hook before the tag published"
@@ -117,7 +117,7 @@ ok "before the tag: build, sign, test, check; nothing published; a second run bu
 : > "$calls"
 run "$after"
 [ "$rc" -eq 0 ] || { cat "$t/run"; fail "the hook after the upload failed"; }
-want="--site $t/site --to $t/groot --url http://127.0.0.1:1 --channel release --add $t/work/packages"
+want="--site $t/site --to $t/server --url http://127.0.0.1:1 --channel release --add $t/work/packages"
 grep -q "^publish --key $home/key.asc $want" "$calls" || fail "the release was not published"
 if grep -q '^build\|^check' "$calls"; then fail "the hook after the upload built or tested"; fi
 rm -rf "$t/work"
