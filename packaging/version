@@ -47,6 +47,9 @@ if [ -n "$release" ]; then
   fi
   echo "$version-$n"
 else
+  if tagged=$(git -C "$here" rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+    [ "$tagged" = "$sha" ] || die "v$version is already tagged (${tagged:0:8}): bump package.yaml so pre-releases sort above $version-1"
+  fi
   stamp=$(TZ=UTC0 git -C "$here" log -1 --format=%cd --date=format-local:%Y%m%d.%H%M%S "$sha")
   echo "$version~$stamp.${sha:0:8}-$n"
 fi

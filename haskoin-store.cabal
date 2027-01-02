@@ -5,7 +5,7 @@ cabal-version: 2.0
 -- see: https://github.com/sol/hpack
 
 name:           haskoin-store
-version:        4.0.0
+version:        4.0.1
 synopsis:       Storage and index for Bitcoin and Bitcoin Cash
 description:    An indexer for Bitcoin and Bitcoin Cash. It follows a full node on the same
                 machine, Bitcoin Core or Bitcoin Cash Node, which validates everything: it
