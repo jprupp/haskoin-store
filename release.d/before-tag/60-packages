@@ -30,8 +30,13 @@ else
   echo "60-packages: the packages of $RELEASE_COMMIT are built already"
 fi
 "$root/packaging/repo" --key "$pkg_key" --sign-rpms --add "$out" || die "signing the .rpm files failed"
-"$root/packaging/check" --commit "$RELEASE_COMMIT" --work "$RELEASE_WORK/check" \
-  packages-build packages-repo packages-publish packages-hooks || die "the tests failed"
+checked=$(sed -n 's/^commit=//p' "$out/.cells-checked" 2> /dev/null || true)
+if [ "$checked" = "$RELEASE_COMMIT" ]; then
+  echo "60-packages: the fast package checks of $RELEASE_COMMIT passed on cells already"
+else
+  "$root/packaging/check" --commit "$RELEASE_COMMIT" --work "$RELEASE_WORK/check" \
+    packages-build packages-repo packages-publish packages-hooks || die "the tests failed"
+fi
 "$root/packaging/publish" --check --key "$pkg_key" --site "$pkg_site" --to "$pkg_publish" --url "$pkg_url" ||
   die "publishing would fail"
 echo "60-packages: the packages of $RELEASE_VERSION are built, signed and tested; nothing was published"

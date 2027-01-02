@@ -181,11 +181,15 @@ def die_with_parent():
 
 def make_iso(src_dir, iso_path, volid):
     """Build a read-only RockRidge/Joliet ISO9660 image with volume label volid."""
-    subprocess.run(
-        ["genisoimage", "-quiet", "-output", str(iso_path), "-volid", volid, "-r", "-J", str(src_dir)],
-        check=True,
-    )
-    return Path(iso_path)
+    args = ["-quiet", "-output", str(iso_path), "-volid", volid, "-r", "-J", str(src_dir)]
+    for tool in ("genisoimage", "mkisofs", "xorrisofs"):
+        if shutil.which(tool):
+            subprocess.run([tool, *args], check=True)
+            return Path(iso_path)
+    if shutil.which("nix"):
+        subprocess.run(["nix", "shell", "nixpkgs#cdrkit", "--command", "genisoimage", *args], check=True)
+        return Path(iso_path)
+    raise FileNotFoundError("no genisoimage, mkisofs, xorrisofs, or nix on PATH")
 
 
 def make_cloud_init_seed(distro, run_dir):
